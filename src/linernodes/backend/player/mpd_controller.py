@@ -1,10 +1,21 @@
-import os
+import os as _os
+import random
 import subprocess
 import shutil
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Iterable, Protocol, runtime_checkable, cast
+from typing import (
+    Any,
+    Dict,
+    List,
+    Optional,
+    Iterable,
+    Protocol,
+    runtime_checkable,
+    cast,
+)
 from mpd import MPDClient as _RealMPDClient
 from linernodes.config.config_manager import ConfigManager
+
 
 @runtime_checkable
 class MPDClient(Protocol):
@@ -25,6 +36,7 @@ class MPDClient(Protocol):
     def listall(self, uri: Optional[str] = None) -> Iterable[Dict[str, Any]]: ...
     def close(self) -> Any: ...
 
+
 # Keep a runtime alias to the real client for construction if used elsewhere
 RealMPDClient = _RealMPDClient
 
@@ -37,13 +49,20 @@ try:
         xdg_state_home as _xdg_state_home,
         xdg_cache_home as _xdg_cache_home,
     )
-    def xdg_config_home() -> str: return _xdg_config_home  # type: ignore[no-redef]
-    def xdg_data_home() -> str: return _xdg_data_home      # type: ignore[no-redef]
-    def xdg_state_home() -> str: return _xdg_state_home    # type: ignore[no-redef]
-    def xdg_cache_home() -> str: return _xdg_cache_home    # type: ignore[no-redef]
+
+    def xdg_config_home() -> str:
+        return _xdg_config_home  # type: ignore[no-redef]
+
+    def xdg_data_home() -> str:
+        return _xdg_data_home  # type: ignore[no-redef]
+
+    def xdg_state_home() -> str:
+        return _xdg_state_home  # type: ignore[no-redef]
+
+    def xdg_cache_home() -> str:
+        return _xdg_cache_home  # type: ignore[no-redef]
 except Exception:
     # Fallback: emulate using pathlib and environment variables
-    import os as _os
     from pathlib import Path as _Path
 
     def _home_dir(env: str, default: str) -> str:
@@ -88,11 +107,11 @@ class MpdController:
         self.socket_path = mpd_cfg.get("socket_path", "/run/mpd/socket")
         self.host = mpd_cfg.get("host", "localhost")
         self.port = int(mpd_cfg.get("port", 6600))
-        self.music_dir = os.path.expanduser(mpd_cfg.get("music_dir", "~/music"))
+        self.music_dir = _os.path.expanduser(mpd_cfg.get("music_dir", "~/music"))
 
         # Autospawn policy (Phase 0): keep enabled by default
         # Priority: ENV override > config value > default True
-        env_autospawn = os.getenv("LINERNODES_MPD_AUTOSPAWN")
+        env_autospawn = _os.getenv("LINERNODES_MPD_AUTOSPAWN")
         if env_autospawn is not None:
             self.autospawn_enabled = env_autospawn in ("1", "true", "TRUE", "yes", "on")
         else:
@@ -247,7 +266,7 @@ audio_output {{
             try:
                 with self.pid_file.open("r") as f:
                     pid = int(f.read().strip())
-                os.kill(pid, 0)
+                _os.kill(pid, 0)
                 _logger.debug(
                     "MPD already running (pid file present)",
                     extra={"operation": "mpd_spawn", "pid": pid},
@@ -383,8 +402,6 @@ audio_output {{
 
     def load_random_albums(self, count: int = 10):
         """Load random albums into the playlist."""
-        import random
-
         albums = self.get_albums()
         if albums:
             selected = random.sample(albums, min(count, len(albums)))

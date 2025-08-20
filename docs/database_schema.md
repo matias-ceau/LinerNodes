@@ -7,6 +7,7 @@ LinerNodes uses SQLite as its internal database to maintain an authoritative, so
 ## Core Tables
 
 ### Artists
+
 Primary entity for musicians, bands, composers, and other musical persons/groups.
 
 ```sql
@@ -27,6 +28,7 @@ CREATE TABLE artists (
 ```
 
 ### Albums
+
 Central entity representing releases/albums (physical or digital collections).
 
 ```sql
@@ -50,6 +52,7 @@ CREATE TABLE albums (
 ```
 
 ### Tracks
+
 Individual recordings/songs with comprehensive metadata.
 
 ```sql
@@ -83,6 +86,7 @@ CREATE TABLE tracks (
 ```
 
 ### Sources
+
 Tracks where music files/streams can be accessed.
 
 ```sql
@@ -104,6 +108,7 @@ CREATE TABLE sources (
 ```
 
 ### Labels
+
 Record labels and publishers.
 
 ```sql
@@ -121,6 +126,7 @@ CREATE TABLE labels (
 ```
 
 ### Genres
+
 Hierarchical genre classification.
 
 ```sql
@@ -392,7 +398,7 @@ GROUP BY a.id;
 
 ## Data Flow and Synchronization
 
-1. **Import Process**: 
+1. **Import Process**:
    - Scan source → Extract basic metadata → Query MusicBrainz → Store enriched data
    - Handle conflicts through smart deduplication based on MBID, audio fingerprints, or metadata similarity
 
