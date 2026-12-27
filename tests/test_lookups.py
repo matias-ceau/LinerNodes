@@ -268,6 +268,48 @@ def test_a_contact_that_cannot_be_sent_is_refused(contact):
         PoliteClient("musicbrainz.org", contact)
 
 
+def test_what_was_merged_is_followed_to_its_new_address(web):  # noqa: F811
+    clock = Clock()
+    new = "https://musicbrainz.org/ws/2/release/new?fmt=json"
+    web.answers += [Reply(301, {"id": "new"}, Location=new), Reply(200, {"id": "new"})]
+    assert client(clock).get("/ws/2/release/old?fmt=json") == b'{"id": "new"}'
+    assert web.paths == ["/ws/2/release/old?fmt=json", "/ws/2/release/new?fmt=json"]
+    assert clock.sleeps == [1.0], "the second request is a request like any other"
+    assert all(CONTACT in headers["User-Agent"] for *_, headers in web.requests)
+
+
+def test_a_new_address_may_be_given_without_the_host(web):  # noqa: F811
+    web.answers += [Reply(302, {}, Location="/ws/2/artist/new"), Reply(200, {})]
+    assert client().get("/ws/2/artist/old") == b"{}"
+    assert web.paths[-1] == "/ws/2/artist/new"
+
+
+@pytest.mark.parametrize(
+    "elsewhere", ["https://example.org/x", "http://musicbrainz.org/x", "//evil/x", None]
+)
+def test_nothing_is_followed_to_another_place(web, elsewhere):  # noqa: F811
+    headers = {"Location": elsewhere} if elsewhere else {}
+    web.answers.append(Reply(301, {}, **headers))
+    with pytest.raises(ServiceError, match="HTTP 301") as caught:
+        client().get("/a")
+    assert not isinstance(caught.value, ServiceBusy)
+    assert len(web.requests) == 1
+
+
+def test_addresses_that_go_round_in_circles_end(web):  # noqa: F811
+    web.route = lambda host, path, body: Reply(301, {}, Location="/a")
+    with pytest.raises(ServiceError, match="elsewhere"):
+        client().get("/a")
+    assert len(web.requests) == 4
+
+
+def test_a_form_is_not_sent_elsewhere(web):  # noqa: F811
+    web.answers.append(Reply(301, {}, Location="/b"))
+    with pytest.raises(ServiceError, match="HTTP 301"):
+        client().post("/a", {"query": "x"})
+    assert len(web.requests) == 1
+
+
 def test_a_refusal_that_will_not_change_is_not_retried(web):  # noqa: F811
     web.answers.append(Reply(400, {"error": "bad include"}))
     with pytest.raises(ServiceError, match="HTTP 400") as caught:

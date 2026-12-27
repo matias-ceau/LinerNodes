@@ -13,7 +13,7 @@ import logging
 import time
 import zlib
 from collections.abc import Callable
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +24,8 @@ SHIFT = 0.3
 QUICK_ATTEMPTS = 3  # refusals answered by a short wait, before waits start doubling
 LONGEST_WAIT = 60.0
 IDLE = 10.0  # seconds after which the service may have closed the connection
+MOVED = frozenset({301, 302, 303, 307, 308})
+MOST_MOVES = 3  # redirects followed for one question
 
 
 class ServiceError(RuntimeError):
@@ -82,7 +84,8 @@ class PoliteClient:
         self, method: str, path: str, body: bytes | None, headers: dict[str, str]
     ) -> bytes | None:
         problem = ""
-        for _ in range(self.attempts):
+        attempts = moves = 0
+        while attempts < self.attempts:
             asked = 0.0
             try:
                 status, answered, received = self._send(method, path, body, headers)
@@ -102,17 +105,41 @@ class PoliteClient:
                 if status == 404:
                     self._refusals, self._hold = 0, 0.0
                     return None
+                moved = self._moved(answered.get("Location"))
+                if status in MOVED and method == "GET" and moved:
+                    # What was merged into something else is answered from its new address.
+                    moves += 1
+                    if moves > MOST_MOVES:
+                        raise ServiceError(
+                            f"{self.host} keeps sending the request elsewhere"
+                        )
+                    self._refusals, self._hold = 0, 0.0
+                    path = moved
+                    continue
                 if status != 429 and status < 500:
                     raise ServiceError(
                         f"{self.host} refused the request: HTTP {status}"
                     )
                 problem = f"HTTP {status}"
                 asked = _seconds(answered.get("Retry-After"))
+            attempts += 1
             self._refusals += 1
             longer = 2.0 ** (self._refusals - QUICK_ATTEMPTS)
             self._hold = max(asked, min(max(1.0, longer), LONGEST_WAIT)) + SHIFT
             logger.debug("%s: %s, waiting %.1f s", self.host, problem, self._hold)
         raise ServiceBusy(f"{self.host} cannot answer for now: {problem}")
+
+    def _moved(self, location: str | None) -> str | None:
+        """The path a redirect points to, when it stays on this service over HTTPS."""
+        if not location:
+            return None
+        target = urlsplit(location)
+        elsewhere = (target.scheme or target.netloc) and (
+            target.scheme != "https" or target.netloc != self.host
+        )
+        if elsewhere or not target.path.startswith("/"):
+            return None
+        return f"{target.path}?{target.query}" if target.query else target.path
 
     def _send(
         self, method: str, path: str, body: bytes | None, headers: dict[str, str]

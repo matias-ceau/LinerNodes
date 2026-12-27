@@ -430,6 +430,32 @@ def test_a_merged_release_stays_on_the_owned_album(service, web):  # noqa: F811
         assert graph.get_entity("album:new-rel") is None
 
 
+def test_a_release_merged_into_another_is_followed(service, web):  # noqa: F811
+    new, answers = mbid(50), web.route
+    answers.release[new] = {**MAIDEN_VOYAGE, "id": new}
+
+    def merged(host, path, body):
+        if f"release/{REL}" in path:
+            return Reply(301, {}, Location=f"https://{host}{path.replace(REL, new)}")
+        return answers(host, path, body)
+
+    web.route = merged
+    result = service.run()
+    assert asked(web) == [f"release/{REL}", f"release/{new}", *ALL[1:]]
+    assert result.kept == 3 and not result.gave_up
+    with LookupStore() as lookups:
+        assert lookups.keys("musicbrainz", "release") == {REL}
+    with closing(KnowledgeGraphDB()) as graph:
+        links = [
+            r
+            for r in graph.get_relationships(f"album:{REL}")
+            if r.origin == "musicbrainz"
+        ]
+        assert links and {r.reference for r in links} == {new}
+        assert graph.get_entity(f"album:{new}") is None
+    assert EnrichService().pending().requests == 0
+
+
 def test_sync_and_rebuild_read_kept_answers_without_asking(service, web):  # noqa: F811
     service.run()
     links = credits()
