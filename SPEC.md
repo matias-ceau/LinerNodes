@@ -55,7 +55,7 @@ Measured on 2026-12-27.
 
 - 850 albums and 1,391 artists in the graph have a MusicBrainz ID.
 - One request per album returns everything needed. *Head Hunters*: 6 people with instruments for each track, the producer, the composers. *Una Mas*: 7 people, including Lerner and Loewe as writers of one tune.
-- One request per artist returns their links. Herbie Hancock: 15 bands, 3 teachers, 2 collaborations, and his Wikidata ID.
+- One request per artist returns their links. Herbie Hancock: 15 bands, 1 teacher, 2 students, 2 collaborations, and his Wikidata ID.
 - MusicBrainz allows one request per second and requires a contact. It refused 9 times while answering 6 requests, because the whole service was busy. The import must wait and retry calmly.
 - Wikidata knows 1,038 of the 1,391 artists. It gives 291 influences for only 65 of them (70 point to an artist already in the library), and 105 teacher links for 49. All of it comes back in 4 requests.
 - Wikidata influences are too thin to carry the radio. The dense links are the MusicBrainz credits. Richer influences will come from sourced text in step 2c.
