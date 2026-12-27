@@ -83,7 +83,7 @@ def credited_artists(answer: dict[str, Any]) -> list[tuple[str, set[str]]]:
 def has_credits(answer: dict[str, Any]) -> bool:
     """Whether MusicBrainz names anybody beyond the artist on the cover."""
     return any(
-        relation.get("artist")
+        relation.get("artist") and not _nobody(relation["artist"])
         for relations in _all_relations(answer)
         for relation in relations
     )
@@ -99,34 +99,61 @@ def _all_relations(answer: dict[str, Any]) -> list[list[dict[str, Any]]]:
 
 
 def _tracks(answer: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
-    """Every track as (`disc.track`, recording), in playing order."""
-    return [
-        (
-            f"{medium.get('position', 1)}.{track.get('position', 0)}",
-            track.get("recording") or {},
-        )
-        for medium in answer.get("media") or []
-        for track in medium.get("tracks") or []
-    ]
+    """Every track as (`disc.track`, recording), in playing order.
+
+    A hidden track before the first one and the data tracks after the last count too.
+    """
+    found = []
+    for medium in answer.get("media") or []:
+        listed = [
+            medium.get("pregap"),
+            *(medium.get("tracks") or []),
+            *(medium.get("data-tracks") or []),
+        ]
+        found += [
+            (
+                f"{medium.get('position', 1)}.{track.get('position', 0)}",
+                track.get("recording") or {},
+            )
+            for track in listed
+            if track
+        ]
+    return found
 
 
-def _roles(relation: dict[str, Any]) -> tuple[list[str], list[str]]:
-    """The roles a credit gives, and its qualifiers."""
+def _roles(relation: dict[str, Any]) -> tuple[list[str], list[str], list[str]]:
+    """The roles a credit gives, its qualifiers, and what else it says."""
     kind, attributes = relation.get("type") or "", relation.get("attributes") or []
     qualifiers = sorted(a for a in attributes if a in _QUALIFIERS)
-    named = [a for a in attributes if a not in _QUALIFIERS]
+    named = sorted(a for a in attributes if a not in _QUALIFIERS)
     if kind == "instrument":
-        return named or ["instrument"], qualifiers
+        return named or ["instrument"], qualifiers, []
     if kind == "vocal":
-        return named or ["vocals"], qualifiers
-    return [_ROLE_NAMES.get(kind, kind)], qualifiers
+        return named or ["vocals"], qualifiers, []
+    return [_ROLE_NAMES.get(kind, kind)], qualifiers, named
 
 
-def _artist(found: dict[str, Any] | None, data: GraphData) -> str | None:
-    """Add the artist of a credit and return its identity, except for nobody in particular."""
+def _nobody(found: dict[str, Any]) -> bool:
+    """Whether MusicBrainz means nobody in particular: Various Artists, [unknown]…
+
+    Real bands have names in brackets too, so the name alone does not tell.
+    """
+    name = found.get("name") or ""
+    return found.get("id") == VARIOUS_ARTISTS or (
+        found.get("type") == "Other" and name.startswith("[") and name.endswith("]")
+    )
+
+
+def _artist(
+    found: dict[str, Any] | None, data: GraphData, known_as: str | None = None
+) -> str | None:
+    """Add the artist of a credit and return its identity, except for nobody in particular.
+
+    `known_as` is the ID the artist was asked under, when MusicBrainz answers with another.
+    """
     found = found or {}
-    mbid, name = found.get("id"), found.get("name")
-    if not mbid or not name or mbid == VARIOUS_ARTISTS:
+    mbid, name = known_as or found.get("id"), found.get("name")
+    if not mbid or not name or _nobody(found):
         return None
     return data.add_entity(
         EntityFactory.create_artist(
@@ -161,22 +188,39 @@ def _genres(
 
 
 class _Credits:
-    """Tracks and qualifiers gathered for each (person or work, role)."""
+    """Tracks, qualifiers and details gathered for each (person or work, role)."""
 
     def __init__(self) -> None:
         self.tracks: dict[tuple[str, str], set[str]] = defaultdict(set)
-        self.qualifiers: dict[tuple[str, str], set[str]] = defaultdict(set)
+        self.qualifiers: dict[tuple[str, str], dict[str, set[str]]] = defaultdict(
+            lambda: defaultdict(set)
+        )
+        self.details: dict[tuple[str, str], set[str]] = defaultdict(set)
 
     def add(
-        self, target: str, role: str, tracks: list[str], qualifiers: list[str]
+        self,
+        target: str,
+        role: str,
+        tracks: list[str],
+        qualifiers: list[str],
+        details: list[str] | None = None,
     ) -> None:
-        self.tracks[target, role].update(tracks)
-        self.qualifiers[target, role].update(qualifiers)
+        key = (target, role)
+        self.tracks[key].update(tracks)
+        for qualifier in qualifiers:
+            self.qualifiers[key][qualifier].update(tracks)
+        self.details[key].update(details or [])
 
     def attributes(self, key: tuple[str, str]) -> dict[str, Any]:
         found: dict[str, Any] = {"tracks": sorted(self.tracks[key], key=_position)}
-        if self.qualifiers[key]:
-            found["qualifiers"] = sorted(self.qualifiers[key])
+        if self.details.get(key):
+            found["details"] = sorted(self.details[key])
+        if self.qualifiers.get(key):
+            # A qualifier names its tracks: "guest" on one track is not "guest" on all.
+            found["qualifiers"] = {
+                name: sorted(tracks, key=_position)
+                for name, tracks in sorted(self.qualifiers[key].items())
+            }
         return found
 
 
@@ -216,7 +260,8 @@ def release_graph(asked: str, answer: dict[str, Any], data: GraphData) -> None:
     _genres(answer, album, reference, data)
 
     tracks = _tracks(answer)
-    people, works, performers = _Credits(), _Credits(), set()
+    people, works = _Credits(), _Credits()
+    performed: dict[str, set[str]] = defaultdict(set)
     for position, recording in tracks:
         for relation in recording.get("relations") or []:
             if relation.get("work") and relation.get("type") == "performance":
@@ -228,20 +273,23 @@ def release_graph(asked: str, answer: dict[str, Any], data: GraphData) -> None:
             person = _artist(relation.get("artist"), data)
             if person:
                 if relation.get("type") in _PERFORMANCE:
-                    performers.add(person)
-                roles, qualifiers = _roles(relation)
+                    performed[person].add(position)
+                roles, qualifiers, details = _roles(relation)
                 for role in roles:
-                    people.add(person, role, [position], qualifiers)
+                    people.add(person, role, [position], qualifiers, details)
     everything = [position for position, _ in tracks]
     for relation in answer.get("relations") or []:
         person = _artist(relation.get("artist"), data)
-        # "membranophone" on the release says less than "drums" on each track.
+        # "membranophone" on the release says less than "drums" on each track,
+        # but only when every track says what the person played.
         if person and not (
-            relation.get("type") in _PERFORMANCE and person in performers
+            relation.get("type") in _PERFORMANCE
+            and everything
+            and performed[person].issuperset(everything)
         ):
-            roles, qualifiers = _roles(relation)
+            roles, qualifiers, details = _roles(relation)
             for role in roles:
-                people.add(person, role, everything, qualifiers)
+                people.add(person, role, everything, qualifiers, details)
 
     for credits, kind in (
         (people, RelationshipType.CONTRIBUTOR),
@@ -269,22 +317,28 @@ def _work(found: dict[str, Any], data: GraphData) -> str | None:
     for relation in found.get("relations") or []:
         writer = _artist(relation.get("artist"), data)
         if writer:
-            roles, qualifiers = _roles(relation)
+            roles, qualifiers, details = _roles(relation)
             for role in roles:
                 link = make_relationship(
                     work, writer, RelationshipType.CONTRIBUTOR, ORIGIN, mbid, role
                 )
-                if qualifiers:
-                    link.attributes = {"qualifiers": qualifiers}
+                # A tune has no tracks to hang a qualifier on.
+                if qualifiers or details:
+                    link.attributes = {"details": sorted({*qualifiers, *details})}
                 data.link(link)
     return work
 
 
-def artist_graph(answer: dict[str, Any], data: GraphData) -> None:
-    """Add what MusicBrainz says about an artist: bands, teachers, relatives, genres."""
-    me = _artist(answer, data)
+def artist_graph(asked: str, answer: dict[str, Any], data: GraphData) -> None:
+    """Add what MusicBrainz says about the artist known under the ID `asked`.
+
+    Bands, teachers, relatives, genres. MusicBrainz may answer with another ID when it
+    merged two artists: the links stay on the artist the owner has.
+    """
+    me = _artist(answer, data, asked)
     if not me:
         return
+    reference = answer.get("id") or asked
     life = answer.get("life-span") or {}
     wikidata = next(
         (
@@ -317,13 +371,13 @@ def artist_graph(answer: dict[str, Any], data: GraphData) -> None:
             if value
         },
     )
-    _genres(answer, me, answer["id"], data)
+    _genres(answer, me, reference, data)
 
     periods: dict[tuple[str, str, str], set[tuple[str | None, str | None]]] = (
         defaultdict(set)
     )
     details: dict[tuple[str, str, str], set[str]] = defaultdict(set)
-    ids: dict[str, str] = {me: answer["id"]}
+    ids: dict[str, str] = {me: reference}
     for relation in answer.get("relations") or []:
         other = _artist(relation.get("artist"), data)
         kind = relation.get("type")

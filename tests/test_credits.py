@@ -158,7 +158,10 @@ def test_tunes_and_their_writers():
     data = graph_of(UNA_MAS)
     tunes = links(data, RelationshipType.INCLUDES_WORK, UM)
     standard = tunes["Una Mas", "If Ever I Would Leave You", ""]
-    assert standard.attributes == {"tracks": ["2.2"], "qualifiers": ["instrumental"]}
+    assert standard.attributes == {
+        "tracks": ["2.2"],
+        "qualifiers": {"instrumental": ["2.2"]},
+    }
     work = data.entities[standard.target_id]
     assert (
         work.entity_type is EntityType.WORK
@@ -231,11 +234,11 @@ def test_various_artists_is_nobody():
     ("kind", "attributes", "role", "qualifiers"),
     [
         ("instrument", ["guest", "solo", "piano"], "piano", ["guest", "solo"]),
-        ("instrument", [], "instrument", None),
+        ("instrument", [], "instrument", []),
         ("instrument", ["additional"], "instrument", ["additional"]),
-        ("vocal", ["lead vocals"], "lead vocals", None),
-        ("vocal", [], "vocals", None),
-        ("recording", [], "recording engineer", None),
+        ("vocal", ["lead vocals"], "lead vocals", []),
+        ("vocal", [], "vocals", []),
+        ("recording", [], "recording engineer", []),
         ("mix", ["assistant"], "mixing", ["assistant"]),
         ("producer", ["executive"], "producer", ["executive"]),
     ],
@@ -243,8 +246,103 @@ def test_various_artists_is_nobody():
 def test_roles_and_qualifiers(kind, attributes, role, qualifiers):
     data = graph_of(release([credit(kind, person("Someone"), *attributes)]))
     found = links(data, RelationshipType.CONTRIBUTOR)["Album", "Someone", role]
-    assert found.attributes.get("qualifiers") == qualifiers
+    assert found.attributes.get("qualifiers", {}) == {q: ["1.1"] for q in qualifiers}
     assert found.attributes["tracks"] == ["1.1"]
+
+
+def test_a_qualifier_names_the_tracks_it_applies_to():
+    someone = person("Someone")
+    data = graph_of(
+        release(
+            [credit("instrument", someone, "piano")],
+            [credit("instrument", someone, "piano", "guest")],
+            [credit("instrument", someone, "piano", "guest", "solo")],
+        )
+    )
+    found = links(data, RelationshipType.CONTRIBUTOR)["Album", "Someone", "piano"]
+    assert found.attributes == {
+        "tracks": ["1.1", "1.2", "1.3"],
+        "qualifiers": {"guest": ["1.2", "1.3"], "solo": ["1.3"]},
+    }
+
+
+def test_what_a_credit_says_beyond_its_name_is_kept():
+    data = graph_of(
+        release(
+            [
+                credit("instrument arranger", person("Someone"), "strings"),
+                credit("programming", person("Other"), "drum machine", "additional"),
+            ]
+        )
+    )
+    found = links(data, RelationshipType.CONTRIBUTOR)
+    assert found["Album", "Someone", "instrument arranger"].attributes == {
+        "tracks": ["1.1"],
+        "details": ["strings"],
+    }
+    assert found["Album", "Other", "programming"].attributes == {
+        "tracks": ["1.1"],
+        "details": ["drum machine"],
+        "qualifiers": {"additional": ["1.1"]},
+    }
+
+
+def test_a_release_credit_stays_unless_every_track_says_better():
+    guitarist, pianist = person("Guitarist"), person("Pianist")
+    answer = release(
+        [credit("instrument", pianist, "piano")],
+        [],
+        [credit("vocal", guitarist, "background vocals")],
+        relations=[
+            credit("instrument", guitarist, "guitar"),
+            credit("instrument", pianist, "piano"),
+        ],
+    )
+    found = links(graph_of(answer), RelationshipType.CONTRIBUTOR)
+    everything = ["1.1", "1.2", "1.3"]
+    assert found["Album", "Guitarist", "guitar"].attributes["tracks"] == everything
+    assert found["Album", "Guitarist", "background vocals"].attributes["tracks"] == [
+        "1.3"
+    ]
+    assert found["Album", "Pianist", "piano"].attributes["tracks"] == everything
+
+
+def test_hidden_and_data_tracks_count():
+    answer = release([credit("instrument", person("Someone"), "piano")])
+    hidden = {
+        "position": 0,
+        "recording": {"relations": [credit("vocal", person("Ghost"))]},
+    }
+    video = {
+        "position": 2,
+        "recording": {"relations": [credit("producer", person("Film"))]},
+    }
+    answer["media"][0]["pregap"] = hidden
+    answer["media"][0]["data-tracks"] = [video]
+    found = links(graph_of(answer), RelationshipType.CONTRIBUTOR)
+    assert found["Album", "Ghost", "vocals"].attributes["tracks"] == ["1.0"]
+    assert found["Album", "Film", "producer"].attributes["tracks"] == ["1.2"]
+
+
+@pytest.mark.parametrize("name", ["[unknown]", "[traditional]", "[anonymous]"])
+def test_placeholders_are_nobody(name):
+    nobody = {**person(name), "type": "Other"}
+    answer = release([credit("composer", nobody), credit("producer", person("Real"))])
+    data = graph_of(answer)
+    assert name not in {e.name for e in data.entities.values()}
+    assert list(links(data, RelationshipType.CONTRIBUTOR)) == [
+        ("Album", "Real", "producer")
+    ]
+    assert has_credits(answer)
+    assert not has_credits(release([credit("composer", nobody)]))
+
+
+def test_a_band_named_in_brackets_is_somebody():
+    band = {**person("[spunge]"), "type": "Group"}
+    found = links(
+        graph_of(release([credit("performer", band)])), RelationshipType.CONTRIBUTOR
+    )
+    assert list(found) == [("Album", "[spunge]", "performer")]
 
 
 def test_nothing_credited():
@@ -275,7 +373,7 @@ def test_unknown_shapes_are_ignored():
 
 def artist_links(answer: dict, kind: RelationshipType):
     data = GraphData()
-    artist_graph(answer, data)
+    artist_graph(answer["id"], answer, data)
     return links(data, kind), data
 
 
@@ -331,10 +429,20 @@ def test_a_link_seen_from_both_sides_is_one_link():
         ],
     }
     data = GraphData()
-    artist_graph(HERBIE, data)
+    artist_graph(HERBIE["id"], HERBIE, data)
     before = set(data.relationships)
-    artist_graph(band, data)
+    artist_graph(band["id"], band, data)
     assert set(data.relationships) == before
+
+
+def test_a_merged_artist_stays_the_artist_of_the_library():
+    data = GraphData()
+    artist_graph("old-id", HERBIE, data)
+    assert HANCOCK not in data.entities
+    assert data.entities["artist:old-id"].name == "Herbie Hancock"
+    bands = links(data, RelationshipType.MEMBER_OF)
+    quintet = bands["Herbie Hancock", "Miles Davis Quintet", ""]
+    assert quintet.source_id == "artist:old-id"
 
 
 def test_what_is_known_about_the_artist():

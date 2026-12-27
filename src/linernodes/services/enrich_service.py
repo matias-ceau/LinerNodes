@@ -367,7 +367,7 @@ class EnrichService:
                 for answer in lookups.answers(MUSICBRAINZ, "artist"):
                     # A musician asked about with --credited counts while an album credits them.
                     if answer.key in artists or f"artist:{answer.key}" in data.entities:
-                        artist_graph(answer.json(), data)
+                        artist_graph(answer.key, answer.json(), data)
                 results[MUSICBRAINZ] = graph.replace_origin(MUSICBRAINZ, data)
             if WIKIDATA in services:
                 data = GraphData()
