@@ -67,4 +67,4 @@ Each has a test in the task that owns the code.
   - `SyncService.sync` gains a `credits` step: applies kept answers, tells how many albums wait. `rebuild` applies kept answers after the notes; with no kept answer for an origin, that origin is carried over as before.
   - `linernodes enrich [--credited] [--limit N] [--refresh] [--status]`; `knowledge related NAME --role ROLE`.
   - Tests: second run makes no request; interrupted run resumes; `--refresh` under refusal keeps answers; rebuild with a client that raises on any request gives the same links; report lists a mis-tagged album; no contact refuses to start.
-- [ ] **6. Real data and documentation.** Run every "Done when" check of the spec, update `README.md`, then a fresh review of the branch.
+- [x] **6. Real data and documentation.** Run every "Done when" check of the spec, update `README.md`, then a fresh review of the branch.
