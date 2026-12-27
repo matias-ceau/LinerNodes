@@ -1,6 +1,5 @@
 import time
 from collections.abc import Iterable
-from datetime import datetime
 from typing import (
     Any,
     Protocol,
@@ -18,6 +17,7 @@ from .models import (
     Relationship,
     RelationshipType,
 )
+from .musicbrainz_credits import parse_date as _parse_date
 
 
 @runtime_checkable
@@ -28,16 +28,6 @@ class _KGDBProto(Protocol):
     def search_entities(self, query: str, entity_type: Any = None) -> Iterable[Any]: ...
 
     conn: Any
-
-
-def _parse_date(value: str | None) -> datetime | None:
-    """Read a MusicBrainz date, which may be only a year or a month."""
-    for pattern in ("%Y-%m-%d", "%Y-%m", "%Y"):
-        try:
-            return datetime.strptime(value or "", pattern)
-        except ValueError:
-            continue
-    return None
 
 
 def _link(source: Any, target: Any, kind: RelationshipType) -> Relationship:
