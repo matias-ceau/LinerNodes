@@ -54,7 +54,7 @@ Each has a test in the task that owns the code.
   - Roles: `instrument` and `vocal` links take their instrument or voice attributes as roles; other links take MusicBrainz's link name, with `recording` → `recording engineer` and `mix` → `mixing`. Qualifiers (`guest`, `solo`, `additional`, `assistant`, `co`, `executive`, `associate`) go to `attributes["qualifiers"]`.
   - `attributes["tracks"]` lists `"<disc>.<track>"`; a credit on the release lists every track.
   - Tests on a trimmed real answer (*Head Hunters*): Bennie Maupin `bass clarinet` with his tracks; composer through the work; two releases sharing a work give one work node; merged release; Various Artists ignored; same person twice on a track gives one link.
-- [x] **3. Artists.** `artist_path(mbid) -> str`; `artist_graph(answer: dict, data: GraphData) -> None`.
+- [x] **3. Artists.** `artist_path(mbid) -> str`; `artist_graph(asked: str, answer: dict, data: GraphData) -> None`.
   - `member of band` → `member_of` (member → band, `attributes["periods"]`); `teacher` → `taught_by` (student → teacher); `collaboration` → `collaborated_with`; any other artist link → `related_to` with MusicBrainz's name as role. The link is written from MusicBrainz's first entity, whatever side was asked, with that entity's ID as reference.
   - Tests: forward and backward answers give the same link id; two membership periods on one link.
 - [x] **4. Wikidata.** `query_form(mbids: list[str]) -> dict[str, str]`; `split_answer(answer: dict, asked: list[str]) -> dict[str, list[dict]]`; `wikidata_graph(mbid: str, rows: list[dict], names: Names, data: GraphData) -> None`.
@@ -67,4 +67,4 @@ Each has a test in the task that owns the code.
   - `SyncService.sync` gains a `credits` step: applies kept answers, tells how many albums wait. `rebuild` applies kept answers after the notes; with no kept answer for an origin, that origin is carried over as before.
   - `linernodes enrich [--credited] [--limit N] [--refresh] [--status]`; `knowledge related NAME --role ROLE`.
   - Tests: second run makes no request; interrupted run resumes; `--refresh` under refusal keeps answers; rebuild with a client that raises on any request gives the same links; report lists a mis-tagged album; no contact refuses to start.
-- [x] **6. Real data and documentation.** Run every "Done when" check of the spec, update `README.md`, then a fresh review of the branch.
+- [ ] **6. Real data and documentation.** Run every "Done when" check of the spec, update `README.md`, then a fresh review of the branch.
