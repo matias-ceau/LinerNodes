@@ -1,6 +1,6 @@
 # SPEC: Step 2a, credits and artist links
 
-Status: DRAFT, waiting for the owner's approval.
+Status: APPROVED on 2026-12-27.
 Date: 2026-12-27
 Previous step: `docs/specs/step-1-foundations.md` (done, merged into `main`).
 
@@ -70,7 +70,7 @@ A third file, `~/.local/share/linernodes/lookups.db`, holds each answer from Mus
 - It is never deleted or shortened by the program. There is no expiry.
 - An answer is replaced only when a newer complete answer has arrived.
 - "Not found" is kept too, so it is not asked again at every run, and it is reported.
-- `music.db` is built from it. Links of origin `musicbrainz` and `wikidata` are no longer carried over at rebuild: they are read again from the kept answers.
+- `music.db` is built from it. At rebuild, links of origin `musicbrainz` and `wikidata` are read again from the kept answers. An origin with no kept answer at all is carried over as before, so a database from before this step loses nothing.
 
 ### What is asked
 
@@ -112,7 +112,7 @@ Rules:
 
 ### Contact
 
-One setting, `contact`, is sent to MusicBrainz, Wikidata and ListenBrainz. It is `https://github.com/matias-ceau/LinerNodes` today. `listenbrainz.contact` is still read when `contact` is empty. Without any contact, `enrich` refuses to start and says which setting to fill.
+One setting, `services.contact`, is sent to MusicBrainz, Wikidata and ListenBrainz. It is `https://github.com/matias-ceau/LinerNodes` today. `listenbrainz.contact` is still read when `services.contact` is empty. Without any contact, `enrich` refuses to start and says which setting to fill.
 
 ### Behaviour
 
