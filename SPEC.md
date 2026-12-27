@@ -2,6 +2,7 @@
 
 Status: APPROVED on 2026-12-27.
 Date: 2026-12-27
+Amended on 2026-12-27: the first history import uses the ListenBrainz export instead of the API, as ListenBrainz requires.
 
 ## Why
 
@@ -102,11 +103,13 @@ The same link from two origins is two rows. Re-importing an origin replaces that
 
 ### Listening history
 
-- Read from the public ListenBrainz API. The user name comes from configuration. No token is needed.
+- The past comes from the official ListenBrainz export (a ZIP the owner downloads from their settings page): `linernodes history import <zip>`. ListenBrainz asks clients not to page through a whole history.
+- Recent listens come from the public API, at most one request per second. The user name comes from configuration. No token is needed.
 - Identity: listen time plus ListenBrainz `recording_msid`. The full original record is kept.
-- First run imports everything. Later runs re-read the last 30 days; `--full` re-reads all.
+- Each sync re-reads the 30 days before the last one. Without a first export, or after 90 days without a sync, it asks for a new export instead.
+- `sync` compares its count with the one ListenBrainz gives and reports missing listens.
 - A listen deleted on ListenBrainz stays local.
-- An interrupted import keeps what it received and resumes safely.
+- An export is imported completely or not at all. An interrupted sync is done again.
 - Requests respect the rate-limit headers and retry on temporary errors.
 - Matching to owned tracks uses the recording ID, then normalized artist and title. The match is stored in `music.db`, so it can be recalculated. If several albums hold the recording, all are linked.
 
@@ -162,7 +165,8 @@ Text the AI may update.
 ```text
 linernodes sync                 beets, ListenBrainz, then notes
 linernodes sources sync beets
-linernodes history sync [--full]
+linernodes history import listenbrainz_<user>_<time>.zip
+linernodes history sync
 linernodes history stats
 linernodes notes import [--apply]
 linernodes notes check          malformed blocks, conflicts, unmatched albums
