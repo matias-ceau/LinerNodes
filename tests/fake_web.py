@@ -31,8 +31,10 @@ class FakeWeb:
         self.answers: list[Reply | Exception] = []
         self.route: Callable[[str, str, bytes | None], Reply | Exception] | None = None
         self.waits: list[float] = []
+        self.opened = 0
 
     def connection(self, host: str, timeout: float = 0) -> "FakeConnection":
+        self.opened += 1
         return FakeConnection(self, host)
 
     @property

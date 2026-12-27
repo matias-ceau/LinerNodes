@@ -176,6 +176,15 @@ def test_not_found_is_an_answer(web):  # noqa: F811
     assert client().get("/ws/2/release/gone") is None
 
 
+def test_a_refusal_shifts_the_instant_of_the_next_attempt(web):  # noqa: F811
+    # MusicBrainz refills its budget at a fixed instant of each second: asking again
+    # a whole number of seconds later would fall at the same bad instant.
+    clock = Clock()
+    web.answers += [Reply(503, {}, Retry_After="1"), Reply(503, {}), Reply(200, {})]
+    assert client(clock).get("/a") == b"{}"
+    assert clock.sleeps == [pytest.approx(1.3), pytest.approx(1.3)]
+
+
 def test_waits_as_long_as_asked_then_longer_each_time(web):  # noqa: F811
     clock = Clock()
     web.answers += [
@@ -183,10 +192,20 @@ def test_waits_as_long_as_asked_then_longer_each_time(web):  # noqa: F811
         Reply(429, {}),
         ConnectionResetError("reset"),
         http.client.IncompleteRead(b"cut"),
+        Reply(503, {}),
+        Reply(503, {}),
         Reply(200, {"ok": True}),
     ]
-    assert client(clock).get("/a") == b'{"ok": true}'
-    assert [s for s in clock.sleeps if s > 1] == [30, 4, 8, 16]
+    assert client(clock, attempts=7).get("/a") == b'{"ok": true}'
+    assert clock.sleeps == pytest.approx([30.3, 1.3, 1.3, 2.3, 4.3, 8.3])
+
+
+def test_the_wait_never_exceeds_a_minute_unless_asked(web):  # noqa: F811
+    clock = Clock()
+    web.answers += [Reply(503, {}) for _ in range(12)]
+    with pytest.raises(ServiceBusy):
+        client(clock, attempts=12).get("/a")
+    assert max(clock.sleeps) == pytest.approx(60.3)
 
 
 def test_gives_up_after_its_attempts(web):  # noqa: F811
@@ -195,9 +214,58 @@ def test_gives_up_after_its_attempts(web):  # noqa: F811
     with pytest.raises(ServiceBusy, match="HTTP 503"):
         client(clock, attempts=3).get("/a")
     assert len(web.requests) == 3
-    assert len([s for s in clock.sleeps if s > 1]) == 2, (
-        "no wait after the last attempt"
-    )
+    assert len(clock.sleeps) == 2, "no wait once it has given up"
+
+
+def test_the_next_request_waits_after_a_give_up(web):  # noqa: F811
+    clock = Clock()
+    web.answers += [Reply(503, {}, Retry_After="120") for _ in range(2)]
+    web.answers += [Reply(200, {}), Reply(200, {})]
+    polite = client(clock, attempts=2)
+    with pytest.raises(ServiceBusy):
+        polite.get("/a")
+    polite.get("/b")
+    polite.get("/c")
+    assert clock.sleeps == pytest.approx([120.3, 120.3, 1.0])
+
+
+def test_a_connection_left_idle_is_opened_again(web):  # noqa: F811
+    clock = Clock()
+    web.answers += [Reply(200, {}) for _ in range(3)]
+    polite = client(clock)
+    polite.get("/a")
+    polite.get("/b")
+    assert web.opened == 1
+    clock.now += 30
+    polite.get("/c")
+    assert web.opened == 2
+
+
+@pytest.mark.parametrize(
+    "error", [EOFError("cut"), __import__("zlib").error("bad"), OSError("gzip")]
+)
+def test_a_damaged_answer_is_asked_again(web, error, monkeypatch):  # noqa: F811
+    import gzip
+
+    bodies = iter([error, b'{"a": 1}'])
+
+    def decompress(data):
+        found = next(bodies)
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    monkeypatch.setattr(gzip, "decompress", decompress)
+    web.answers += [Reply(200, b"x", Content_Encoding="gzip") for _ in range(2)]
+    assert client().get("/a") == b'{"a": 1}'
+
+
+@pytest.mark.parametrize(
+    "contact", ["caf\u00e9@example.org", "a\nInjected: header", "x\ry"]
+)
+def test_a_contact_that_cannot_be_sent_is_refused(contact):
+    with pytest.raises(ServiceError, match="contact"):
+        PoliteClient("musicbrainz.org", contact)
 
 
 def test_a_refusal_that_will_not_change_is_not_retried(web):  # noqa: F811
