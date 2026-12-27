@@ -4,7 +4,6 @@ GraphService: thin facade for knowledge graph data retrieval.
 Default behavior uses DatabaseManager.get_graph_data_bulk_cached(limit).
 Provides cache invalidation method.
 
-TODO: Consider enabling a DuckDB backend via a feature flag in a future phase.
 """
 
 from __future__ import annotations

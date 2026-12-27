@@ -24,10 +24,10 @@
 
 ## Tasks
 
-- [ ] **1. Repairs.** Isolate tests from the real home. Fix mutable defaults, lazy interface imports, real MCP tools on `127.0.0.1`, command-name tests, unused dependencies.
-- [ ] **2. Storage.** `text.py` (`normalize_name`, `normalize_title`), SQLite `KnowledgeGraphDB` with `replace_origin(origin, GraphData)`, schema version in `LinerDatabase`, `DatabaseManager.sync_source_tracks(source_type, tracks)`.
-- [ ] **3. beets.** `sources/beets_source.py`: `scan_tracks()` and `graph_data()`.
-- [ ] **4. History.** `history/store.py` (`HistoryStore`), `history/base.py` (`HistorySource`), `history/listenbrainz.py` (`ListenBrainzHistory`), matching to owned tracks.
-- [ ] **5. Notes.** `knowledge_graph/notes.py`: parsing, AI blocks, safe writes, import plan, graph data.
-- [ ] **6. Commands.** `services/sync_service.py`, `cli/sync_commands.py`, rebuild with swap.
+- [x] **1. Repairs.** Isolate tests from the real home. Fix mutable defaults, lazy interface imports, real MCP tools on `127.0.0.1`, command-name tests, unused dependencies.
+- [x] **2. Storage.** `text.py` (`normalize_name`, `normalize_title`), SQLite `KnowledgeGraphDB` with `replace_origin(origin, GraphData)`, schema version in `LinerDatabase`, `DatabaseManager.sync_source_tracks(source_type, tracks)`.
+- [x] **3. beets.** `sources/beets_source.py`: `scan_tracks()` and `graph_data()`.
+- [x] **4. History.** `history/store.py` (`HistoryStore`), `history/base.py` (`HistorySource`), `history/listenbrainz.py` (`ListenBrainzHistory`), matching to owned tracks.
+- [x] **5. Notes.** `knowledge_graph/notes.py`: parsing, AI blocks, safe writes, import plan, graph data.
+- [x] **6. Commands.** `services/sync_service.py`, `cli/sync_commands.py`, rebuild with swap.
 - [ ] **7. Real data and documentation.** Run every "Done when" check of the spec.

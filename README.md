@@ -4,7 +4,7 @@
 
 **Beyond music management - a lens for seeing the invisible architecture of music itself.**
 
-[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
 [![uv](https://img.shields.io/badge/built%20with-uv-blue.svg)](https://docs.astral.sh/uv/)
 [![MusicBrainz](https://img.shields.io/badge/metadata-MusicBrainz-orange.svg)](https://musicbrainz.org/)
   [MPD]
@@ -17,11 +17,7 @@ This file as well as most of the code has been AI generated, for better or worse
 ## 🌌 The Musical Cosmos Experience
 
 ### 🎪 The Interactive Demo
-```bash
-# Begin your journey through the musical universe
-    # python3 demo_tour.py
-```
-This is not just a demo - it's **Tour Chez Le Disquaire**, an immersive journey that reveals:
+[**Tour Chez Le Disquaire**](docs/tour_chez_le_disquaire.md) is an immersive journey that reveals:
 - How your music collection is a living constellation
 - The ACTUAL connections between seemingly distant artists
 - Why Ron Carter played bass on MC Solaar's "Un Ange En Danger" 
@@ -82,10 +78,10 @@ uv run linernodes config set mpd music_dir /path/to/your/music
 ### The Awakening
 ```bash
 # Import your musical universe (this is where the magic begins)
-uv run linernodes sources import-all
+uv run linernodes sync
 
-# Launch the interactive tour
-python3 demo_tour.py
+# See what an artist is linked to, and which source says so
+uv run linernodes knowledge related "Ron Carter"
 ```
 
 ### Alternative Paths
@@ -94,7 +90,7 @@ python3 demo_tour.py
 uv run linernodes interface web          # Casual exploration
 uv run linernodes interface graph        # Visual cosmos
 uv run linernodes interface tui          # Terminal mastery
-uv run linernodes database search "blue" # Command line archaeology
+uv run linernodes knowledge search "blue" # Command line archaeology
 ```
 - **Cloud Storage**: Google Drive, Dropbox, OneDrive music folders
 - **S3 Storage**: AWS S3, MinIO, and S3-compatible object storage
@@ -123,29 +119,31 @@ uv run linernodes database search "blue" # Command line archaeology
 git clone https://github.com/matias-ceau/LinerNodes.git
 cd LinerNodes
 
-# Install with uv (recommended)
-uv tool install +githttps://github.com/matias-ceau/LinerNodes.git
-
-
-# Or with pip
-pip install -e .
+# Install the `linernodes` command with uv
+uv tool install -e .
 ```
 
 ### Basic Setup
 
 ```bash
-# Initialize development configuration
-uv run linernodes config init-dev
+# Name your ListenBrainz account (only its public listens are read)
+linernodes config set listenbrainz username your_name
+# ListenBrainz asks clients for a contact address or URL
+linernodes config set listenbrainz contact https://example.org
 
-# Set your local music directory
-uv run linernodes config set sources.local.music_dirs "/path/to/your/music"
+# Import your past listens: download the export from
+# https://listenbrainz.org/settings/export/ first
+linernodes history import listenbrainz_your_name_1234567890.zip
+
+# Show which album notes would be copied from the original vault, then copy them
+linernodes notes import
+linernodes notes import --apply
+
+# Bring beets, recent listens and notes together. Run it as often as you like.
+linernodes sync
 
 # Setup and start MPD for playback
-uv run linernodes mpd setup
-
-# Scan and import your music
-uv run linernodes sources scan-all
-uv run linernodes sources import-all
+linernodes mpd setup
 ```
 
 ### Start Playing Music
@@ -185,16 +183,15 @@ uv run linernodes interface web
                        └──────────────────┘
 ```
 
-### Database Schema (SQLite)
+### Where the data lives
 
-The internal database serves as the single source of truth:
+| File in `~/.local/share/linernodes/` | Content | Can be rebuilt? |
+|---|---|---|
+| `music.db` | albums, tracks, and the graph: artists, genres, labels and their links | Yes: `linernodes database rebuild` |
+| `history.db` | every listen, kept forever | **No.** Back it up. |
 
-- **Tracks**: Core metadata (title, artist, album, duration, etc.)
-- **Albums**: Release information, cover art, track listings
-- **Artists**: Musician details, relationships, discography
-- **Sources**: References to where tracks can be accessed
-- **Relationships**: Artist collaborations, genre hierarchies
-- **Playback Data**: Listen history, ratings, user preferences
+Every link in the graph records its origin (`beets`, `note`, `musicbrainz`...), so a new
+import of one source never touches what another one said.
 
 ## 🔧 Configuration
 
@@ -210,60 +207,40 @@ LinerNodes uses a flexible configuration system with multiple sources:
 ```yaml
 # ~/.config/linernodes/config.yaml
 sources:
-  local:
-    music_dirs:
-      - /mnt/hdd4t/MEGA/UnifiedLibrary/music/
-      - ~/Music/
-    scan_interval: 3600  # seconds
-  
-  streaming:
-    spotify:
-      client_id: "${SPOTIFY_CLIENT_ID}"
-      client_secret: "${SPOTIFY_CLIENT_SECRET}"
-      playlists: ["Your Favorites", "Discover Weekly"]
-  
-  cloud:
-    google_drive:
-      credentials_path: ~/.config/linernodes/gdrive_creds.json
-      music_folder_id: "1BxYZ..."
-  
-  s3:
-    aws_s3:
-      bucket: my-music-bucket
-      prefix: music/
-      region: us-east-1
+  beets:
+    main:
+      library: ~/.config/beets/library.db   # opened read-only
+      directory: ~/music                    # `directory` in the beets configuration
 
-player:
-  backend: mpd  # Currently only MPD supported
-  mpd:
-    host: localhost
-    port: 6600
-    music_dir: /mnt/hdd4t/MEGA/UnifiedLibrary/music/
+listenbrainz:
+  username: your_name
+  contact: https://example.org
 
-database:
-  path: ~/.local/share/linernodes/music.db
-  backup_interval: 86400  # daily backups
+notes:
+  dir: ~/Sync/brain-dump/music              # shared by humans and AI
+  import_from: ~/PKM/notes                  # original vault, never modified
+
+mpd:
+  music_dir: ~/music
 ```
 
 ## 📚 Command Reference
 
-### Source Management
+### Synchronization
 ```bash
-# Configure sources
-linernodes config set sources.local.music_dirs "/path/to/music"
-linernodes config set sources.spotify.client_id "your_id"
-
-# Scan and import
-linernodes sources scan-all          # Discover new content
-linernodes sources import-all        # Import to database
-linernodes sources status           # Show source health
+linernodes sync                      # beets, ListenBrainz, then notes
+linernodes sources sync beets        # one source only
+linernodes history import FILE.zip   # past listens, from a ListenBrainz export
+linernodes history sync              # recent listens
+linernodes history stats
+linernodes notes import [--apply]    # first copy of the notes
+linernodes notes check               # malformed notes, conflicts, albums not in the library
 ```
 
 ### Music Player
 ```bash
 # Playback control
-linernodes player play/pause/stop
-linernodes player next/prev
+linernodes player play               # also: pause, stop, next, prev
 linernodes player volume 75
 
 # Playlist management
@@ -281,20 +258,18 @@ linernodes player albums
 ```bash
 # Import from MusicBrainz
 linernodes knowledge import-release "Radiohead OK Computer"
-linernodes knowledge import-by-mbid "b1392450-e666-3926-a536-22c65f834dee"
 
 # Explore relationships
 linernodes knowledge stats
 linernodes knowledge search "jazz fusion"
-linernodes knowledge related "Miles Davis"
+linernodes knowledge related "Miles Davis"   # links, with the origin of each
 ```
 
 ### Database Operations
 ```bash
 # Database management
 linernodes database info             # Show statistics
-linernodes database rebuild          # Rebuild from sources
-linernodes database backup           # Create backup
+linernodes database rebuild          # Rebuild from beets and notes, history untouched
 linernodes database export --format json
 ```
 
