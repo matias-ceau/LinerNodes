@@ -15,9 +15,11 @@ from ..backend.database.models import DatabaseManager
 from ..config.config_manager import ConfigManager
 from ..history import HistoryError, HistoryStore, ListenBrainzHistory, match_listens
 from ..knowledge_graph.graph_db import GraphData, KnowledgeGraphDB
+from ..knowledge_graph.lookups import default_lookups_path
 from ..knowledge_graph.notes import ORIGIN as NOTE_ORIGIN
 from ..knowledge_graph.notes import ObsidianNotes
 from ..sources.source_manager import SourceManager
+from .enrich_service import EnrichService
 
 logger = logging.getLogger(__name__)
 
@@ -39,10 +41,12 @@ class SyncService:
         config: ConfigManager | None = None,
         db_path: Path | None = None,
         history_path: Path | None = None,
+        lookups_path: Path | None = None,
     ) -> None:
         self.config = config or ConfigManager()
         self.db_path = db_path or default_db_path()
         self.history_path = history_path
+        self.lookups_path = lookups_path or default_lookups_path()
         self._library: DatabaseManager | None = None
 
     @property
@@ -66,9 +70,10 @@ class SyncService:
             raise SyncError(
                 "no user name: linernodes config set listenbrainz username <name>"
             )
-        return ListenBrainzHistory(
-            user, contact=self.config.get("listenbrainz", "contact")
+        contact = self.config.get("services", "contact") or self.config.get(
+            "listenbrainz", "contact"
         )
+        return ListenBrainzHistory(user, contact=contact)
 
     # Steps
 
@@ -78,6 +83,7 @@ class SyncService:
             ("library", self.sync_library),
             ("history", self.sync_history),
             ("notes", self.sync_notes),
+            ("credits", self.sync_credits),
         )
         results = []
         for name, step in steps:
@@ -137,18 +143,37 @@ class SyncService:
         self.library.invalidate_graph_cache()
         return f"{links['added']} links added, {links['removed']} removed"
 
+    def enrichment(self, db_path: Path | None = None) -> EnrichService:
+        return EnrichService(self.config, db_path or self.db_path, self.lookups_path)
+
+    def sync_credits(self) -> str:
+        """Read the kept MusicBrainz and Wikidata answers into the graph. No request is made."""
+        service = self.enrichment()
+        parts = [
+            f"{origin}: {links['added']} links added, {links['removed']} removed"
+            for origin, links in service.apply().items()
+        ]
+        waiting = len(service.pending().releases)
+        if waiting:
+            parts.append(f"{waiting} albums wait for linernodes enrich")
+        return "; ".join(parts) or "nothing to add"
+
     # Rebuild
 
     def rebuild(self) -> str:
         """Build a new library database and put it in place once complete.
 
-        Everything comes from beets and the notes again. Links from other origins are carried over.
+        Everything comes again from beets, the notes and the kept MusicBrainz and Wikidata
+        answers. Links from other origins are carried over.
         """
-        carried, had_notes, version = _read_before_rebuild(self.db_path)
+        again = self.enrichment().rebuildable()
+        carried, had_notes, version = _read_before_rebuild(self.db_path, again)
         building = self.db_path.with_name(f"{self.db_path.name}.new")
         _remove_database(building)
         try:
-            new = SyncService(self.config, building, self.history_path)
+            new = SyncService(
+                self.config, building, self.history_path, self.lookups_path
+            )
             # Carried entities come first: they may hold details beets does not have.
             with closing(KnowledgeGraphDB(building)) as graph:
                 for origin, data in carried.items():
@@ -156,6 +181,7 @@ class SyncService:
             new.sync_library()
             if had_notes or self.notes.notes_dir.is_dir():
                 new.sync_notes()
+            new.sync_credits()
             with HistoryStore(self.history_path) as store:
                 match_listens(store, new.library.db)
             stats = new.library.get_stats()
@@ -178,8 +204,13 @@ class SyncService:
         return self.db_path.with_name(f"{self.db_path.name}.{suffix}")
 
 
-def _read_before_rebuild(path: Path) -> tuple[dict[str, GraphData], bool, int]:
-    """Return what a rebuild must carry over, whether notes were in the graph, and the version."""
+def _read_before_rebuild(
+    path: Path, again: tuple[str, ...] = ()
+) -> tuple[dict[str, GraphData], bool, int]:
+    """Return what a rebuild must carry over, whether notes were in the graph, and the version.
+
+    Origins listed in `again` will be made again from kept answers: they are not carried.
+    """
     if not path.exists():
         return {}, False, SCHEMA_VERSION
     with closing(sqlite3.connect(path)) as conn:
@@ -204,6 +235,7 @@ def _read_before_rebuild(path: Path) -> tuple[dict[str, GraphData], bool, int]:
                 "SELECT DISTINCT origin FROM entity_origins WHERE origin NOT IN ('beets', ?)",
                 (NOTE_ORIGIN,),
             ).fetchall()
+            others = [row for row in others if row[0] not in again]
             if others:
                 raise SyncError(
                     f"{path} is from another version and holds links this one cannot carry over: "
@@ -212,7 +244,7 @@ def _read_before_rebuild(path: Path) -> tuple[dict[str, GraphData], bool, int]:
     if version != SCHEMA_VERSION:
         return {}, False, version
     with closing(KnowledgeGraphDB(path)) as graph:
-        carried = graph.export_origins(excluded=("beets", NOTE_ORIGIN))
+        carried = graph.export_origins(excluded=("beets", NOTE_ORIGIN, *again))
         had_notes = graph.conn.execute(
             "SELECT 1 FROM entity_origins WHERE origin = ? LIMIT 1", (NOTE_ORIGIN,)
         ).fetchone()

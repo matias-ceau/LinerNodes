@@ -1197,6 +1197,7 @@ def completion_cmd(shell: str) -> None:
 
 
 cli.add_command(sync_commands.sync)
+cli.add_command(sync_commands.enrich)
 cli.add_command(sync_commands.history)
 cli.add_command(sync_commands.notes)
 database.add_command(sync_commands.rebuild)

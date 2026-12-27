@@ -60,10 +60,13 @@ class Answer:
 
 
 class LookupStore:
-    def __init__(self, path: Path | None = None) -> None:
+    def __init__(self, path: Path | None = None, create: bool = True) -> None:
+        """Open the kept answers. With `create` off, a missing file reads as empty and stays missing."""
         self.path = path or default_lookups_path()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(self.path, timeout=30.0)
+        if create:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+        place = self.path if create or self.path.exists() else ":memory:"
+        self.conn = sqlite3.connect(place, timeout=30.0)
         try:
             self._migrate()
         except BaseException:

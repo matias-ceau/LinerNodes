@@ -165,6 +165,8 @@ class ConfigManager:
                     }
                 }
             },
+            # Sent to MusicBrainz, Wikidata and ListenBrainz, which want to know who asks.
+            "services": {"contact": None},
             "listenbrainz": {"username": None, "contact": None},
             "notes": {"dir": "~/Sync/brain-dump/music", "import_from": "~/PKM/notes"},
         }

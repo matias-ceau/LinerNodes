@@ -10,6 +10,7 @@ from linernodes.knowledge_graph.graph_db import (
     make_relationship,
 )
 from linernodes.knowledge_graph.models import (
+    BaseEntity,
     EntityFactory,
     EntityType,
     RelationshipType,
@@ -110,3 +111,37 @@ def test_database_from_another_version_is_refused(tmp_path):
     conn.close()
     with pytest.raises(SchemaMismatchError, match="database rebuild"):
         LinerDatabase(path)
+
+
+def test_a_link_that_comes_back_with_other_details_is_updated():
+    graph = KnowledgeGraphDB(":memory:")
+
+    def credit(tracks):
+        data = GraphData()
+        for kind, name in ((EntityType.ALBUM, "Album"), (EntityType.ARTIST, "Bassist")):
+            data.add_entity(
+                BaseEntity(id=entity_id(kind, name), entity_type=kind, name=name)
+            )
+        link = make_relationship(
+            entity_id(EntityType.ALBUM, "Album"),
+            entity_id(EntityType.ARTIST, "Bassist"),
+            RelationshipType.CONTRIBUTOR,
+            "musicbrainz",
+            role="bass",
+        )
+        link.attributes = {"tracks": tracks}
+        data.link(link)
+        return data
+
+    assert graph.replace_origin("musicbrainz", credit(["1.1"])) == {
+        "added": 1,
+        "removed": 0,
+    }
+    first = graph.get_relationships(entity_id(EntityType.ALBUM, "Album"))[0]
+    assert graph.replace_origin("musicbrainz", credit(["1.1", "1.2"])) == {
+        "added": 0,
+        "removed": 0,
+    }
+    again = graph.get_relationships(entity_id(EntityType.ALBUM, "Album"))[0]
+    assert again.attributes == {"tracks": ["1.1", "1.2"]}
+    assert (again.id, again.created_at) == (first.id, first.created_at)

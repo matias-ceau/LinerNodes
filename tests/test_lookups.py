@@ -63,6 +63,17 @@ def test_default_place_is_beside_the_library():
         assert store.path.exists()
 
 
+def test_reading_does_not_create_the_file(tmp_path):
+    with LookupStore(tmp_path / "l.db", create=False) as store:
+        assert store.keys("musicbrainz", "release") == set()
+        assert store.counts() == {}
+    assert not (tmp_path / "l.db").exists()
+    with LookupStore(tmp_path / "l.db") as store:
+        store.put("musicbrainz", "release", "rel", b"{}", "u")
+    with LookupStore(tmp_path / "l.db", create=False) as store:
+        assert store.keys("musicbrainz", "release") == {"rel"}
+
+
 def test_what_is_not_json_is_not_kept(tmp_path):
     with LookupStore(tmp_path / "l.db") as store:
         for body in (b"<html>Verifying...</html>", b'{"title": "cut', b""):
