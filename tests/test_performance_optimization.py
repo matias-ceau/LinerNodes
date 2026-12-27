@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Performance optimization validation tests.
 Verifies that the database + graph builder optimizations deliver the expected performance improvements.

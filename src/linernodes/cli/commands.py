@@ -103,7 +103,7 @@ complete -c {prog} -f -a "(env _{prog}_COMPLETE=fish_complete {prog})" -n '__fis
         raise click.exceptions.Exit(0)
 
 
-@click.group(context_settings=dict(help_option_names=["-h", "--help"]))
+@click.group(context_settings={"help_option_names": ["-h", "--help"]})
 @click.option(
     "--completion",
     "completion_shell",
@@ -715,7 +715,8 @@ def web(ctx: click.Context, port: int) -> None:
             str(port),
             "--server.headless",
             "true",
-        ]
+        ],
+        check=False,
     )
 
 
@@ -742,7 +743,8 @@ def graph(ctx: click.Context, port: int) -> None:
             str(port),
             "--server.headless",
             "true",
-        ]
+        ],
+        check=False,
     )
 
 

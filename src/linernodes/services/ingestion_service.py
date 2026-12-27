@@ -75,6 +75,6 @@ class IngestionService:
     def sync(self, name: str) -> dict:
         _logger.info(
             "sync invoked",
-            extra={"operation": "ingestion_sync", "name": name},
+            extra={"operation": "ingestion_sync", "source": name},
         )
         return self._manager.sync_source(name)

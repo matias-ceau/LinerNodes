@@ -24,9 +24,26 @@ from .models import (
 class _KGDBProto(Protocol):
     def add_entity(self, entity: Any, origin: str = ...) -> bool: ...
     def add_relationship(self, relationship: Any) -> bool: ...
+    def get_entity(self, entity_id: str) -> Any | None: ...
     def search_entities(self, query: str, entity_type: Any = None) -> Iterable[Any]: ...
 
     conn: Any
+
+
+def _parse_date(value: str | None) -> datetime | None:
+    """Read a MusicBrainz date, which may be only a year or a month."""
+    for pattern in ("%Y-%m-%d", "%Y-%m", "%Y"):
+        try:
+            return datetime.strptime(value or "", pattern)
+        except ValueError:
+            continue
+    return None
+
+
+def _link(source: Any, target: Any, kind: RelationshipType) -> Relationship:
+    return Relationship(
+        id=None, source_id=source.id, target_id=target.id, relationship_type=kind
+    )
 
 
 class MusicBrainzIntegration:
@@ -81,7 +98,8 @@ class MusicBrainzIntegration:
     def import_release_by_mbid(self, mbid: str) -> Album | None:
         """Import a specific release by MusicBrainz ID."""
         try:
-            existing = self._find_entity_by_mbid(mbid)
+            # An album known from beets still lacks what MusicBrainz says about it.
+            existing = self._find_entity_by_mbid(mbid, origin="musicbrainz")
             if existing:
                 return existing  # type: ignore
 
@@ -129,18 +147,7 @@ class MusicBrainzIntegration:
         """Create Album entity from MusicBrainz release data."""
 
         # Parse release date
-        release_date = None
-        if release_data.get("date"):
-            try:
-                date_str = release_data["date"]
-                if len(date_str) == 4:  # Year only
-                    release_date = datetime.strptime(date_str, "%Y")
-                elif len(date_str) == 7:  # Year-month
-                    release_date = datetime.strptime(date_str, "%Y-%m")
-                else:  # Full date
-                    release_date = datetime.strptime(date_str, "%Y-%m-%d")
-            except Exception:
-                pass
+        release_date = _parse_date(release_data.get("date"))
 
         # Get artist credit
         artist_credit = ""
@@ -192,28 +199,9 @@ class MusicBrainzIntegration:
         """Create Artist entity from MusicBrainz artist data."""
 
         # Parse dates
-        begin_date = None
-        end_date = None
-
-        if artist_data.get("life-span"):
-            life_span = artist_data["life-span"]
-            if life_span.get("begin"):
-                try:
-                    begin_date = datetime.strptime(life_span["begin"], "%Y-%m-%d")
-                except Exception:
-                    try:
-                        begin_date = datetime.strptime(life_span["begin"], "%Y")
-                    except Exception:
-                        pass
-
-            if life_span.get("end"):
-                try:
-                    end_date = datetime.strptime(life_span["end"], "%Y-%m-%d")
-                except Exception:
-                    try:
-                        end_date = datetime.strptime(life_span["end"], "%Y")
-                    except Exception:
-                        pass
+        life_span = artist_data.get("life-span") or {}
+        begin_date = _parse_date(life_span.get("begin"))
+        end_date = _parse_date(life_span.get("end"))
 
         artist = EntityFactory.create_artist(
             name=artist_data.get("name", "Unknown Artist"),
@@ -251,12 +239,7 @@ class MusicBrainzIntegration:
                     self._add_entity(artist)
 
                 # Create relationship
-                relationship = Relationship(
-                    id=None,
-                    source_id=album.id,
-                    target_id=artist.id,
-                    relationship_type=RelationshipType.PERFORMED_BY,
-                )
+                relationship = _link(album, artist, RelationshipType.PERFORMED_BY)
                 self._add_relationship(relationship)
 
     def _import_release_recordings(self, release_data: dict[str, Any], album: Album):
@@ -289,11 +272,8 @@ class MusicBrainzIntegration:
                 track_recordings.append(recording.id)
 
                 # Create relationship
-                relationship = Relationship(
-                    id=None,
-                    source_id=album.id,
-                    target_id=recording.id,
-                    relationship_type=RelationshipType.CONTAINS_RECORDING,
+                relationship = _link(
+                    album, recording, RelationshipType.CONTAINS_RECORDING
                 )
                 self._add_relationship(relationship)
 
@@ -324,12 +304,7 @@ class MusicBrainzIntegration:
                 self._add_entity(label)
 
             # Create relationship
-            relationship = Relationship(
-                id=None,
-                source_id=album.id,
-                target_id=label.id,
-                relationship_type=RelationshipType.RELEASED_BY,
-            )
+            relationship = _link(album, label, RelationshipType.RELEASED_BY)
             self._add_relationship(relationship)
 
     def _import_release_genres(self, release_data: dict[str, Any], album: Album):
@@ -344,14 +319,7 @@ class MusicBrainzIntegration:
 
                 genre = EntityFactory.create_genre(name=genre_name)
                 self._add_entity(genre)
-                self._add_relationship(
-                    Relationship(
-                        id=None,
-                        source_id=album.id,
-                        target_id=genre.id,
-                        relationship_type=RelationshipType.HAS_GENRE,
-                    )
-                )
+                self._add_relationship(_link(album, genre, RelationshipType.HAS_GENRE))
 
         # Update album genres
         album.genres = genres
@@ -362,18 +330,14 @@ class MusicBrainzIntegration:
         # This would handle band memberships, collaborations, etc.
         # Simplified implementation for now
 
-    def _find_entity_by_mbid(self, mbid: str) -> Any | None:
-        """Find an existing entity by MusicBrainz ID."""
-        try:
-            result = self.kg_db.conn.execute(  # raw lookup if backend provides .conn
-                "SELECT * FROM entities WHERE mbid = ?", (mbid,)
-            ).fetchone()
-
-            if result:
-                return self.kg_db._row_to_entity(result)  # type: ignore
-        except Exception:
-            pass
-        return None
+    def _find_entity_by_mbid(self, mbid: str, origin: str | None = None) -> Any | None:
+        """Find an entity by MusicBrainz ID, if asked only among those of one origin."""
+        row = self.kg_db.conn.execute(
+            "SELECT id FROM entities WHERE mbid = ? AND (? IS NULL OR id IN "
+            "(SELECT entity_id FROM entity_origins WHERE origin = ?))",
+            (mbid, origin, origin),
+        ).fetchone()
+        return self.kg_db.get_entity(row[0]) if row else None
 
     def bulk_import_from_collection(self, file_paths: list[str]) -> dict[str, int]:
         """Import multiple audio files using their metadata."""

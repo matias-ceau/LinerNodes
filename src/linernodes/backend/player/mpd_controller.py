@@ -1,3 +1,4 @@
+import contextlib
 import os as _os
 import random
 import shutil
@@ -34,6 +35,7 @@ class MPDClient(Protocol):
     def currentsong(self) -> dict[str, Any]: ...
     def listall(self, uri: str | None = None) -> Iterable[dict[str, Any]]: ...
     def close(self) -> Any: ...
+    def search(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]: ...
 
 
 # Keep a runtime alias to the real client for construction if used elsewhere
@@ -177,7 +179,7 @@ class MpdController:
                         "tcp_error": str(connect_error),
                     },
                 )
-                raise Exception(
+                raise ConnectionError(
                     f"Failed to connect to MPD: {connect_error}. Original error: {e}"
                 )
 
@@ -266,8 +268,7 @@ audio_output {{
                 result = subprocess.run(
                     ["mpd", str(self.mpd_config_file)],
                     check=True,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
+                    capture_output=True,
                 )
                 _logger.info(
                     "MPD started",
@@ -296,8 +297,8 @@ audio_output {{
         for setting, value in defaults.items():
             try:
                 getattr(self.client, setting)(value)
-            except Exception:
-                pass
+            except Exception as e:
+                _logger.warning(f"MPD refused the setting {setting}: {e}")
 
     def update_database(self):
         """Update MPD database."""
@@ -370,7 +371,7 @@ audio_output {{
                 if len(path_parts) >= 2:
                     album_path = "/".join(path_parts[:2])
                     albums.add(album_path)
-        return sorted(list(albums))
+        return sorted(albums)
 
     def add_album_to_playlist(self, album_path: str):
         """Add all files from an album directory to playlist."""
@@ -393,8 +394,6 @@ audio_output {{
         return []
 
     def __del__(self):
-        try:
+        with contextlib.suppress(Exception):
             self.client.close()
             self.client.disconnect()
-        except Exception:
-            pass

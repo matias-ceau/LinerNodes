@@ -1,6 +1,7 @@
 """Terminal interface built with Textual."""
 
 import asyncio
+from typing import ClassVar
 
 from textual import work
 from textual.app import App, ComposeResult
@@ -109,7 +110,7 @@ class MusicPlayerTUI(App[None]):
     }
     """
 
-    BINDINGS = [
+    BINDINGS: ClassVar = [
         Binding("q", "quit", "Quit"),
         Binding("space", "toggle_play", "Play/Pause"),
         Binding("n", "next_track", "Next"),
@@ -171,8 +172,8 @@ class MusicPlayerTUI(App[None]):
             self.status_widget.player_state = status.get("state", "stop")
             self.status_widget.volume = int(status.get("volume", 0))
 
-        except Exception:
-            pass
+        except Exception as e:
+            self.log.warning(f"cannot read the player status: {e}")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:  # type: ignore
         """Handle button press events."""

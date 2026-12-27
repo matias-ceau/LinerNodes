@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Performance test for LinerNodes graph rendering.
 Tests various node counts to measure performance scaling.

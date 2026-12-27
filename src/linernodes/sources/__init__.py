@@ -131,7 +131,7 @@ if local_source.is_available():
 """
 
 # Import source implementations to register them
-from . import beets_source, local_files
+from . import beets_source, local_files  # noqa: F401
 from .base import MusicSource, SourceStatus, SourceTrack, source_registry
 from .source_manager import SourceManager
 

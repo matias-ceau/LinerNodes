@@ -28,10 +28,9 @@ class _JsonFormatter(logging.Formatter):
         # Optional extras
         if record.exc_info:
             data["exc_info"] = self.formatException(record.exc_info)
-        if hasattr(record, "operation"):
-            data["operation"] = record.operation
-        if hasattr(record, "request_id"):
-            data["request_id"] = record.request_id
+        for extra in ("operation", "request_id"):
+            if hasattr(record, extra):
+                data[extra] = getattr(record, extra)
         # Manual JSON to avoid importing json in hot paths
         # It's acceptable to import json here since it's stdlib and tiny.
         import json as _json

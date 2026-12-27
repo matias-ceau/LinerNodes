@@ -7,7 +7,7 @@ import mimetypes
 import os
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 try:
     import mutagen
@@ -31,7 +31,7 @@ class LocalFileSource(LocalSource):
     """Local file system music source."""
 
     # Supported audio formats
-    SUPPORTED_EXTENSIONS = {
+    SUPPORTED_EXTENSIONS: ClassVar[set[str]] = {
         ".mp3",
         ".flac",
         ".ogg",
@@ -127,10 +127,7 @@ class LocalFileSource(LocalSource):
 
         # Check MIME type as fallback
         mime_type, _ = mimetypes.guess_type(str(file_path))
-        if mime_type and mime_type.startswith("audio/"):
-            return True
-
-        return False
+        return bool(mime_type and mime_type.startswith("audio/"))
 
     def _extract_track_metadata(self, file_path: Path) -> SourceTrack | None:
         """Extract metadata from a music file."""

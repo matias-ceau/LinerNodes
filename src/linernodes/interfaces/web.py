@@ -1,34 +1,12 @@
-import sys
 import time
 from pathlib import Path
 from typing import Any
 
-try:
-    import streamlit as st  # optional dependency for tests
-except Exception:  # pragma: no cover
+import streamlit as st
 
-    class _StubStreamlit:
-        def __getattr__(self, name):
-            def _noop(*args, **kwargs):
-                return None
-
-            return _noop
-
-    st = _StubStreamlit()  # type: ignore
-
-# Handle imports for both direct execution and package import
-try:
-    from ..backend.database.models import DatabaseManager
-    from ..backend.player.mpd_controller import MpdController
-    from ..config.config_manager import ConfigManager
-except ImportError:
-    # Handle direct execution by adding parent directory to path
-    import os
-
-    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
-    from linernodes.backend.database.models import DatabaseManager
-    from linernodes.backend.player.mpd_controller import MpdController
-    from linernodes.config.config_manager import ConfigManager
+from linernodes.backend.database.models import DatabaseManager
+from linernodes.backend.player.mpd_controller import MpdController
+from linernodes.config.config_manager import ConfigManager
 
 
 class WebInterface:

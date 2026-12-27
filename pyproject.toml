@@ -39,3 +39,20 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/linernodes"]
+
+[tool.ruff.lint.per-file-ignores]
+# Older modules still catch every exception. Narrow these as each module is next changed.
+"src/linernodes/backend/database/*.py" = ["BLE001"]
+"src/linernodes/backend/player/*.py" = ["BLE001"]
+"src/linernodes/cli/commands.py" = ["BLE001"]
+"src/linernodes/config/*.py" = ["BLE001"]
+"src/linernodes/interfaces/*.py" = ["BLE001"]
+"src/linernodes/knowledge_graph/models.py" = ["BLE001"]
+"src/linernodes/knowledge_graph/musicbrainz_integration.py" = ["BLE001"]
+"src/linernodes/observability/*.py" = ["BLE001"]
+"src/linernodes/services/*.py" = ["BLE001"]
+"src/linernodes/sources/base.py" = ["BLE001"]
+"src/linernodes/sources/local_files.py" = ["BLE001"]
+"src/linernodes/sources/source_manager.py" = ["BLE001"]
+"tests/test_graph_data.py" = ["BLE001"]
+"tests/test_performance.py" = ["BLE001"]

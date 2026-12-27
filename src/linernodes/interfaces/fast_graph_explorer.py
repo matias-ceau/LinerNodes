@@ -214,7 +214,7 @@ class FastMusicGraphExplorer:
             x=edge_x,
             y=edge_y,
             mode="lines",
-            line=dict(width=0.5, color="#888"),
+            line={"width": 0.5, "color": "#888"},
             hoverinfo="none",
             showlegend=False,
         )
@@ -246,7 +246,11 @@ class FastMusicGraphExplorer:
                     x=buf["x"],
                     y=buf["y"],
                     mode="markers+text",
-                    marker=dict(size=buf["sizes"], color=buf["color"], opacity=0.8),
+                    marker={
+                        "size": buf["sizes"],
+                        "color": buf["color"],
+                        "opacity": 0.8,
+                    },
                     text=buf["texts"],
                     textposition="middle center",
                     name=node_type.title(),
@@ -259,21 +263,21 @@ class FastMusicGraphExplorer:
             title=f"Music Universe - {node_count:,} nodes (Local Data Only)",
             showlegend=True,
             hovermode="closest",
-            margin=dict(b=20, l=5, r=5, t=40),
+            margin={"b": 20, "l": 5, "r": 5, "t": 40},
             annotations=[
-                dict(
-                    text=f"Built in {graph_data['stats']['build_time']:.2f}s",
-                    showarrow=False,
-                    xref="paper",
-                    yref="paper",
-                    x=0.005,
-                    y=-0.002,
-                    xanchor="left",
-                    font=dict(size=10),
-                )
+                {
+                    "text": f"Built in {graph_data['stats']['build_time']:.2f}s",
+                    "showarrow": False,
+                    "xref": "paper",
+                    "yref": "paper",
+                    "x": 0.005,
+                    "y": -0.002,
+                    "xanchor": "left",
+                    "font": {"size": 10},
+                }
             ],
-            xaxis=dict(showgrid=False, zeroline=False, showticklabels=False),
-            yaxis=dict(showgrid=False, zeroline=False, showticklabels=False),
+            xaxis={"showgrid": False, "zeroline": False, "showticklabels": False},
+            yaxis={"showgrid": False, "zeroline": False, "showticklabels": False},
             plot_bgcolor="white",
         )
 

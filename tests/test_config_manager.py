@@ -121,7 +121,8 @@ class TestConfigManager:
         with open(self.config_path, "w") as f:
             f.write("invalid: yaml: content: [")
 
-        with patch.dict("os.environ", {"XDG_CONFIG_HOME": self.temp_dir}):
-            # Should handle gracefully and create default config
-            with pytest.raises(yaml.YAMLError):
-                ConfigManager()
+        with (
+            patch.dict("os.environ", {"XDG_CONFIG_HOME": self.temp_dir}),
+            pytest.raises(yaml.YAMLError),
+        ):
+            ConfigManager()

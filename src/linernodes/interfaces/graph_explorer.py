@@ -247,7 +247,7 @@ class MusicGraphExplorer:
         edge_trace = go.Scatter(  # type: ignore[union-attr]
             x=edge_x,
             y=edge_y,
-            line=dict(width=0.5, color="#888"),
+            line={"width": 0.5, "color": "#888"},
             hoverinfo="none",
             mode="lines",
         )
@@ -280,17 +280,17 @@ class MusicGraphExplorer:
                 hovertext=hover_text,
                 text=node_text,
                 textposition="middle center",
-                textfont=dict(size=6 if len(nodes_of_type) > 1000 else 8),
-                marker=dict(
-                    showscale=False,
-                    color=self.entity_colors[entity_type],
-                    size=self.entity_sizes[entity_type]
+                textfont={"size": 6 if len(nodes_of_type) > 1000 else 8},
+                marker={
+                    "showscale": False,
+                    "color": self.entity_colors[entity_type],
+                    "size": self.entity_sizes[entity_type]
                     if len(nodes_of_type) < 2000
                     else max(4, self.entity_sizes[entity_type] // 2),
-                    line=dict(width=1, color="white")
+                    "line": {"width": 1, "color": "white"}
                     if len(nodes_of_type) < 5000
-                    else dict(width=0),
-                ),
+                    else {"width": 0},
+                },
                 name=entity_type.title(),
             )
             traces.append(node_trace)
@@ -299,25 +299,28 @@ class MusicGraphExplorer:
         fig = go.Figure(  # type: ignore[union-attr]
             data=traces,
             layout=go.Layout(  # type: ignore[union-attr]
-                title=dict(text="Music Collection Knowledge Graph", font=dict(size=16)),
+                title={
+                    "text": "Music Collection Knowledge Graph",
+                    "font": {"size": 16},
+                },
                 showlegend=True,
                 hovermode="closest",
-                margin=dict(b=20, l=5, r=5, t=40),
+                margin={"b": 20, "l": 5, "r": 5, "t": 40},
                 annotations=[
-                    dict(
-                        text="Explore connections between artists, albums, tracks, and genres",
-                        showarrow=False,
-                        xref="paper",
-                        yref="paper",
-                        x=0.005,
-                        y=-0.002,
-                        xanchor="left",
-                        yanchor="bottom",
-                        font=dict(color="#888", size=12),
-                    )
+                    {
+                        "text": "Explore connections between artists, albums, tracks, and genres",
+                        "showarrow": False,
+                        "xref": "paper",
+                        "yref": "paper",
+                        "x": 0.005,
+                        "y": -0.002,
+                        "xanchor": "left",
+                        "yanchor": "bottom",
+                        "font": {"color": "#888", "size": 12},
+                    }
                 ],
-                xaxis=dict(showgrid=False, zeroline=False, showticklabels=False),
-                yaxis=dict(showgrid=False, zeroline=False, showticklabels=False),
+                xaxis={"showgrid": False, "zeroline": False, "showticklabels": False},
+                yaxis={"showgrid": False, "zeroline": False, "showticklabels": False},
                 plot_bgcolor="white",
             ),
         )

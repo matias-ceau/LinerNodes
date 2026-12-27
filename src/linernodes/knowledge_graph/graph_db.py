@@ -102,9 +102,7 @@ def make_relationship(
     role: str = "",
 ) -> Relationship:
     """Build a relationship whose id depends only on its content."""
-    key = "\x1f".join(
-        (source_id, target_id, relationship_type.value, role, origin, reference)
-    )
+    key = f"{source_id}\x1f{target_id}\x1f{relationship_type.value}\x1f{role}\x1f{origin}\x1f{reference}"
     return Relationship(
         id=hashlib.sha256(key.encode("utf-8", "surrogateescape")).hexdigest()[:32],
         source_id=source_id,
@@ -259,6 +257,14 @@ class KnowledgeGraphDB:
     def add_relationship(self, relationship: Relationship) -> bool:
         with self.conn:
             self._write_relationships([relationship])
+            # Both ends now also belong to this origin: another one cannot remove them.
+            self.conn.executemany(
+                "INSERT OR IGNORE INTO entity_origins VALUES (?, ?)",
+                [
+                    (end, relationship.origin)
+                    for end in (relationship.source_id, relationship.target_id)
+                ],
+            )
         return True
 
     def _write_relationships(self, relationships: Iterable[Relationship]) -> None:

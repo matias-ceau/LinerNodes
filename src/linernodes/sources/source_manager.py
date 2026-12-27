@@ -164,7 +164,7 @@ class SourceManager:
             "sources": {},
         }
 
-        for source_name, source in self.sources.items():
+        for source_name in self.sources:
             source_results = self.import_source(source_name)
             results["sources"][source_name] = source_results
 
@@ -245,7 +245,7 @@ class SourceManager:
         return {
             "total_sources": len(statuses),
             "available_sources": len(available_sources),
-            "source_types": list(set(s.type for s in statuses)),
+            "source_types": list({s.type for s in statuses}),
             "database_stats": db_stats,
             "sources": statuses,
         }

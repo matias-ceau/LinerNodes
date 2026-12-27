@@ -336,7 +336,7 @@ class DatabaseManager:
             }
 
     def get_relationships_batch(
-        self, node_types: list[str] = None, limit: int = 10000
+        self, node_types: list[str] | None = None, limit: int = 10000
     ) -> list[dict]:
         """Get relationships in batch for specific node types."""
         with self.db.connection() as conn:
@@ -629,7 +629,7 @@ class DatabaseManager:
         return cache[key]
 
     def get_stats(self) -> dict[str, Any]:
-        stats = self.db.get_database_stats()
+        stats: dict[str, Any] = dict(self.db.get_database_stats())
 
         if stats.get("tracks", 0) > 0:
             stats["coverage_percent"] = (

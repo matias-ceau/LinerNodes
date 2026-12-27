@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Test graph data generation directly."""
 
 from src.linernodes.interfaces.graph_explorer import MusicGraphExplorer
@@ -35,4 +34,4 @@ def test_graph_generation():
 
 if __name__ == "__main__":
     success = test_graph_generation()
-    exit(0 if success else 1)
+    raise SystemExit(0 if success else 1)
