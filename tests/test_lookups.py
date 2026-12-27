@@ -200,6 +200,47 @@ def test_waits_as_long_as_asked_then_longer_each_time(web):  # noqa: F811
     assert clock.sleeps == pytest.approx([30.3, 1.3, 1.3, 2.3, 4.3, 8.3])
 
 
+@pytest.mark.parametrize(
+    ("asked", "waited"),
+    [("nan", 1.3), ("inf", 1.3), ("-5", 1.3), ("soon", 1.3), ("999999", 3600.3)],
+)
+def test_a_senseless_wait_is_not_obeyed(web, asked, waited):  # noqa: F811
+    clock = Clock()
+    web.answers += [Reply(503, {}, Retry_After=asked), Reply(200, {})]
+    client(clock).get("/a")
+    assert clock.sleeps == pytest.approx([waited])
+
+
+def test_the_wait_counts_from_the_refusal(web):  # noqa: F811
+    clock = Clock()
+
+    def slow(host, path, body):
+        clock.now += 4  # the service takes its time to decline
+        return (
+            Reply(503, {}, Retry_After="5")
+            if len(web.requests) == 1
+            else Reply(200, {})
+        )
+
+    web.route = slow
+    client(clock).get("/a")
+    assert clock.sleeps == pytest.approx([5.3])
+
+
+def test_opening_the_connection_is_not_part_of_the_second(web):  # noqa: F811
+    clock, left = Clock(), []
+
+    def handshake() -> None:
+        clock.now += 0.4
+
+    web.on_connect = handshake
+    web.route = lambda host, path, body: left.append(clock.now) or Reply(200, {})
+    polite = client(clock)
+    polite.get("/a")
+    polite.get("/b")
+    assert left[1] - left[0] == pytest.approx(1.0)
+
+
 def test_the_wait_never_exceeds_a_minute_unless_asked(web):  # noqa: F811
     clock = Clock()
     web.answers += [Reply(503, {}) for _ in range(12)]
@@ -278,6 +319,16 @@ def test_what_was_merged_is_followed_to_its_new_address(web):  # noqa: F811
     assert all(CONTACT in headers["User-Agent"] for *_, headers in web.requests)
 
 
+def test_the_question_stays_the_same_at_the_new_address(web):  # noqa: F811
+    web.route = lambda host, path, body: (
+        Reply(200, {"id": "new"})
+        if "/new" in path
+        else Reply(301, {}, Location="/ws/2/release/new?fmt=xml")
+    )
+    client().get("/ws/2/release/old?inc=recordings&fmt=json")
+    assert web.paths[-1] == "/ws/2/release/new?inc=recordings&fmt=json"
+
+
 def test_a_new_address_may_be_given_without_the_host(web):  # noqa: F811
     web.answers += [Reply(302, {}, Location="/ws/2/artist/new"), Reply(200, {})]
     assert client().get("/ws/2/artist/old") == b"{}"
@@ -285,7 +336,16 @@ def test_a_new_address_may_be_given_without_the_host(web):  # noqa: F811
 
 
 @pytest.mark.parametrize(
-    "elsewhere", ["https://example.org/x", "http://musicbrainz.org/x", "//evil/x", None]
+    "elsewhere",
+    [
+        "https://example.org/x",
+        "http://musicbrainz.org/x",
+        "//evil/x",
+        None,
+        "/ws/2/artist/x",  # something of another kind than what was asked
+        "/b c",
+        "/b\u00e9",
+    ],
 )
 def test_nothing_is_followed_to_another_place(web, elsewhere):  # noqa: F811
     headers = {"Location": elsewhere} if elsewhere else {}

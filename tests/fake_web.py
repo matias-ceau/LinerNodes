@@ -32,6 +32,7 @@ class FakeWeb:
         self.route: Callable[[str, str, bytes | None], Reply | Exception] | None = None
         self.waits: list[float] = []
         self.opened = 0
+        self.on_connect: Callable[[], None] | None = None
 
     def connection(self, host: str, timeout: float = 0) -> "FakeConnection":
         self.opened += 1
@@ -46,8 +47,11 @@ class FakeConnection:
     def __init__(self, web: FakeWeb, host: str) -> None:
         self.web, self.host = web, host
         self.pending: Reply | Exception | None = None
+        self.connected = False
 
     def request(self, method, path, body=None, headers=None):
+        if not self.connected:  # as the real one does
+            self.connect()
         self.web.requests.append((self.host, method, path, body, dict(headers or {})))
         if self.web.answers:
             self.pending = self.web.answers.pop(0)
@@ -60,6 +64,11 @@ class FakeConnection:
         if isinstance(self.pending, Exception):
             raise self.pending
         return self.pending
+
+    def connect(self):
+        self.connected = True
+        if self.web.on_connect:
+            self.web.on_connect()
 
     def close(self):
         pass

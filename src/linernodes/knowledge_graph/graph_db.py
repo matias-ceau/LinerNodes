@@ -151,6 +151,30 @@ def _differ(new: tuple[Any, ...], stored: tuple[Any, ...]) -> bool:
     return (json.loads(new[0]), *new[1:]) != (json.loads(stored[0]), *stored[1:])
 
 
+def check_storable(data: GraphData) -> None:
+    """Raise `TypeError` or `ValueError` when something in `data` could not be written."""
+
+    def text(value: Any) -> None:
+        if not isinstance(value, str):
+            raise TypeError(f"{value!r} is not text")
+        value.encode("utf-8")  # half a character cannot be stored
+
+    for entity in data.entities.values():
+        extra = {
+            f.name: getattr(entity, f.name)
+            for f in fields(entity)
+            if f.name not in _COLUMNS
+        }
+        text(json.dumps(extra, default=_to_json, ensure_ascii=False))
+        for value in (entity.id, entity.name, entity.mbid or ""):
+            text(value)
+    for link in data.relationships.values():
+        for value in (link.id, link.source_id, link.target_id, link.role):
+            text(value)
+        text(link.reference or "")
+        text(_details(link)[0])
+
+
 def _to_datetime(value: Any) -> Any:
     return datetime.fromisoformat(value) if isinstance(value, str) else value
 

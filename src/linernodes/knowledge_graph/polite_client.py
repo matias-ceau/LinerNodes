@@ -10,6 +10,9 @@ import gzip
 import http.client
 import json
 import logging
+import math
+import posixpath
+import re
 import time
 import zlib
 from collections.abc import Callable
@@ -26,6 +29,8 @@ LONGEST_WAIT = 60.0
 IDLE = 10.0  # seconds after which the service may have closed the connection
 MOVED = frozenset({301, 302, 303, 307, 308})
 MOST_MOVES = 3  # redirects followed for one question
+LONGEST_ASKED = 3600.0  # the longest wait a service may ask for
+_SENDABLE = re.compile(r"[!-~]+")  # what a request line can carry
 
 
 class ServiceError(RuntimeError):
@@ -105,7 +110,7 @@ class PoliteClient:
                 if status == 404:
                     self._refusals, self._hold = 0, 0.0
                     return None
-                moved = self._moved(answered.get("Location"))
+                moved = self._moved(answered.get("Location"), path)
                 if status in MOVED and method == "GET" and moved:
                     # What was merged into something else is answered from its new address.
                     moves += 1
@@ -124,22 +129,32 @@ class PoliteClient:
                 asked = _seconds(answered.get("Retry-After"))
             attempts += 1
             self._refusals += 1
+            self._last = self._clock()  # the wait counts from the refusal
             longer = 2.0 ** (self._refusals - QUICK_ATTEMPTS)
             self._hold = max(asked, min(max(1.0, longer), LONGEST_WAIT)) + SHIFT
             logger.debug("%s: %s, waiting %.1f s", self.host, problem, self._hold)
         raise ServiceBusy(f"{self.host} cannot answer for now: {problem}")
 
-    def _moved(self, location: str | None) -> str | None:
-        """The path a redirect points to, when it stays on this service over HTTPS."""
+    def _moved(self, location: str | None, asked: str) -> str | None:
+        """Where a redirect sends the question, when it is the same question to this service.
+
+        Only the place changes: the new address must be beside the one asked, over
+        HTTPS on this host, and it is asked with the query first sent.
+        """
         if not location:
             return None
-        target = urlsplit(location)
+        target, before = urlsplit(location), urlsplit(asked)
         elsewhere = (target.scheme or target.netloc) and (
             target.scheme != "https" or target.netloc != self.host
         )
-        if elsewhere or not target.path.startswith("/"):
+        if (
+            elsewhere
+            or not _SENDABLE.fullmatch(target.path)
+            or not target.path.startswith("/")
+            or posixpath.dirname(target.path) != posixpath.dirname(before.path)
+        ):
             return None
-        return f"{target.path}?{target.query}" if target.query else target.path
+        return f"{target.path}?{before.query}" if before.query else target.path
 
     def _send(
         self, method: str, path: str, body: bytes | None, headers: dict[str, str]
@@ -155,6 +170,8 @@ class PoliteClient:
                 self.close()
         if self._connection is None:
             self._connection = http.client.HTTPSConnection(self.host, timeout=90)
+            # Opened before the second starts: the service counts when requests arrive.
+            self._connection.connect()
         self._last = self._clock()
         self.requests += 1
         sent = {
@@ -173,6 +190,8 @@ class PoliteClient:
 
 def _seconds(value: str | None) -> float:
     try:
-        return float(value or 0)
+        asked = float(value or 0)
     except ValueError:  # a date: the growing wait applies instead
         return 0.0
+    # A wait that is no number, negative or endless is not obeyed.
+    return min(asked, LONGEST_ASKED) if math.isfinite(asked) and asked > 0 else 0.0

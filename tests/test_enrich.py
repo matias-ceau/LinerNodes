@@ -247,6 +247,13 @@ def test_every_request_counts_toward_the_limit(service, web):  # noqa: F811
     assert result.kept == 1 and result.gave_up == 0
 
 
+def test_the_end_of_a_limited_run_tells_what_was_really_sent(service, web):  # noqa: F811
+    web.route.refuse = True
+    result = service.run(limit=2)
+    assert result.requests == 5, "the attempts for the item under way are not cut short"
+    assert result.stopped == "stopped after 5 requests, the limit being 2"
+
+
 def test_the_steps_tell_how_much_is_left(service, web):  # noqa: F811
     steps = []
     service.run(credited=True, on_step=lambda *step: steps.append(step))
@@ -261,15 +268,57 @@ def test_the_steps_tell_how_much_is_left(service, web):  # noqa: F811
     assert [left for _, _, _, left in steps] == [3, 3, 2, 1, 0]
 
 
-def test_refreshing_starts_with_what_was_asked_longest_ago(service, web):  # noqa: F811
+def test_a_limited_refresh_moves_through_everything(service, web):  # noqa: F811
     service.run()
     with closing(sqlite3.connect(default_lookups_path())) as conn, conn:
-        for key, when in ((RC, 1), (HH, 2)):
-            conn.execute("UPDATE answers SET fetched_at = ? WHERE key = ?", (when, key))
-    EnrichService().run(refresh=True, limit=2)
-    assert asked(web)[-2:] == [f"release/{REL}", f"artist/{RC}"]
-    EnrichService().run(refresh=True, limit=2)
-    assert asked(web)[-1] == f"artist/{HH}", "what was just refreshed waits its turn"
+        for key, when in ((REL, 10), (RC, 20), (HH, 30)):
+            conn.execute(
+                "UPDATE answers SET fetched_at = ? WHERE service = 'musicbrainz' AND key = ?",
+                (when, key),
+            )
+        conn.execute("UPDATE answers SET fetched_at = 25 WHERE service = 'wikidata'")
+    for _ in range(4):
+        EnrichService().run(refresh=True, limit=1)
+    again = [
+        (host, path.split("?")[0].rsplit("/", 1)[-1])
+        for host, _, path, *_ in web.requests[-4:]
+    ]
+    assert again == [
+        ("musicbrainz.org", REL),
+        ("musicbrainz.org", RC),
+        ("query.wikidata.org", "sparql"),
+        ("musicbrainz.org", HH),
+    ], "what was just refreshed waits its turn, albums included"
+
+
+def test_a_damaged_kept_answer_is_reported_and_can_be_asked_again(service, web):  # noqa: F811
+    service.run()
+    with closing(sqlite3.connect(default_lookups_path())) as conn, conn:
+        conn.execute("UPDATE answers SET body = ? WHERE key = ?", (b"damaged", HH))
+    assert service.apply()["musicbrainz"]["removed"] == 1, "the band of that answer"
+    assert service.report()["answers that could not be read"] == [
+        f"musicbrainz artist {HH}"
+    ]
+    assert {r.name: r.ok for r in SyncService().sync()}["credits"]
+    EnrichService().run(refresh=True)
+    assert "answers that could not be read" not in service.report()
+    assert len(credits()) == LINKS
+
+
+@pytest.mark.parametrize(
+    "odd", [{"title": ["Maiden", "Voyage"]}, {"title": "Maiden \ud800 Voyage"}]
+)
+def test_an_answer_the_database_would_refuse_is_skipped(service, web, odd):  # noqa: F811
+    web.route.release[REL] = {**MAIDEN_VOYAGE, **odd}
+    result = service.run()
+    assert result.kept == 3 and not result.stopped
+    assert ("Ron Carter", "member_of", "", "Miles Davis Quintet") in credits()
+    assert service.report()["answers that could not be read"] == [
+        f"musicbrainz release {REL}"
+    ]
+    web.route = None
+    SyncService().rebuild()
+    assert ("Ron Carter", "member_of", "", "Miles Davis Quintet") in credits()
 
 
 def test_a_run_stopped_by_hand_keeps_its_answers(service, web):  # noqa: F811

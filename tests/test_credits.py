@@ -307,6 +307,30 @@ def test_a_release_credit_stays_unless_every_track_says_better():
     assert found["Album", "Pianist", "piano"].attributes["tracks"] == everything
 
 
+def test_a_release_credit_of_another_kind_than_the_tracks_stays():
+    singer, drummer = person("Singer"), person("Drummer")
+    track = [credit("instrument", singer, "guitar"), credit("performer", drummer)]
+    answer = release(
+        track,
+        track,
+        relations=[
+            credit("vocal", singer, "lead vocals"),
+            credit("instrument", drummer, "drums"),
+        ],
+    )
+    found = links(graph_of(answer), RelationshipType.CONTRIBUTOR)
+    assert {(who, role) for _, who, role in found} == {
+        ("Singer", "guitar"),
+        ("Singer", "lead vocals"),
+        ("Drummer", "performer"),
+        ("Drummer", "drums"),
+    }
+    assert found["Album", "Singer", "lead vocals"].attributes["tracks"] == [
+        "1.1",
+        "1.2",
+    ]
+
+
 def test_hidden_and_data_tracks_count():
     answer = release([credit("instrument", person("Someone"), "piano")])
     hidden = {

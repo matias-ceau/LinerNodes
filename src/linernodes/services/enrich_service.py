@@ -24,7 +24,7 @@ from ..backend.database.database import default_db_path
 from ..backend.database.models import DatabaseManager
 from ..config.config_manager import ConfigManager
 from ..knowledge_graph import wikidata
-from ..knowledge_graph.graph_db import GraphData, KnowledgeGraphDB
+from ..knowledge_graph.graph_db import GraphData, KnowledgeGraphDB, check_storable
 from ..knowledge_graph.lookups import Answer, LookupStore, default_lookups_path
 from ..knowledge_graph.models import Album
 from ..knowledge_graph.musicbrainz_credits import (
@@ -249,7 +249,11 @@ class EnrichService:
         budget = _Budget(limit, result, on_step or (lambda *_: None), self._made)
         self._client(MUSICBRAINZ_HOST)  # fails now if there is no contact to give
 
+        plan: Pending | None = None
+
         def wanted(lookups: LookupStore) -> Pending:
+            if plan is not None:
+                return plan
             with closing(KnowledgeGraphDB(self.db_path)) as graph:
                 return self._pending(graph.conn, lookups, credited, refresh)
 
@@ -261,6 +265,9 @@ class EnrichService:
 
         try:
             with LookupStore(self.lookups_path) as lookups:
+                if refresh:
+                    # A refresh asks again about what is known now, oldest answers first.
+                    plan = _oldest_first(wanted(lookups), lookups, limit)
                 found = wanted(lookups)
                 budget.expect(found.requests)
                 self._ask_musicbrainz(
@@ -535,7 +542,9 @@ class _Budget:
 
     def spend(self) -> None:
         if self.limit is not None and self.made() >= self.limit:
-            raise _Stop(f"stopped after {self.limit} requests, as asked")
+            raise _Stop(
+                f"stopped after {self.made()} requests, the limit being {self.limit}"
+            )
         self.left = max(0, self.left - 1)
 
     def answered(
@@ -604,7 +613,9 @@ def _read(answer: Answer, build: _Build, data: GraphData) -> bool:
     """Read a kept answer into `data`, all of it or nothing. Say whether it could be read."""
     try:
         found = answer.json()
-        build(answer.key, found, GraphData())  # a trial, so that nothing is half read
+        trial = GraphData()  # so that nothing is half read
+        build(answer.key, found, trial)
+        check_storable(trial)
     except _UNREADABLE as error:
         logger.info(
             "kept answer %s %s %s cannot be read: %r",
@@ -616,6 +627,30 @@ def _read(answer: Answer, build: _Build, data: GraphData) -> bool:
         return False
     build(answer.key, found, data)
     return True
+
+
+def _oldest_first(wanted: Pending, lookups: LookupStore, limit: int | None) -> Pending:
+    """Of all a refresh would ask, what was answered longest ago, as far as the limit goes.
+
+    Albums, artists and Wikidata batches are weighed together: otherwise a limited
+    refresh would ask about the same albums at every run and never reach the artists.
+    """
+    kinds = (
+        (wanted.releases, lookups.asked_at(MUSICBRAINZ, "release"), 1),
+        (wanted.artists, lookups.asked_at(MUSICBRAINZ, "artist"), 1),
+        (wanted.wikidata, lookups.asked_at(WIKIDATA, "artist"), WIKIDATA_BATCH),
+    )
+    requests: list[tuple[int, int, list[str]]] = []
+    for kind, (keys, asked_at, size) in enumerate(kinds):
+        for start in range(0, len(keys), size):
+            together = keys[start : start + size]
+            oldest = min(asked_at.get(key, 0) for key in together)
+            requests.append((oldest, kind, together))
+    requests.sort(key=lambda request: request[:2])
+    chosen: tuple[list[str], list[str], list[str]] = ([], [], [])
+    for _, kind, together in requests if limit is None else requests[:limit]:
+        chosen[kind].extend(together)
+    return Pending(*chosen)
 
 
 def _artist_ids(conn: sqlite3.Connection) -> list[tuple[str, str]]:

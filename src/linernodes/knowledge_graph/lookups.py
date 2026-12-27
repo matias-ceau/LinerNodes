@@ -53,7 +53,12 @@ class Answer:
     found: bool
     url: str
     fetched_at: int
-    body: bytes
+    packed: bytes = b""  # the answer as stored; unpacked only when read
+
+    @property
+    def body(self) -> bytes:
+        """The answer as received. Raises `zlib.error` when the file was damaged."""
+        return zlib.decompress(self.packed) if self.packed else b""
 
     def json(self) -> Any:
         return json.loads(self.body)
@@ -189,5 +194,5 @@ def _answer(row: tuple[Any, ...]) -> Answer:
         bool(found),
         url,
         fetched_at,
-        zlib.decompress(body) if body else b"",
+        body or b"",
     )

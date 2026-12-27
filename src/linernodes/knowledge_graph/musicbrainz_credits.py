@@ -261,7 +261,7 @@ def release_graph(asked: str, answer: dict[str, Any], data: GraphData) -> None:
 
     tracks = _tracks(answer)
     people, works = _Credits(), _Credits()
-    performed: dict[str, set[str]] = defaultdict(set)
+    performed: dict[tuple[str, str], set[str]] = defaultdict(set)
     for position, recording in tracks:
         for relation in recording.get("relations") or []:
             if relation.get("work") and relation.get("type") == "performance":
@@ -272,20 +272,20 @@ def release_graph(asked: str, answer: dict[str, Any], data: GraphData) -> None:
                 continue
             person = _artist(relation.get("artist"), data)
             if person:
-                if relation.get("type") in _PERFORMANCE:
-                    performed[person].add(position)
+                performed[person, relation.get("type") or ""].add(position)
                 roles, qualifiers, details = _roles(relation)
                 for role in roles:
                     people.add(person, role, [position], qualifiers, details)
     everything = [position for position, _ in tracks]
     for relation in answer.get("relations") or []:
         person = _artist(relation.get("artist"), data)
-        # "membranophone" on the release says less than "drums" on each track,
-        # but only when every track says what the person played.
+        kind = relation.get("type") or ""
+        # "membranophone" on the release says less than "drums" on each track, but only
+        # when every track carries a credit of the same kind for that person.
         if person and not (
-            relation.get("type") in _PERFORMANCE
+            kind in _PERFORMANCE
             and everything
-            and performed[person].issuperset(everything)
+            and performed[person, kind].issuperset(everything)
         ):
             roles, qualifiers, details = _roles(relation)
             for role in roles:
