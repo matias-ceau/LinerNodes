@@ -16,16 +16,19 @@ Notes
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from functools import wraps
-from typing import Any, Callable, Tuple, Type, TypeVar
+from typing import Any, TypeVar
 
 try:
     # Centralized logger pattern
     from linernodes.logging.setup import get_logger
 except Exception:  # pragma: no cover
+
     def get_logger(name: str):  # type: ignore[no-redef]
         """Fallback logger returning a stdlib logger with debug method."""
         import logging as _fallback_logging
+
         logger = _fallback_logging.getLogger(name)
         # ensure it has at least a null handler to avoid 'No handler' warnings
         if not logger.handlers:
@@ -40,7 +43,7 @@ def retry(
     tries: int = 1,
     delay: float = 0.0,
     backoff: float = 1.0,
-    retry_on: Tuple[Type[BaseException], ...] = (Exception,),
+    retry_on: tuple[type[BaseException], ...] = (Exception,),
 ) -> Callable[[F], F]:
     """Retry decorator with low overhead defaults.
 

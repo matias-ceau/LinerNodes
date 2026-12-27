@@ -3,22 +3,32 @@
 
 import os
 import signal
+import subprocess
 import sys
 import time
-import subprocess
 from pathlib import Path
 
 import requests
 
+
 def test_graph_interface():
     """Test that the graph interface starts and serves content."""
     print("🧪 Testing graph interface...")
-    
+
     # Start the interface
-    process = subprocess.Popen([
-        str(Path(sys.executable).with_name("linernodes")), "interface", "graph", "--port", "8503"
-    ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-    
+    process = subprocess.Popen(
+        [
+            str(Path(sys.executable).with_name("linernodes")),
+            "interface",
+            "graph",
+            "--port",
+            "8503",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+
     try:
         # Wait for startup
         print("⏱️  Waiting for interface to start...")
@@ -34,6 +44,7 @@ def test_graph_interface():
     finally:
         os.killpg(process.pid, signal.SIGTERM)  # the server runs in a child process
         process.communicate(timeout=10)
+
 
 if __name__ == "__main__":
     test_graph_interface()

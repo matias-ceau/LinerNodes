@@ -1,14 +1,21 @@
 """Terminal interface built with Textual."""
 
 import asyncio
-from typing import Optional
 
 from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal
 from textual.reactive import reactive
-from textual.widgets import Button, DataTable, Footer, Header, Label, ProgressBar, Static
+from textual.widgets import (
+    Button,
+    DataTable,
+    Footer,
+    Header,
+    Label,
+    ProgressBar,
+    Static,
+)
 
 from ..backend.player.mpd_controller import MpdController
 
@@ -19,43 +26,48 @@ def run_tui() -> None:
 
 class PlayerStatus(Static):
     """Widget to display current player status"""
-    
+
     current_track = reactive("No track playing")
     player_state = reactive("stopped")
     volume = reactive(0)
-    
+
     def compose(self) -> ComposeResult:
         yield Label(self.current_track, id="track-info")
-        yield Label(f"State: {self.player_state} | Volume: {self.volume}%", id="status-info")
+        yield Label(
+            f"State: {self.player_state} | Volume: {self.volume}%", id="status-info"
+        )
         with Horizontal():
             yield ProgressBar(total=100, show_eta=False, id="position-bar")
 
+
 class PlayerControls(Container):
     """Widget for player control buttons"""
-    
+
     def compose(self) -> ComposeResult:
         with Horizontal():
             yield Button("⏮", id="prev", variant="primary")
             yield Button("⏯", id="play_pause", variant="success")
-            yield Button("⏭", id="next", variant="primary")  
+            yield Button("⏭", id="next", variant="primary")
             yield Button("⏹", id="stop", variant="error")
             yield Button("🔄", id="update", variant="default")
 
+
 class PlaylistView(Container):
     """Widget to display current playlist"""
-    
+
     def compose(self) -> ComposeResult:
         yield Label("Current Playlist")
         table = DataTable()
         table.add_columns("Title", "Artist", "Album")
         yield table
 
+
 class MusicPlayerTUI(App[None]):
     """A comprehensive Textual TUI for LinerNodes music player."""
-    
+
     TITLE = "LinerNodes Music Player"
     SUB_TITLE = "MPD Controller Interface"
-    
+
     CSS = """
     Screen {
         layout: grid;
@@ -96,22 +108,22 @@ class MusicPlayerTUI(App[None]):
         min-width: 8;
     }
     """
-    
+
     BINDINGS = [
         Binding("q", "quit", "Quit"),
-        Binding("space", "toggle_play", "Play/Pause"), 
+        Binding("space", "toggle_play", "Play/Pause"),
         Binding("n", "next_track", "Next"),
         Binding("p", "prev_track", "Previous"),
         Binding("s", "stop_playback", "Stop"),
         Binding("u", "update_db", "Update DB"),
         Binding("r", "refresh", "Refresh"),
     ]
-    
+
     def __init__(self):
         super().__init__()
-        self.controller: Optional[MpdController] = None
-        self.status_widget: Optional[PlayerStatus] = None
-        
+        self.controller: MpdController | None = None
+        self.status_widget: PlayerStatus | None = None
+
     def compose(self) -> ComposeResult:
         """Create child widgets for the app."""
         yield Header()
@@ -137,39 +149,39 @@ class MusicPlayerTUI(App[None]):
                 try:
                     await self.update_status()
                 except Exception as e:
-                    self.notify(f"Status update error: {e}", severity="warning") # type: ignore
+                    self.notify(f"Status update error: {e}", severity="warning")  # type: ignore
             await asyncio.sleep(1)
 
     async def update_status(self):
         """Update the status display with current MPD info."""
         if not self.controller or not self.status_widget:
             return
-            
+
         try:
             current_song = self.controller.get_current_song()
-            status = self.controller.client.status() # type: ignore
-            
+            status = self.controller.client.status()  # type: ignore
+
             if current_song:
-                title = current_song.get('title', 'Unknown')
-                artist = current_song.get('artist', 'Unknown')
+                title = current_song.get("title", "Unknown")
+                artist = current_song.get("artist", "Unknown")
                 self.status_widget.current_track = f"{title} - {artist}"
             else:
                 self.status_widget.current_track = "No track playing"
-                
-            self.status_widget.player_state = status.get('state', 'stop')
-            self.status_widget.volume = int(status.get('volume', 0))
-            
+
+            self.status_widget.player_state = status.get("state", "stop")
+            self.status_widget.volume = int(status.get("volume", 0))
+
         except Exception:
             pass
 
-    def on_button_pressed(self, event: Button.Pressed) -> None: # type: ignore
+    def on_button_pressed(self, event: Button.Pressed) -> None:  # type: ignore
         """Handle button press events."""
         if not self.controller:
-            self.notify("MPD not connected", severity="error") # type: ignore
+            self.notify("MPD not connected", severity="error")  # type: ignore
             return
-            
+
         button_id = event.button.id
-        
+
         try:
             if button_id == "play_pause":
                 self.action_toggle_play()
@@ -182,44 +194,43 @@ class MusicPlayerTUI(App[None]):
             elif button_id == "update":
                 self.action_update_db()
         except Exception as e:
-            self.notify(f"Action failed: {e}", severity="error") # type: ignore
+            self.notify(f"Action failed: {e}", severity="error")  # type: ignore
 
     def action_toggle_play(self) -> None:
         """Toggle play/pause."""
         if self.controller:
-            status = self.controller.client.status() # type: ignore
-            if status.get('state') == 'play':
+            status = self.controller.client.status()  # type: ignore
+            if status.get("state") == "play":
                 self.controller.pause()
-                self.notify("Paused") # type: ignore
+                self.notify("Paused")  # type: ignore
             else:
                 self.controller.play()
-                self.notify("Playing") # type: ignore
+                self.notify("Playing")  # type: ignore
 
     def action_next_track(self) -> None:
         """Skip to next track."""
         if self.controller:
-            self.controller.client.next() # type: ignore
-            self.notify("Next track") # type: ignore
+            self.controller.client.next()  # type: ignore
+            self.notify("Next track")  # type: ignore
 
     def action_prev_track(self) -> None:
         """Skip to previous track."""
         if self.controller:
-            self.controller.client.previous() # type: ignore
-            self.notify("Previous track") # type: ignore
+            self.controller.client.previous()  # type: ignore
+            self.notify("Previous track")  # type: ignore
 
     def action_stop_playback(self) -> None:
         """Stop playback."""
         if self.controller:
-            self.controller.client.stop() # type: ignore
-            self.notify("Stopped") # type: ignore
+            self.controller.client.stop()  # type: ignore
+            self.notify("Stopped")  # type: ignore
 
     def action_update_db(self) -> None:
         """Update music database."""
         if self.controller:
-            self.controller.client.update() # type: ignore
-            self.notify("Database update started") # type: ignore
+            self.controller.client.update()  # type: ignore
+            self.notify("Database update started")  # type: ignore
 
     def action_refresh(self) -> None:
         """Force refresh of status display."""
-        self.notify("Refreshing...") # type: ignore
-
+        self.notify("Refreshing...")  # type: ignore

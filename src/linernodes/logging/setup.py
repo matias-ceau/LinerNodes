@@ -1,6 +1,5 @@
 import logging
 import os
-from typing import Optional
 
 
 def _get_log_level() -> int:
@@ -30,9 +29,9 @@ class _JsonFormatter(logging.Formatter):
         if record.exc_info:
             data["exc_info"] = self.formatException(record.exc_info)
         if hasattr(record, "operation"):
-            data["operation"] = getattr(record, "operation")
+            data["operation"] = record.operation
         if hasattr(record, "request_id"):
-            data["request_id"] = getattr(record, "request_id")
+            data["request_id"] = record.request_id
         # Manual JSON to avoid importing json in hot paths
         # It's acceptable to import json here since it's stdlib and tiny.
         import json as _json
@@ -40,9 +39,7 @@ class _JsonFormatter(logging.Formatter):
         return _json.dumps(data, ensure_ascii=False)
 
 
-def setup_logging(
-    name: Optional[str] = None, propagate: bool = False
-) -> logging.Logger:
+def setup_logging(name: str | None = None, propagate: bool = False) -> logging.Logger:
     """
     Initialize a console logger with optional JSON formatting.
     Idempotent: calling multiple times will not duplicate handlers.
@@ -78,7 +75,7 @@ def setup_logging(
     return logger
 
 
-def get_logger(name: Optional[str] = None) -> logging.Logger:
+def get_logger(name: str | None = None) -> logging.Logger:
     """
     Convenience accessor that ensures the base logger is configured
     and returns a child logger for the given name.

@@ -10,8 +10,6 @@ Stability: experimental scaffolding - safe to import, no side-effects.
 
 from __future__ import annotations
 
-from typing import Optional
-
 # Lightweight logging (safe import)
 try:
     from linernodes.logging.setup import get_logger  # type: ignore
@@ -22,14 +20,14 @@ except Exception:  # pragma: no cover
 
     _logger = _fallback_logging.getLogger("services.container")
 
-from linernodes.config.config_manager import ConfigManager
 from linernodes.backend.database.models import DatabaseManager
+from linernodes.config.config_manager import ConfigManager
 from linernodes.sources.source_manager import SourceManager
 
-from .playback_service import PlaybackService
-from .library_service import LibraryService
-from .ingestion_service import IngestionService
 from .graph_service import GraphService
+from .ingestion_service import IngestionService
+from .library_service import LibraryService
+from .playback_service import PlaybackService
 
 
 class ServiceContainer:
@@ -40,16 +38,16 @@ class ServiceContainer:
 
     def __init__(
         self,
-        config_manager: Optional[ConfigManager] = None,
-        db_manager: Optional[DatabaseManager] = None,
+        config_manager: ConfigManager | None = None,
+        db_manager: DatabaseManager | None = None,
     ) -> None:
         self._config = config_manager  # lazy create on first use if None
         self._db = db_manager  # lazy create on first use if None
 
-        self._playback: Optional[PlaybackService] = None
-        self._library: Optional[LibraryService] = None
-        self._ingestion: Optional[IngestionService] = None
-        self._graph: Optional[GraphService] = None
+        self._playback: PlaybackService | None = None
+        self._library: LibraryService | None = None
+        self._ingestion: IngestionService | None = None
+        self._graph: GraphService | None = None
 
         _logger.debug(
             "ServiceContainer initialized", extra={"operation": "container_init"}

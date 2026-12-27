@@ -55,13 +55,13 @@ status = player.get_status()
 """
 
 # Core backend imports
-from .database.models import DatabaseManager, Track, Album, Artist
+from .database.models import Album, Artist, DatabaseManager, Track
 from .player.mpd_controller import MpdController
 
 __all__ = [
-    "DatabaseManager",
-    "Track", 
     "Album",
     "Artist",
+    "DatabaseManager",
     "MpdController",
+    "Track",
 ]

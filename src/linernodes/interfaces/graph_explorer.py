@@ -11,14 +11,13 @@ try:
     import plotly.graph_objects as go  # type: ignore[assignment]
 except Exception:
     go = None  # type: ignore[assignment]
-import networkx as nx
-from typing import Dict, Optional, TYPE_CHECKING
-
 import os
 import sys
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+import networkx as nx
 import psutil
 
 if __package__:
@@ -38,32 +37,32 @@ if TYPE_CHECKING:
 class MusicGraphExplorer:
     """Interactive graph visualization of your music collection."""
 
-    def __init__(self, db_path: Optional[str] = None):
+    def __init__(self, db_path: str | None = None):
         """Initialize the graph explorer."""
         self.db_manager = DatabaseManager(Path(db_path) if db_path else None)
         self.graph = nx.Graph()
         self._graph_cache = {}
         # Test-facing cache: expose latest positioned graph data used for rendering
-        self._cached_graph_data: Dict = {}
-        
+        self._cached_graph_data: dict = {}
+
         # Color scheme for different entity types
         self.entity_colors = {
-            'album': '#ff6b6b',      # Red
-            'artist': '#4ecdc4',     # Teal
-            'track': '#45b7d1',      # Blue
-            'genre': '#96ceb4',      # Green
-            'label': '#f7b267',      # Orange
-            'person': '#b388eb',     # Purple
+            "album": "#ff6b6b",  # Red
+            "artist": "#4ecdc4",  # Teal
+            "track": "#45b7d1",  # Blue
+            "genre": "#96ceb4",  # Green
+            "label": "#f7b267",  # Orange
+            "person": "#b388eb",  # Purple
         }
-        
+
         # Size mapping for different entity types
         self.entity_sizes = {
-            'album': 20,
-            'artist': 25,
-            'track': 12,
-            'genre': 18,
-            'label': 14,
-            'person': 16,
+            "album": 20,
+            "artist": 25,
+            "track": 12,
+            "genre": 18,
+            "label": 14,
+            "person": 16,
         }
 
         self.kg_db = KnowledgeGraphDB(self.db_manager.db.db_path)
@@ -80,199 +79,204 @@ class MusicGraphExplorer:
 
     def build_graph(self, max_nodes: int = 10000) -> nx.Graph:
         """Build a NetworkX graph from the music database.
-        
+
         OPTIMIZED: Single bulk query replaces N+1 pattern for 10K+ node performance.
         """
         graph = nx.Graph()
-        
+
         # PERFORMANCE FIX: Single bulk query instead of N+1 album/track queries
         graph_data = self.db_manager.get_graph_data_bulk(limit=max_nodes)
-        
-        nodes = graph_data['nodes']
-        edges = graph_data['edges']
-        
+
+        nodes = graph_data["nodes"]
+        edges = graph_data["edges"]
+
         # PERFORMANCE FIX: Bulk operations instead of individual add_node() calls
         node_list = []
         for node in nodes:
             # Add color and size attributes for visualization
-            color = self.entity_colors.get(node['type'], '#888888')
-            size = self.entity_sizes.get(node['type'], 15)
-            
-            node_list.append((
-                node['id'],
-                {
-                    'name': node['name'],
-                    'type': node['type'],
-                    'color': color,
-                    'size': size
-                }
-            ))
-        
+            color = self.entity_colors.get(node["type"], "#888888")
+            size = self.entity_sizes.get(node["type"], 15)
+
+            node_list.append(
+                (
+                    node["id"],
+                    {
+                        "name": node["name"],
+                        "type": node["type"],
+                        "color": color,
+                        "size": size,
+                    },
+                )
+            )
+
         # PERFORMANCE FIX: Single bulk node addition
         graph.add_nodes_from(node_list)
-        
+
         # PERFORMANCE FIX: Bulk edge operations instead of individual add_edge() calls
-        edge_list = [(edge['source'], edge['target']) for edge in edges]
+        edge_list = [(edge["source"], edge["target"]) for edge in edges]
         graph.add_edges_from(edge_list)
-        
+
         return graph
-    
-    def _get_graph_data(self, max_nodes: int) -> Dict:
+
+    def _get_graph_data(self, max_nodes: int) -> dict:
         """PERFORMANCE FIX: Use persistent file cache instead of memory cache."""
         return self.db_manager.get_graph_data_bulk_cached(limit=max_nodes)
-    
-    def _build_positioned_graph_data(self, cached_data: Dict) -> Dict:
+
+    def _build_positioned_graph_data(self, cached_data: dict) -> dict:
         """Build graph with positions from cached SQL data."""
         # Build NetworkX graph for layout computation only
         graph = self._build_graph_from_cached_data(cached_data)
-        
+
         # Compute layout positions
         pos = self._compute_layout_positions(graph)
-        
+
         # Convert to serializable format with positions
         nodes_data = []
-        for node in cached_data['nodes']:
-            if node['id'] in pos:
-                x, y = pos[node['id']]
-                nodes_data.append({
-                    'id': node['id'],
-                    'name': node['name'],
-                    'type': node['type'],
-                    'x': float(x),
-                    'y': float(y)
-                })
-        
-        edges_data = cached_data['edges']
-        
-        return {
-            'nodes': nodes_data,
-            'edges': edges_data,
-            'stats': cached_data['stats']
-        }
-    
-    def _build_graph_from_cached_data(self, cached_data: Dict) -> nx.Graph:
+        for node in cached_data["nodes"]:
+            if node["id"] in pos:
+                x, y = pos[node["id"]]
+                nodes_data.append(
+                    {
+                        "id": node["id"],
+                        "name": node["name"],
+                        "type": node["type"],
+                        "x": float(x),
+                        "y": float(y),
+                    }
+                )
+
+        edges_data = cached_data["edges"]
+
+        return {"nodes": nodes_data, "edges": edges_data, "stats": cached_data["stats"]}
+
+    def _build_graph_from_cached_data(self, cached_data: dict) -> nx.Graph:
         """Build NetworkX graph from cached data."""
         graph = nx.Graph()
-        
-        nodes = cached_data['nodes']
-        edges = cached_data['edges']
-        
+
+        nodes = cached_data["nodes"]
+        edges = cached_data["edges"]
+
         # Bulk operations using cached data
         node_list = []
         for node in nodes:
-            color = self.entity_colors.get(node['type'], '#888888')
-            size = self.entity_sizes.get(node['type'], 15)
-            
-            node_list.append((
-                node['id'],
-                {
-                    'name': node['name'],
-                    'type': node['type'],
-                    'color': color,
-                    'size': size
-                }
-            ))
-        
+            color = self.entity_colors.get(node["type"], "#888888")
+            size = self.entity_sizes.get(node["type"], 15)
+
+            node_list.append(
+                (
+                    node["id"],
+                    {
+                        "name": node["name"],
+                        "type": node["type"],
+                        "color": color,
+                        "size": size,
+                    },
+                )
+            )
+
         graph.add_nodes_from(node_list)
-        edge_list = [(edge['source'], edge['target']) for edge in edges]
+        edge_list = [(edge["source"], edge["target"]) for edge in edges]
         graph.add_edges_from(edge_list)
-        
+
         return graph
-    
-    def _compute_layout_positions(self, graph: nx.Graph) -> Dict:
+
+    def _compute_layout_positions(self, graph: nx.Graph) -> dict:
         """Compute layout positions with adaptive algorithms."""
         node_count = graph.number_of_nodes()
-        
+
         if node_count > 2000:
             # Ultra-fast layout for massive graphs
             pos = nx.random_layout(graph, seed=42)
         elif node_count > 1000:
-            # Fast layout for large graphs  
+            # Fast layout for large graphs
             pos = nx.spring_layout(graph, k=0.3, iterations=10, seed=42)
         else:
             # Quality layout for smaller graphs
             pos = nx.spring_layout(graph, k=1, iterations=30, seed=42)
-        
+
         return pos
-    
-    def get_performance_metrics(self) -> Dict:
+
+    def get_performance_metrics(self) -> dict:
         """Get current system performance metrics."""
         process = psutil.Process(os.getpid())
-        
+
         return {
-            'cpu_percent': process.cpu_percent(interval=0.1),
-            'memory_mb': process.memory_info().rss / 1024 / 1024,
-            'memory_percent': process.memory_percent(),
-            'threads': process.num_threads()
+            "cpu_percent": process.cpu_percent(interval=0.1),
+            "memory_mb": process.memory_info().rss / 1024 / 1024,
+            "memory_percent": process.memory_percent(),
+            "threads": process.num_threads(),
         }
-    
-    def get_cache_metrics(self) -> Dict:
+
+    def get_cache_metrics(self) -> dict:
         """Get graph cache metrics."""
         cache_path = self.db_manager.get_graph_cache_path()
-        
+
         if cache_path.exists():
             stat = cache_path.stat()
             return {
-                'exists': True,
-                'size_mb': stat.st_size / 1024 / 1024,
-                'modified': stat.st_mtime,
-                'age_minutes': (time.time() - stat.st_mtime) / 60
+                "exists": True,
+                "size_mb": stat.st_size / 1024 / 1024,
+                "modified": stat.st_mtime,
+                "age_minutes": (time.time() - stat.st_mtime) / 60,
             }
         else:
-            return {
-                'exists': False,
-                'size_mb': 0,
-                'modified': 0,
-                'age_minutes': 0
-            }
-    
-    def create_optimized_plotly_graph(self, graph_data: Dict, show_labels: bool = False) -> ("_go.Figure" if TYPE_CHECKING else object):  # type: ignore[name-defined]
+            return {"exists": False, "size_mb": 0, "modified": 0, "age_minutes": 0}
+
+    def create_optimized_plotly_graph(
+        self, graph_data: dict, show_labels: bool = False
+    ) -> "_go.Figure" if TYPE_CHECKING else object:  # type: ignore[name-defined]
         """Create optimized Plotly graph from pre-computed data."""
-        nodes = graph_data['nodes']
-        edges = graph_data['edges']
-        
+        nodes = graph_data["nodes"]
+        edges = graph_data["edges"]
+
         # Create position lookup
-        pos = {node['id']: (node['x'], node['y']) for node in nodes}
-        
+        pos = {node["id"]: (node["x"], node["y"]) for node in nodes}
+
         # Prepare edge traces (optimized)
         edge_x = []
         edge_y = []
         for edge in edges:
-            source_pos = pos[edge['source']]
-            target_pos = pos[edge['target']]
+            source_pos = pos[edge["source"]]
+            target_pos = pos[edge["target"]]
             edge_x.extend([source_pos[0], target_pos[0], None])
             edge_y.extend([source_pos[1], target_pos[1], None])
-        
+
         # mypy/pyright: go may be Optional at import time; entrypoint checks enforce presence at runtime
         # type: ignore below: go may be None at type time; main() enforces runtime availability
         # type: ignore below: go may be None during type analysis; runtime check is in main()
         edge_trace = go.Scatter(  # type: ignore[union-attr]
-            x=edge_x, y=edge_y,
-            line=dict(width=0.5, color='#888'),
-            hoverinfo='none',
-            mode='lines'
+            x=edge_x,
+            y=edge_y,
+            line=dict(width=0.5, color="#888"),
+            hoverinfo="none",
+            mode="lines",
         )
-        
+
         # Prepare node traces by type (optimized)
         traces = [edge_trace]
-        
-        for entity_type in ['album', 'artist', 'track', 'genre']:
-            nodes_of_type = [n for n in nodes if n['type'] == entity_type]
+
+        for entity_type in ["album", "artist", "track", "genre"]:
+            nodes_of_type = [n for n in nodes if n["type"] == entity_type]
             if not nodes_of_type:
                 continue
-            
-            node_x = [n['x'] for n in nodes_of_type]
-            node_y = [n['y'] for n in nodes_of_type]
-            node_text = [n['name'] if show_labels else '' for n in nodes_of_type]
-            hover_text = [n['name'] for n in nodes_of_type]
-            
+
+            node_x = [n["x"] for n in nodes_of_type]
+            node_y = [n["y"] for n in nodes_of_type]
+            node_text = [n["name"] if show_labels else "" for n in nodes_of_type]
+            hover_text = [n["name"] for n in nodes_of_type]
+
             # Optimize rendering mode for large datasets
-            mode = 'markers+text' if show_labels and len(nodes_of_type) < 500 else 'markers'
-            
+            mode = (
+                "markers+text"
+                if show_labels and len(nodes_of_type) < 500
+                else "markers"
+            )
+
             node_trace = go.Scatter(  # type: ignore[union-attr]
-                x=node_x, y=node_y,
+                x=node_x,
+                y=node_y,
                 mode=mode,
-                hoverinfo='text',
+                hoverinfo="text",
                 hovertext=hover_text,
                 text=node_text,
                 textposition="middle center",
@@ -280,95 +284,102 @@ class MusicGraphExplorer:
                 marker=dict(
                     showscale=False,
                     color=self.entity_colors[entity_type],
-                    size=self.entity_sizes[entity_type] if len(nodes_of_type) < 2000 else max(4, self.entity_sizes[entity_type] // 2),
-                    line=dict(width=1, color='white') if len(nodes_of_type) < 5000 else dict(width=0)
+                    size=self.entity_sizes[entity_type]
+                    if len(nodes_of_type) < 2000
+                    else max(4, self.entity_sizes[entity_type] // 2),
+                    line=dict(width=1, color="white")
+                    if len(nodes_of_type) < 5000
+                    else dict(width=0),
                 ),
-                name=entity_type.title()
+                name=entity_type.title(),
             )
             traces.append(node_trace)
-        
+
         # Create the figure
         fig = go.Figure(  # type: ignore[union-attr]
             data=traces,
             layout=go.Layout(  # type: ignore[union-attr]
-                title=dict(text='Music Collection Knowledge Graph', font=dict(size=16)),
+                title=dict(text="Music Collection Knowledge Graph", font=dict(size=16)),
                 showlegend=True,
-                hovermode='closest',
-                margin=dict(b=20,l=5,r=5,t=40),
+                hovermode="closest",
+                margin=dict(b=20, l=5, r=5, t=40),
                 annotations=[
                     dict(
                         text="Explore connections between artists, albums, tracks, and genres",
                         showarrow=False,
-                        xref="paper", yref="paper",
-                        x=0.005, y=-0.002,
-                        xanchor="left", yanchor="bottom",
-                        font=dict(color="#888", size=12)
+                        xref="paper",
+                        yref="paper",
+                        x=0.005,
+                        y=-0.002,
+                        xanchor="left",
+                        yanchor="bottom",
+                        font=dict(color="#888", size=12),
                     )
                 ],
                 xaxis=dict(showgrid=False, zeroline=False, showticklabels=False),
                 yaxis=dict(showgrid=False, zeroline=False, showticklabels=False),
-                plot_bgcolor='white'
-            )
+                plot_bgcolor="white",
+            ),
         )
-        
+
         return fig
-    
+
     def render_stats(self, graph: nx.Graph):
         """Render graph statistics."""
         if st is None:  # type: ignore[truthy-function]
             return
         col1, col2, col3, col4 = st.columns(4)
-        
+
         # Count nodes by type
         type_counts = {}
         for node in graph.nodes():
-            node_type = graph.nodes[node]['type']
+            node_type = graph.nodes[node]["type"]
             type_counts[node_type] = type_counts.get(node_type, 0) + 1
-        
+
         with col1:
-            st.metric("Albums", type_counts.get('album', 0))
+            st.metric("Albums", type_counts.get("album", 0))
         with col2:
-            st.metric("Artists", type_counts.get('artist', 0))
+            st.metric("Artists", type_counts.get("artist", 0))
         with col3:
-            st.metric("Tracks", type_counts.get('track', 0))
+            st.metric("Tracks", type_counts.get("track", 0))
         with col4:
-            st.metric("Genres", type_counts.get('genre', 0))
-        
+            st.metric("Genres", type_counts.get("genre", 0))
+
         st.metric("Total Connections", graph.number_of_edges())
-    
-    def render_optimized_search(self, graph_data: Dict):
+
+    def render_optimized_search(self, graph_data: dict):
         """Render optimized search functionality."""
         if st is None:  # type: ignore[truthy-function]
             return
         st.subheader("🔍 Search Graph")
-        
+
         search_query = st.text_input("Search for artists, albums, tracks, or genres:")
-        
+
         if search_query:
             # Find matching nodes (optimized)
             matches = []
             query_lower = search_query.lower()
-            
-            for node in graph_data['nodes']:
-                if query_lower in node['name'].lower():
+
+            for node in graph_data["nodes"]:
+                if query_lower in node["name"].lower():
                     matches.append(node)
-            
+
             if matches:
                 st.write(f"Found {len(matches)} matches:")
                 for node in matches[:20]:  # Show first 20 matches for large datasets
-                    node_type = node['type']
+                    node_type = node["type"]
                     color = self.entity_colors[node_type]
                     st.write(
                         f"<div style='background: {color}20; padding: 5px; margin: 2px; border-radius: 3px;'>"
                         f"<strong>{node['name']}</strong> ({node_type})"
                         f"</div>",
-                        unsafe_allow_html=True
+                        unsafe_allow_html=True,
                     )
                 if len(matches) > 20:
                     st.caption(f"... and {len(matches) - 20} more results")
             else:
                 st.write("No matches found")
-    
+
     def run(self):
         """Main method to run the graph explorer interface."""
         if st is None:
@@ -377,7 +388,7 @@ class MusicGraphExplorer:
             page_title="LinerNodes Graph Explorer",
             page_icon="🕸️",
             layout="wide",
-            initial_sidebar_state="expanded"
+            initial_sidebar_state="expanded",
         )
 
         st.title("🕸️ Music Knowledge Graph")
@@ -399,22 +410,50 @@ class MusicGraphExplorer:
 
             col1, col2 = st.columns(2)
             with col1:
-                cpu_color = "🔴" if perf_metrics['cpu_percent'] > 50 else "🟡" if perf_metrics['cpu_percent'] > 20 else "🟢"
-                st.metric("CPU Usage", f"{perf_metrics['cpu_percent']:.1f}%", delta=None, help=f"{cpu_color} Current process CPU usage")
+                cpu_color = (
+                    "🔴"
+                    if perf_metrics["cpu_percent"] > 50
+                    else "🟡"
+                    if perf_metrics["cpu_percent"] > 20
+                    else "🟢"
+                )
+                st.metric(
+                    "CPU Usage",
+                    f"{perf_metrics['cpu_percent']:.1f}%",
+                    delta=None,
+                    help=f"{cpu_color} Current process CPU usage",
+                )
 
             with col2:
-                memory_color = "🔴" if perf_metrics['memory_mb'] > 500 else "🟡" if perf_metrics['memory_mb'] > 200 else "🟢"
-                st.metric("Memory", f"{perf_metrics['memory_mb']:.0f} MB", delta=None, help=f"{memory_color} Current process memory usage")
+                memory_color = (
+                    "🔴"
+                    if perf_metrics["memory_mb"] > 500
+                    else "🟡"
+                    if perf_metrics["memory_mb"] > 200
+                    else "🟢"
+                )
+                st.metric(
+                    "Memory",
+                    f"{perf_metrics['memory_mb']:.0f} MB",
+                    delta=None,
+                    help=f"{memory_color} Current process memory usage",
+                )
 
             # Cache status
-            if cache_metrics['exists']:
-                st.success(f"✅ Graph Cache Active ({cache_metrics['size_mb']:.1f} MB, {cache_metrics['age_minutes']:.0f}min old)")
+            if cache_metrics["exists"]:
+                st.success(
+                    f"✅ Graph Cache Active ({cache_metrics['size_mb']:.1f} MB, {cache_metrics['age_minutes']:.0f}min old)"
+                )
             else:
                 st.warning("⚠️ No Graph Cache - Will build on first load")
 
             # Performance options
-            _ = st.checkbox("Fast Mode", value=True, help="Optimized rendering for large graphs")
-            show_labels = st.checkbox("Show Labels", value=False, help="Node labels (slower for large graphs)")
+            _ = st.checkbox(
+                "Fast Mode", value=True, help="Optimized rendering for large graphs"
+            )
+            show_labels = st.checkbox(
+                "Show Labels", value=False, help="Node labels (slower for large graphs)"
+            )
 
             if st.button("🔄 Refresh Graph", type="primary"):
                 self.db_manager.invalidate_graph_cache()
@@ -429,7 +468,7 @@ class MusicGraphExplorer:
             for entity_type, color in self.entity_colors.items():
                 st.write(
                     f"<span style='color: {color}; font-size: 20px;'>●</span> {entity_type.title()}",
-                    unsafe_allow_html=True
+                    unsafe_allow_html=True,
                 )
 
         # Main content
@@ -448,7 +487,7 @@ class MusicGraphExplorer:
 
                 total_time = time.time() - start_time
 
-            if graph_data['stats']['node_count'] == 0:
+            if graph_data["stats"]["node_count"] == 0:
                 st.error("No data found in database. Please import some music first.")
                 st.code("uv run linernodes sources import-all")
                 return
@@ -463,15 +502,25 @@ class MusicGraphExplorer:
                 st.metric("Connections", f"{graph_data['stats']['edge_count']:,}")
             with col3:
                 node_types = {}
-                for node in graph_data['nodes']:
-                    node_types[node['type']] = node_types.get(node['type'], 0) + 1
+                for node in graph_data["nodes"]:
+                    node_types[node["type"]] = node_types.get(node["type"], 0) + 1
                 st.metric("Node Types", len(node_types))
             with col4:
-                density = (2 * graph_data['stats']['edge_count']) / (graph_data['stats']['node_count'] * (graph_data['stats']['node_count'] - 1)) if graph_data['stats']['node_count'] > 1 else 0
+                density = (
+                    (2 * graph_data["stats"]["edge_count"])
+                    / (
+                        graph_data["stats"]["node_count"]
+                        * (graph_data["stats"]["node_count"] - 1)
+                    )
+                    if graph_data["stats"]["node_count"] > 1
+                    else 0
+                )
                 st.metric("Density", f"{density:.4f}")
 
             # Performance info
-            st.caption(f"🚀 Rendering {graph_data['stats']['node_count']:,} nodes with optimized algorithms")
+            st.caption(
+                f"🚀 Rendering {graph_data['stats']['node_count']:,} nodes with optimized algorithms"
+            )
 
             # Show the graph
             st.subheader("🕸️ Interactive Graph")
@@ -490,28 +539,48 @@ class MusicGraphExplorer:
             with col2:
                 st.metric("🔗 Edges", f"{graph_data['stats']['edge_count']:,}")
             with col3:
-                load_color = "🟢" if data_load_time < 1 else "🟡" if data_load_time < 3 else "🔴"
-                st.metric("⚡ Data Load", f"{data_load_time:.2f}s", help=f"{load_color} Cache/database query time")
+                load_color = (
+                    "🟢" if data_load_time < 1 else "🟡" if data_load_time < 3 else "🔴"
+                )
+                st.metric(
+                    "⚡ Data Load",
+                    f"{data_load_time:.2f}s",
+                    help=f"{load_color} Cache/database query time",
+                )
             with col4:
                 total_render_time = layout_time + render_time
-                render_color = "🟢" if total_render_time < 2 else "🟡" if total_render_time < 5 else "🔴"
-                st.metric("🎨 Render Time", f"{total_render_time:.2f}s", help=f"{render_color} Layout + visualization time")
+                render_color = (
+                    "🟢"
+                    if total_render_time < 2
+                    else "🟡"
+                    if total_render_time < 5
+                    else "🔴"
+                )
+                st.metric(
+                    "🎨 Render Time",
+                    f"{total_render_time:.2f}s",
+                    help=f"{render_color} Layout + visualization time",
+                )
 
             # Overall performance status
             total_time = data_load_time + layout_time + render_time
             if total_time < 3:
-                st.success(f"🚀 Excellent performance: {total_time:.2f}s total rendering time")
+                st.success(
+                    f"🚀 Excellent performance: {total_time:.2f}s total rendering time"
+                )
             elif total_time < 8:
                 st.info(f"⚡ Good performance: {total_time:.2f}s total rendering time")
             else:
-                st.warning(f"🐌 Consider reducing node count: {total_time:.2f}s total rendering time")
+                st.warning(
+                    f"🐌 Consider reducing node count: {total_time:.2f}s total rendering time"
+                )
 
             # Search functionality
             self.render_optimized_search(graph_data)
 
         except Exception as e:
             st.error(f"Error loading graph: {e}")
-            st.code(f"Error details: {str(e)}")
+            st.code(f"Error details: {e!s}")
 
 
 def main():

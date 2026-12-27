@@ -1,10 +1,12 @@
-import click
-from typing import Any, Optional
-import uvicorn
 import subprocess
-from pathlib import Path
-from datetime import datetime
 import sys
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import click
+import uvicorn
+
 
 # ---- Global completion flag support (uses Click builtin completion) ----
 # Provide a custom parameter type to strictly validate allowed shells.
@@ -15,7 +17,11 @@ class _CompletionShell(click.ParamType):
     def convert(self, value, param, ctx):
         if value in self._choices:
             return value
-        self.fail(f"invalid choice: {value}. (choose from {', '.join(self._choices)})", param, ctx)
+        self.fail(
+            f"invalid choice: {value}. (choose from {', '.join(self._choices)})",
+            param,
+            ctx,
+        )
 
 
 _COMPLETION_SHELL = _CompletionShell()
@@ -44,7 +50,7 @@ def run_tui() -> None:
 
 
 # Helper to handle eager --completion option before any subcommand parsing
-def _handle_completion_option(ctx: click.Context, value: Optional[str]):
+def _handle_completion_option(ctx: click.Context, value: str | None):
     if not value:
         return value
     # Prefer Click's public completion API when available, without importing private attrs.
@@ -53,6 +59,7 @@ def _handle_completion_option(ctx: click.Context, value: Optional[str]):
     try:
         # Click 8.1+ public API
         from click.shell_completion import get_completion_script  # type: ignore
+
         script = get_completion_script(prog, shell=shell)
         click.echo(script)
         raise click.exceptions.Exit(0)
@@ -104,13 +111,13 @@ complete -c {prog} -f -a "(env _{prog}_COMPLETE=fish_complete {prog})" -n '__fis
     type=_COMPLETION_SHELL,
     required=False,
     help="Print shell completion script for SHELL (bash|zsh|fish) and exit.\n"
-         "Usage: linernodes --completion bash",
+    "Usage: linernodes --completion bash",
     is_eager=True,
     expose_value=True,
     callback=lambda ctx, param, value: _handle_completion_option(ctx, value),
 )
 @click.pass_context
-def cli(ctx: click.Context, completion_shell: Optional[str]) -> None:
+def cli(ctx: click.Context, completion_shell: str | None) -> None:
     """LinerNodes CLI - MPD music player interface."""
     ctx.ensure_object(dict)
     ctx.obj["config"] = ConfigManager()
@@ -120,7 +127,6 @@ def cli(ctx: click.Context, completion_shell: Optional[str]) -> None:
 @click.pass_context
 def player(ctx: click.Context) -> None:
     """Music player controls."""
-    pass
 
 
 @player.command()
@@ -176,7 +182,7 @@ def volume(ctx: click.Context, level: int) -> None:
     if not 0 <= level <= 100:
         click.echo("Volume must be between 0 and 100")
         return
-    
+
     controller = MpdController()
     controller.set_volume(level)
     click.echo(f"🔊 Volume set to {level}%")
@@ -240,7 +246,7 @@ def albums(ctx: click.Context) -> None:
 
 @player.command(name="add-album")
 @click.argument("album_path")
-@click.pass_context  
+@click.pass_context
 def add_album(ctx: click.Context, album_path: str) -> None:
     """Add entire album to playlist."""
     controller = MpdController()
@@ -288,43 +294,43 @@ def playlist(ctx: click.Context) -> None:
     """Show current playlist."""
     from rich.console import Console
     from rich.table import Table
-    
+
     console = Console()
     controller = MpdController()
-    
+
     try:
         playlist = controller.client.playlistinfo()
         current_song = controller.client.currentsong()
-        current_pos = int(current_song.get('pos', -1)) if current_song else -1
-        
+        current_pos = int(current_song.get("pos", -1)) if current_song else -1
+
         if not playlist:
             console.print("[dim]Playlist is empty[/dim]")
             return
-        
+
         table = Table(title=f"Playlist ({len(playlist)} tracks)")
         table.add_column("#", style="dim", width=3)
         table.add_column("Title", style="white")
         table.add_column("Artist", style="cyan")
         table.add_column("Duration", style="green", width=8)
-        
+
         for i, track in enumerate(playlist):
             track_num = str(i + 1)
             if i == current_pos:
                 track_num = "▶"
-                
-            title = track.get('title', 'Unknown')
-            artist = track.get('artist', 'Unknown')
-            duration = track.get('time', '')
-            
+
+            title = track.get("title", "Unknown")
+            artist = track.get("artist", "Unknown")
+            duration = track.get("time", "")
+
             # Format duration from seconds to MM:SS
             if duration and duration.isdigit():
                 mins, secs = divmod(int(duration), 60)
                 duration = f"{mins:02d}:{secs:02d}"
-            
+
             table.add_row(track_num, title, artist, duration)
-        
+
         console.print(table)
-        
+
     except Exception as e:
         console.print(f"[red]Error getting playlist: {e}[/red]")
 
@@ -354,7 +360,6 @@ def restart_mpd(ctx: click.Context) -> None:
 @click.pass_context
 def config(ctx: click.Context) -> None:
     """Manage LinerNodes configuration."""
-    pass
 
 
 @config.command(name="set")
@@ -389,7 +394,7 @@ def config_set(ctx: click.Context, section: str, key: str, value: str) -> None:
 @click.argument("section", required=False)
 @click.argument("key", required=False)
 @click.pass_context
-def config_get(ctx: click.Context, section: Optional[str], key: Optional[str]) -> None:
+def config_get(ctx: click.Context, section: str | None, key: str | None) -> None:
     """Get configuration values.
 
     Examples:
@@ -432,39 +437,38 @@ def config_get(ctx: click.Context, section: Optional[str], key: Optional[str]) -
 def config_info(ctx: click.Context) -> None:
     """Show configuration sources and precedence information."""
     from rich.console import Console
-    from rich.table import Table
     from rich.panel import Panel
-    
+    from rich.table import Table
+
     console = Console()
     config_manager: ConfigManager = ctx.obj["config"]
-    
+
     info = config_manager.get_config_info()
-    
+
     # Configuration sources table
     sources_table = Table(title="Configuration Sources (in load order)")
     sources_table.add_column("Source", style="cyan")
     sources_table.add_column("Status", style="green")
-    
+
     # Check local dev config
     local_dev = info["local_dev_config"]
     sources_table.add_row(
         f"Local dev config: {local_dev}",
-        "✓ Active" if local_dev.exists() else "Not found"
+        "✓ Active" if local_dev.exists() else "Not found",
     )
-    
+
     # Check custom config file
     if info["custom_config_file"]:
         sources_table.add_row(
-            f"Custom config: {info['custom_config_file']}",
-            "✓ Active"
+            f"Custom config: {info['custom_config_file']}", "✓ Active"
         )
-    
+
     # Show loaded sources
     for source in info["sources"]:
         sources_table.add_row(f"Config file: {source}", "✓ Loaded")
-    
+
     console.print(sources_table)
-    
+
     # Environment overrides
     if info["environment_overrides"]:
         console.print("\n[bold]Environment Variable Overrides:[/bold]")
@@ -472,7 +476,7 @@ def config_info(ctx: click.Context) -> None:
             console.print(f"  {override}")
     else:
         console.print("\n[dim]No environment variable overrides detected[/dim]")
-    
+
     # Configuration precedence panel
     precedence_text = """[bold]Configuration Precedence (highest to lowest):[/bold]
 
@@ -486,7 +490,7 @@ def config_info(ctx: click.Context) -> None:
 • LINERNODES_MPD_MUSIC_DIR=/custom/music
 • LINERNODES_CONFIG_FILE=/path/to/custom.yaml
 • Create .linernodes.cfg for development overrides"""
-    
+
     console.print(Panel(precedence_text, title="Configuration Help", expand=False))
 
 
@@ -496,14 +500,14 @@ def config_info(ctx: click.Context) -> None:
 def config_init_dev(ctx: click.Context, force: bool) -> None:
     """Create a development configuration template."""
     config_manager: ConfigManager = ctx.obj["config"]
-    
+
     dev_config_path = Path.cwd() / ".linernodes.cfg"
-    
+
     if dev_config_path.exists() and not force:
         click.echo(f"Development config already exists at {dev_config_path}")
         click.echo("Use --force to overwrite")
         return
-    
+
     try:
         created_path = config_manager.create_dev_config_template()
         click.echo(f"✓ Created development config at {created_path}")
@@ -539,10 +543,16 @@ def config_validate(ctx: click.Context) -> None:
 
     # Check if parent directories exist for database
     if not kg_db_path.parent.exists():
-        warnings.append(f"Knowledge graph database parent directory does not exist: {kg_db_path.parent}")
+        warnings.append(
+            f"Knowledge graph database parent directory does not exist: {kg_db_path.parent}"
+        )
 
     # Validate port ranges
-    for section, key in [("interfaces", "web_port"), ("interfaces", "mcp_port"), ("interfaces", "graph_explorer_port")]:
+    for section, key in [
+        ("interfaces", "web_port"),
+        ("interfaces", "mcp_port"),
+        ("interfaces", "graph_explorer_port"),
+    ]:
         port = config_manager.get(section, key, 0)
         if not isinstance(port, int) or port < 1024 or port > 65535:
             errors.append(f"Invalid port number for {section}.{key}: {port}")
@@ -573,14 +583,12 @@ def config_validate(ctx: click.Context) -> None:
 @click.pass_context
 def interface(ctx: click.Context) -> None:
     """Launch different LinerNodes interfaces."""
-    pass
 
 
 @cli.group()
 @click.pass_context
 def knowledge(ctx: click.Context) -> None:
     """Manage the music knowledge graph."""
-    pass
 
 
 @knowledge.command(name="import-release")
@@ -594,7 +602,7 @@ def knowledge_import_release(ctx: click.Context, query: str) -> None:
         albums = mb.search_and_import_release(query)
         count = len(albums) if albums else 0
         click.echo(f"Imported {count} albums")
-        for album in (albums or []):
+        for album in albums or []:
             artist = getattr(album, "artist_credit", "Unknown Artist")
             name = getattr(album, "name", "Unknown Album")
             click.echo(f"{artist} - {name}")
@@ -617,7 +625,9 @@ def knowledge_stats(ctx: click.Context) -> None:
         ("Recording", "recording"),
         ("Work", "work"),
     ):
-        row = db.conn.execute("SELECT count(*) FROM entities WHERE entity_type = ?", (kind,)).fetchone()
+        row = db.conn.execute(
+            "SELECT count(*) FROM entities WHERE entity_type = ?", (kind,)
+        ).fetchone()
         click.echo(f"{label}: {row[0]}")
     row = db.conn.execute("SELECT count(*) FROM relationships").fetchone()
     click.echo(f"Relationships: {row[0]}")
@@ -662,7 +672,9 @@ def knowledge_show(ctx: click.Context, entity_id: str) -> None:
 
 
 @interface.command()
-@click.option("--host", default="127.0.0.1", help="Host to bind MCP server (no authentication)")
+@click.option(
+    "--host", default="127.0.0.1", help="Host to bind MCP server (no authentication)"
+)
 @click.option("--port", default=8000, help="Port to bind MCP server")
 @click.pass_context
 def mcp(ctx: click.Context, host: str, port: int) -> None:
@@ -687,16 +699,24 @@ def web(ctx: click.Context, port: int) -> None:
     """Launch the Streamlit web interface."""
     click.echo(f"Starting LinerNodes web interface on port {port}")
     click.echo(f"Access at: http://localhost:{port}")
-    
+
     # Get the path to the web interface module
     web_script = Path(__file__).parent.parent / "interfaces" / "web.py"
-    
+
     # Run streamlit with the web interface
-    subprocess.run([
-        sys.executable, "-m", "streamlit", "run", str(web_script), 
-        "--server.port", str(port),
-        "--server.headless", "true"
-    ])
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "streamlit",
+            "run",
+            str(web_script),
+            "--server.port",
+            str(port),
+            "--server.headless",
+            "true",
+        ]
+    )
 
 
 @interface.command()
@@ -706,23 +726,30 @@ def graph(ctx: click.Context, port: int) -> None:
     """Launch the knowledge graph explorer interface."""
     click.echo(f"Starting LinerNodes knowledge graph explorer on port {port}")
     click.echo(f"Access at: http://localhost:{port}")
-    
+
     # Get the path to the graph explorer module
     graph_script = Path(__file__).parent.parent / "interfaces" / "graph_explorer.py"
-    
+
     # Run streamlit with the graph explorer
-    subprocess.run([
-        sys.executable, "-m", "streamlit", "run", str(graph_script),
-        "--server.port", str(port),
-        "--server.headless", "true"
-    ])
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "streamlit",
+            "run",
+            str(graph_script),
+            "--server.port",
+            str(port),
+            "--server.headless",
+            "true",
+        ]
+    )
 
 
 @cli.group()
-@click.pass_context  
+@click.pass_context
 def mpd(ctx: click.Context) -> None:
     """MPD server management commands."""
-    pass
 
 
 @mpd.command()
@@ -730,23 +757,27 @@ def mpd(ctx: click.Context) -> None:
 def setup(ctx: click.Context) -> None:
     """Setup and configure MPD with LinerNodes defaults."""
     from rich.console import Console
-    
+
     console = Console()
-    console.print("[bold green]Setting up MPD configuration for LinerNodes...[/bold green]")
-    
+    console.print(
+        "[bold green]Setting up MPD configuration for LinerNodes...[/bold green]"
+    )
+
     try:
         controller = MpdController()
         controller._generate_mpd_config()
         controller._ensure_mpd_running()
-        
-        console.print(f"[green]✓[/green] MPD configuration created: {controller.mpd_config_file}")
+
+        console.print(
+            f"[green]✓[/green] MPD configuration created: {controller.mpd_config_file}"
+        )
         console.print(f"[green]✓[/green] Music directory: {controller.music_dir}")
         console.print(f"[green]✓[/green] MPD socket: {controller.custom_socket}")
         console.print("\n[bold]Setup complete![/bold]")
         console.print("Use 'linernodes interface tui' to launch the terminal interface")
         console.print("Use 'linernodes interface web' to launch the web interface")
         console.print("Use 'linernodes interface mcp' to start the MCP server")
-        
+
     except Exception as e:
         console.print(f"[red]✗[/red] Setup failed: {e}")
 
@@ -757,30 +788,30 @@ def status(ctx: click.Context) -> None:
     """Check MPD connection and status."""
     from rich.console import Console
     from rich.table import Table
-    
+
     console = Console()
-    
+
     try:
         controller = MpdController()
         mpd_status = controller.client.status()
         current_song = controller.get_current_song()
-        
+
         # Create status table
         table = Table(title="MPD Status")
         table.add_column("Property", style="cyan")
         table.add_column("Value", style="magenta")
-        
+
         table.add_row("Connection", "✅ Connected")
-        table.add_row("State", mpd_status.get('state', 'unknown').title())
+        table.add_row("State", mpd_status.get("state", "unknown").title())
         table.add_row("Volume", f"{mpd_status.get('volume', 0)}%")
-        
+
         if current_song:
             table.add_row("Current Track", f"{current_song.get('title', 'Unknown')}")
             table.add_row("Artist", f"{current_song.get('artist', 'Unknown')}")
             table.add_row("Album", f"{current_song.get('album', 'Unknown')}")
-        
+
         console.print(table)
-        
+
     except Exception as e:
         console.print(f"[red]✗[/red] Failed to connect to MPD: {e}")
         console.print("Try running: linernodes mpd setup")
@@ -794,7 +825,6 @@ def status(ctx: click.Context) -> None:
 @click.pass_context
 def sources(ctx: click.Context) -> None:
     """Manage music sources (local files, streaming, cloud, etc.)."""
-    pass
 
 
 @sources.command(name="scan-all")
@@ -803,85 +833,101 @@ def sources_scan_all(ctx: click.Context) -> None:
     """Scan all configured sources for music tracks."""
     from rich.console import Console
     from rich.progress import Progress, SpinnerColumn, TextColumn
+
     from linernodes.sources.source_manager import SourceManager
-    
+
     console = Console()
-    
+
     with Progress(
         SpinnerColumn(),
         TextColumn("[progress.description]{task.description}"),
-        console=console
+        console=console,
     ) as progress:
         task = progress.add_task("Scanning sources...", total=None)
-        
+
         try:
             source_manager = SourceManager()
             results = source_manager.scan_all_sources()
-            
+
             progress.update(task, description="Scan complete!")
-            
-            console.print(f"\n[green]✓[/green] Scanned {results['scanned_sources']} sources")
-            console.print(f"[green]✓[/green] Found {results['total_tracks_found']} total tracks")
-            
+
+            console.print(
+                f"\n[green]✓[/green] Scanned {results['scanned_sources']} sources"
+            )
+            console.print(
+                f"[green]✓[/green] Found {results['total_tracks_found']} total tracks"
+            )
+
             # Show per-source results
-            for source_name, source_result in results['sources'].items():
-                status = source_result['status']
-                tracks = source_result['tracks_found']
-                
-                if status == 'success':
-                    duration = source_result.get('scan_duration', 0)
+            for source_name, source_result in results["sources"].items():
+                status = source_result["status"]
+                tracks = source_result["tracks_found"]
+
+                if status == "success":
+                    duration = source_result.get("scan_duration", 0)
                     console.print(f"  {source_name}: {tracks} tracks ({duration:.1f}s)")
                 else:
-                    error = source_result.get('error', 'Unknown error')
+                    error = source_result.get("error", "Unknown error")
                     console.print(f"  [red]{source_name}: {error}[/red]")
-                    
+
         except Exception as e:
             console.print(f"[red]✗[/red] Scan failed: {e}")
 
 
-@sources.command(name="import-all") 
+@sources.command(name="import-all")
 @click.pass_context
 def sources_import_all(ctx: click.Context) -> None:
     """Import tracks from all sources into the database."""
     from rich.console import Console
     from rich.progress import Progress, SpinnerColumn, TextColumn
+
     from linernodes.sources.source_manager import SourceManager
-    
+
     console = Console()
-    
+
     with Progress(
-        SpinnerColumn(), 
+        SpinnerColumn(),
         TextColumn("[progress.description]{task.description}"),
-        console=console
+        console=console,
     ) as progress:
         task = progress.add_task("Importing from sources...", total=None)
-        
+
         try:
             source_manager = SourceManager()
             results = source_manager.import_all_sources()
-            
+
             progress.update(task, description="Import complete!")
-            
-            console.print(f"\n[green]✓[/green] Imported from {results['imported_sources']} sources")
-            console.print(f"[green]✓[/green] {results['total_tracks_imported']} tracks imported")
-            console.print(f"[yellow]ℹ[/yellow] {results['total_tracks_skipped']} tracks skipped (already exist)")
-            
-            if results['total_errors'] > 0:
-                console.print(f"[red]⚠[/red] {results['total_errors']} errors encountered")
-            
+
+            console.print(
+                f"\n[green]✓[/green] Imported from {results['imported_sources']} sources"
+            )
+            console.print(
+                f"[green]✓[/green] {results['total_tracks_imported']} tracks imported"
+            )
+            console.print(
+                f"[yellow]ℹ[/yellow] {results['total_tracks_skipped']} tracks skipped (already exist)"
+            )
+
+            if results["total_errors"] > 0:
+                console.print(
+                    f"[red]⚠[/red] {results['total_errors']} errors encountered"
+                )
+
             # Show per-source results
-            for source_name, source_result in results['sources'].items():
-                status = source_result['status']
-                
-                if status == 'success':
-                    imported = source_result['tracks_imported']
-                    skipped = source_result['tracks_skipped']
-                    duration = source_result.get('import_duration', 0)
-                    console.print(f"  {source_name}: {imported} imported, {skipped} skipped ({duration:.1f}s)")
+            for source_name, source_result in results["sources"].items():
+                status = source_result["status"]
+
+                if status == "success":
+                    imported = source_result["tracks_imported"]
+                    skipped = source_result["tracks_skipped"]
+                    duration = source_result.get("import_duration", 0)
+                    console.print(
+                        f"  {source_name}: {imported} imported, {skipped} skipped ({duration:.1f}s)"
+                    )
                 else:
-                    error = source_result.get('error', 'Unknown error')
+                    error = source_result.get("error", "Unknown error")
                     console.print(f"  [red]{source_name}: {error}[/red]")
-                    
+
         except Exception as e:
             console.print(f"[red]✗[/red] Import failed: {e}")
 
@@ -892,6 +938,7 @@ def sources_import_all(ctx: click.Context) -> None:
 def sync(ctx: click.Context, source_name: str) -> None:
     """Synchronize a specific source (update existing, add new, mark unavailable)."""
     from rich.console import Console
+
     from linernodes.sources.source_manager import SourceManager
 
     console = Console()
@@ -899,15 +946,18 @@ def sync(ctx: click.Context, source_name: str) -> None:
         result = SourceManager().sync_source(source_name)
 
     if result["status"] != "success":
-        console.print(f"[red]✗[/red] Sync failed: {result.get('error', 'Unknown error')}")
+        console.print(
+            f"[red]✗[/red] Sync failed: {result.get('error', 'Unknown error')}"
+        )
         ctx.exit(1)
     console.print(f"[green]✓[/green] Synchronized {source_name}")
     console.print(
         f"  Tracks: {result['tracks_added']} added, {result['tracks_updated']} updated, "
         f"{result['tracks_unchanged']} unchanged, {result['tracks_removed']} no longer available"
     )
-    console.print(f"  Links: {result['links_added']} added, {result['links_removed']} removed")
-
+    console.print(
+        f"  Links: {result['links_added']} added, {result['links_removed']} removed"
+    )
 
 
 # Database command group
@@ -915,7 +965,6 @@ def sync(ctx: click.Context, source_name: str) -> None:
 @click.pass_context
 def database(ctx: click.Context) -> None:
     """Manage the internal music database."""
-    pass
 
 
 @database.command()
@@ -923,81 +972,88 @@ def database(ctx: click.Context) -> None:
 def info(ctx: click.Context) -> None:
     """Show database information and statistics."""
     from rich.console import Console
-    from rich.table import Table
     from rich.panel import Panel
+    from rich.table import Table
+
     from linernodes.backend.database.models import DatabaseManager
-    
+
     console = Console()
-    
+
     try:
         db_manager = DatabaseManager()
         stats = db_manager.get_stats()
-        
+
         # Database file info
         db_path = db_manager.db.db_path
         file_size = db_path.stat().st_size if db_path.exists() else 0
-        
+
         info_text = f"""[bold]Database Location:[/bold] {db_path}
 [bold]File Size:[/bold] {file_size / 1024 / 1024:.1f} MB
-[bold]Status:[/bold] {'✅ Connected' if db_path.exists() else '❌ Not Found'}"""
-        
+[bold]Status:[/bold] {"✅ Connected" if db_path.exists() else "❌ Not Found"}"""
+
         console.print(Panel(info_text, title="Database Info"))
-        
+
         # Statistics table
         table = Table(title="Database Statistics")
         table.add_column("Entity Type")
         table.add_column("Count", justify="right")
-        
+
         table.add_row("Artists", f"{stats.get('artists', 0):,}")
         table.add_row("Albums", f"{stats.get('albums', 0):,}")
         table.add_row("Tracks", f"{stats.get('tracks', 0):,}")
         table.add_row("Sources", f"{stats.get('sources', 0):,}")
         table.add_row("Links", f"{stats.get('relationships', 0):,}")
         table.add_row("Available Tracks", f"{stats.get('available_tracks', 0):,}")
-        
-        if stats.get('tracks', 0) > 0:
-            coverage = stats.get('coverage_percent', 0)
+
+        if stats.get("tracks", 0) > 0:
+            coverage = stats.get("coverage_percent", 0)
             table.add_row("Coverage", f"{coverage:.1f}%")
-        
+
         console.print(table)
-        
+
     except Exception as e:
         console.print(f"[red]✗[/red] Failed to get database info: {e}")
 
 
 @database.command()
-@click.option("--format", "output_format", default="json",
-              type=click.Choice(["json", "csv", "markdown"]),
-              help="Export format")
+@click.option(
+    "--format",
+    "output_format",
+    default="json",
+    type=click.Choice(["json", "csv", "markdown"]),
+    help="Export format",
+)
 @click.option("--output", "-o", help="Output file path")
 @click.pass_context
-def export(ctx: click.Context, output_format: str, output: Optional[str]) -> None:
+def export(ctx: click.Context, output_format: str, output: str | None) -> None:
     """Export database to various formats."""
-    from rich.console import Console
-    from linernodes.backend.database.models import DatabaseManager
-    import json
     import csv
+    import json
     from pathlib import Path
-    
+
+    from rich.console import Console
+
+    from linernodes.backend.database.models import DatabaseManager
+
     console = Console()
-    
+
     try:
         db_manager = DatabaseManager()
-        
+
         # Get all tracks with details
         tracks = db_manager.search_music("", limit=10000)  # Get all tracks
-        
+
         if not tracks:
             console.print("[yellow]No tracks found to export[/yellow]")
             return
-        
+
         # Determine output file
         if not output:
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             output = f"linernodes_export_{timestamp}.{output_format}"
-        
+
         output_path = Path(output)
-        
+
         if output_format == "json":
             data = [
                 {
@@ -1009,37 +1065,53 @@ def export(ctx: click.Context, output_format: str, output: Optional[str]) -> Non
                     "duration_ms": track.duration_ms,
                     "genre": track.genre,
                     "year": track.year,
-                    "sources": track.available_sources
+                    "sources": track.available_sources,
                 }
                 for track in tracks
             ]
-            
-            with open(output_path, 'w', encoding='utf-8') as f:
+
+            with open(output_path, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
-                
+
         elif output_format == "csv":
-            with open(output_path, 'w', newline='', encoding='utf-8') as f:
+            with open(output_path, "w", newline="", encoding="utf-8") as f:
                 writer = csv.writer(f)
-                writer.writerow([
-                    "ID", "Title", "Artist", "Album", "Track Number",
-                    "Duration (ms)", "Genre", "Year", "Sources"
-                ])
-                
+                writer.writerow(
+                    [
+                        "ID",
+                        "Title",
+                        "Artist",
+                        "Album",
+                        "Track Number",
+                        "Duration (ms)",
+                        "Genre",
+                        "Year",
+                        "Sources",
+                    ]
+                )
+
                 for track in tracks:
-                    writer.writerow([
-                        track.id, track.title, track.artist_credit,
-                        track.album_title, track.track_number,
-                        track.duration_ms, track.genre, track.year,
-                        track.available_sources
-                    ])
-                    
+                    writer.writerow(
+                        [
+                            track.id,
+                            track.title,
+                            track.artist_credit,
+                            track.album_title,
+                            track.track_number,
+                            track.duration_ms,
+                            track.genre,
+                            track.year,
+                            track.available_sources,
+                        ]
+                    )
+
         elif output_format == "markdown":
-            with open(output_path, 'w', encoding='utf-8') as f:
+            with open(output_path, "w", encoding="utf-8") as f:
                 f.write("# LinerNodes Music Collection Export\n\n")
                 f.write(f"Exported on: {datetime.now().isoformat()}\n\n")
                 f.write(f"Total tracks: {len(tracks)}\n\n")
                 f.write("## Tracks\n\n")
-                
+
                 for track in tracks:
                     f.write(f"### {track.title}\n\n")
                     f.write(f"- **Artist**: {track.artist_credit}\n")
@@ -1054,9 +1126,11 @@ def export(ctx: click.Context, output_format: str, output: Optional[str]) -> Non
                     if track.year:
                         f.write(f"- **Year**: {track.year}\n")
                     f.write(f"- **Sources**: {track.available_sources}\n\n")
-        
-        console.print(f"[green]✓[/green] Exported {len(tracks)} tracks to {output_path}")
-        
+
+        console.print(
+            f"[green]✓[/green] Exported {len(tracks)} tracks to {output_path}"
+        )
+
     except Exception as e:
         console.print(f"[red]✗[/red] Export failed: {e}")
 
@@ -1068,20 +1142,21 @@ def optimize(ctx: click.Context, vacuum: bool) -> None:
     """Optimize database performance."""
     from rich.console import Console
     from rich.progress import Progress, SpinnerColumn, TextColumn
+
     from linernodes.backend.database.models import DatabaseManager
-    
+
     console = Console()
-    
+
     with Progress(
         SpinnerColumn(),
         TextColumn("[progress.description]{task.description}"),
-        console=console
+        console=console,
     ) as progress:
         task = progress.add_task("Optimizing database...", total=None)
-        
+
         try:
             db_manager = DatabaseManager()
-            
+
             if vacuum:
                 progress.update(task, description="Vacuuming database...")
                 db_manager.vacuum_and_optimize()
@@ -1089,20 +1164,21 @@ def optimize(ctx: click.Context, vacuum: bool) -> None:
                 progress.update(task, description="Analyzing database...")
                 with db_manager.db.connection() as conn:
                     conn.execute("ANALYZE")
-            
+
             progress.update(task, description="Optimization complete!")
-            
+
             console.print("\n[green]✓[/green] Database optimized successfully")
             if vacuum:
                 console.print("[green]✓[/green] Database vacuumed and analyzed")
             else:
                 console.print("[green]✓[/green] Database statistics updated")
-                
+
         except Exception as e:
             console.print(f"[red]✗[/red] Optimization failed: {e}")
 
 
 # Duplicate database.search command removed (handled earlier in file)
+
 
 # Provide a dedicated `completion` command as a fallback UX:
 @cli.command("completion")

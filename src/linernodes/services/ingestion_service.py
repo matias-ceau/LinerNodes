@@ -7,8 +7,6 @@ Adds light logging around calls.
 
 from __future__ import annotations
 
-from typing import Optional, Dict
-
 # Lightweight logging (safe import)
 try:
     from linernodes.logging.setup import get_logger  # type: ignore
@@ -19,9 +17,9 @@ except Exception:  # pragma: no cover
 
     _logger = _fallback_logging.getLogger("services.ingestion")
 
-from linernodes.sources.source_manager import SourceManager
 from linernodes.backend.database.models import DatabaseManager
 from linernodes.config.config_manager import ConfigManager
+from linernodes.sources.source_manager import SourceManager
 
 
 class IngestionService:
@@ -33,9 +31,9 @@ class IngestionService:
 
     def __init__(
         self,
-        source_manager: Optional[SourceManager] = None,
-        config_manager: Optional[ConfigManager] = None,
-        db_manager: Optional[DatabaseManager] = None,
+        source_manager: SourceManager | None = None,
+        config_manager: ConfigManager | None = None,
+        db_manager: DatabaseManager | None = None,
     ) -> None:
         if source_manager is not None:
             self._manager = source_manager
@@ -49,15 +47,15 @@ class IngestionService:
             "IngestionService initialized", extra={"operation": "ingestion_init"}
         )
 
-    def scan_all(self) -> Dict:
+    def scan_all(self) -> dict:
         _logger.info("scan_all invoked", extra={"operation": "ingestion_scan_all"})
         return self._manager.scan_all_sources()
 
-    def import_all(self) -> Dict:
+    def import_all(self) -> dict:
         _logger.info("import_all invoked", extra={"operation": "ingestion_import_all"})
         return self._manager.import_all_sources()
 
-    def status(self) -> Dict:
+    def status(self) -> dict:
         _logger.debug("status invoked", extra={"operation": "ingestion_status"})
         statuses = self._manager.get_source_statuses()
         # Normalize each status object to a plain dict without relying on to_dict
@@ -74,7 +72,7 @@ class IngestionService:
                     normalized.append({"value": str(s)})
         return {"sources": normalized}
 
-    def sync(self, name: str) -> Dict:
+    def sync(self, name: str) -> dict:
         _logger.info(
             "sync invoked",
             extra={"operation": "ingestion_sync", "name": name},

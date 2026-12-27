@@ -7,8 +7,6 @@ Logging is performed via linernodes.logging.setup.get_logger when available.
 
 from __future__ import annotations
 
-from typing import List, Dict, Optional
-
 # Lightweight logging (safe import)
 try:
     from linernodes.logging.setup import get_logger  # type: ignore
@@ -30,14 +28,14 @@ class PlaybackService:
     It intentionally avoids any additional side-effects beyond the controller.
     """
 
-    def __init__(self, controller: Optional[MpdController] = None) -> None:
+    def __init__(self, controller: MpdController | None = None) -> None:
         self._controller = controller or MpdController()
         _logger.debug(
             "PlaybackService initialized", extra={"operation": "playback_init"}
         )
 
     # Simple forwards
-    def play(self, pos: Optional[int] = None) -> None:
+    def play(self, pos: int | None = None) -> None:
         _logger.debug("play called", extra={"operation": "play"})
         self._controller.play(pos)
 
@@ -64,11 +62,11 @@ class PlaybackService:
         self._controller.set_volume(volume)
 
     # Thin wrappers
-    def status(self) -> Dict:
+    def status(self) -> dict:
         _logger.debug("status called", extra={"operation": "status"})
         return self._controller.get_status()
 
-    def playlist(self) -> List[Dict]:
+    def playlist(self) -> list[dict]:
         _logger.debug("playlist called", extra={"operation": "playlist"})
         return self._controller.get_playlist()
 
@@ -76,14 +74,14 @@ class PlaybackService:
         _logger.debug("add_file called", extra={"operation": "add_file", "path": path})
         self._controller.add_to_playlist(path)
 
-    def add_album(self, album_path: str) -> List[str]:
+    def add_album(self, album_path: str) -> list[str]:
         _logger.debug(
             "add_album called",
             extra={"operation": "add_album", "album_path": album_path},
         )
         return self._controller.add_album_to_playlist(album_path)
 
-    def load_random_albums(self, count: int) -> List[str]:
+    def load_random_albums(self, count: int) -> list[str]:
         _logger.debug(
             "load_random_albums called",
             extra={"operation": "load_random_albums", "count": count},
