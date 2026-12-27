@@ -16,7 +16,7 @@ from urllib.parse import urlencode
 
 logger = logging.getLogger(__name__)
 
-FIRST_WAIT = 5.0  # seconds, doubled at each new attempt
+FIRST_WAIT = 2.0  # seconds after a refusal, doubled at each new attempt
 
 
 class ServiceError(RuntimeError):

@@ -186,7 +186,7 @@ def test_waits_as_long_as_asked_then_longer_each_time(web):  # noqa: F811
         Reply(200, {"ok": True}),
     ]
     assert client(clock).get("/a") == b'{"ok": true}'
-    assert [s for s in clock.sleeps if s > 1] == [30, 10, 20, 40]
+    assert [s for s in clock.sleeps if s > 1] == [30, 4, 8, 16]
 
 
 def test_gives_up_after_its_attempts(web):  # noqa: F811
