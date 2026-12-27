@@ -2,7 +2,7 @@
 
 **Goal:** bring beets, ListenBrainz and the album notes into LinerNodes, on repaired foundations.
 
-**Spec:** `SPEC.md`. **Execution:** in one session, commit at each green state, then one fresh review of the branch.
+**Spec:** `docs/specs/step-1-foundations.md`. **Execution:** in one session, commit at each green state, then one fresh review of the branch.
 
 **Architecture:** `music.db` holds the library and the graph and can be rebuilt. `history.db` holds listens and only grows. Each source produces entities and relations tagged with an origin; re-importing replaces that origin only.
 

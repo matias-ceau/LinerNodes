@@ -1,7 +1,7 @@
 # LinerNodes Database Schema Design
 
 > Original design, kept for reference. The current schema is in `src/linernodes/backend/database/database.py`
-> and `src/linernodes/knowledge_graph/graph_db.py`; the reasons for the changes are in `SPEC.md`.
+> and `src/linernodes/knowledge_graph/graph_db.py`; the reasons for the changes are in `docs/specs/step-1-foundations.md`.
 
 ## Overview
 
