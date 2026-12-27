@@ -1,19 +1,19 @@
+import contextlib
 import os as _os
 import random
-import subprocess
 import shutil
+import subprocess
+from collections.abc import Iterable
 from pathlib import Path
 from typing import (
     Any,
-    Dict,
-    List,
-    Optional,
-    Iterable,
     Protocol,
-    runtime_checkable,
     cast,
+    runtime_checkable,
 )
+
 from mpd import MPDClient as _RealMPDClient
+
 from linernodes.config.config_manager import ConfigManager
 
 
@@ -22,8 +22,8 @@ class MPDClient(Protocol):
     def connect(self, *args: Any, **kwargs: Any) -> Any: ...
     def disconnect(self) -> Any: ...
     def update(self, *args: Any, **kwargs: Any) -> Any: ...
-    def status(self) -> Dict[str, Any]: ...
-    def playlistinfo(self) -> List[Dict[str, Any]]: ...
+    def status(self) -> dict[str, Any]: ...
+    def playlistinfo(self) -> list[dict[str, Any]]: ...
     def play(self, *args: Any, **kwargs: Any) -> Any: ...
     def pause(self, *args: Any, **kwargs: Any) -> Any: ...
     def stop(self, *args: Any, **kwargs: Any) -> Any: ...
@@ -32,56 +32,40 @@ class MPDClient(Protocol):
     def setvol(self, volume: int) -> Any: ...
     def add(self, uri: str) -> Any: ...
     def clear(self) -> Any: ...
-    def currentsong(self) -> Dict[str, Any]: ...
-    def listall(self, uri: Optional[str] = None) -> Iterable[Dict[str, Any]]: ...
+    def currentsong(self) -> dict[str, Any]: ...
+    def listall(self, uri: str | None = None) -> Iterable[dict[str, Any]]: ...
     def close(self) -> Any: ...
+    def search(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]: ...
 
 
 # Keep a runtime alias to the real client for construction if used elsewhere
 RealMPDClient = _RealMPDClient
 
-# Support both pyxdg and xdg-base-dirs style APIs
-try:
-    # pyxdg
-    from xdg.BaseDirectory import (
-        xdg_config_home as _xdg_config_home,
-        xdg_data_home as _xdg_data_home,
-        xdg_state_home as _xdg_state_home,
-        xdg_cache_home as _xdg_cache_home,
-    )
+from pathlib import Path as _Path
 
-    def xdg_config_home() -> str:
-        return _xdg_config_home  # type: ignore[no-redef]
 
-    def xdg_data_home() -> str:
-        return _xdg_data_home  # type: ignore[no-redef]
+def _home_dir(env: str, default: str) -> str:
+    val = _os.environ.get(env)
+    if val:
+        return val
+    return str(_Path.home() / default)
 
-    def xdg_state_home() -> str:
-        return _xdg_state_home  # type: ignore[no-redef]
 
-    def xdg_cache_home() -> str:
-        return _xdg_cache_home  # type: ignore[no-redef]
-except Exception:
-    # Fallback: emulate using pathlib and environment variables
-    from pathlib import Path as _Path
+def xdg_config_home() -> str:
+    return _home_dir("XDG_CONFIG_HOME", ".config")
 
-    def _home_dir(env: str, default: str) -> str:
-        val = _os.environ.get(env)
-        if val:
-            return val
-        return str(_Path.home() / default)
 
-    def xdg_config_home() -> str:
-        return _home_dir("XDG_CONFIG_HOME", ".config")
+def xdg_data_home() -> str:
+    return _home_dir("XDG_DATA_HOME", ".local/share")
 
-    def xdg_data_home() -> str:
-        return _home_dir("XDG_DATA_HOME", ".local/share")
 
-    def xdg_state_home() -> str:
-        return _home_dir("XDG_STATE_HOME", ".local/state")
+def xdg_state_home() -> str:
+    return _home_dir("XDG_STATE_HOME", ".local/state")
 
-    def xdg_cache_home() -> str:
-        return _home_dir("XDG_CACHE_HOME", ".cache")
+
+def xdg_cache_home() -> str:
+    return _home_dir("XDG_CACHE_HOME", ".cache")
+
 
 # moved to top to satisfy import-order (ruff E402)
 
@@ -195,7 +179,7 @@ class MpdController:
                         "tcp_error": str(connect_error),
                     },
                 )
-                raise Exception(
+                raise ConnectionError(
                     f"Failed to connect to MPD: {connect_error}. Original error: {e}"
                 )
 
@@ -284,8 +268,7 @@ audio_output {{
                 result = subprocess.run(
                     ["mpd", str(self.mpd_config_file)],
                     check=True,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
+                    capture_output=True,
                 )
                 _logger.info(
                     "MPD started",
@@ -314,8 +297,8 @@ audio_output {{
         for setting, value in defaults.items():
             try:
                 getattr(self.client, setting)(value)
-            except Exception:
-                pass
+            except Exception as e:
+                _logger.warning(f"MPD refused the setting {setting}: {e}")
 
     def update_database(self):
         """Update MPD database."""
@@ -388,7 +371,7 @@ audio_output {{
                 if len(path_parts) >= 2:
                     album_path = "/".join(path_parts[:2])
                     albums.add(album_path)
-        return sorted(list(albums))
+        return sorted(albums)
 
     def add_album_to_playlist(self, album_path: str):
         """Add all files from an album directory to playlist."""
@@ -411,8 +394,6 @@ audio_output {{
         return []
 
     def __del__(self):
-        try:
+        with contextlib.suppress(Exception):
             self.client.close()
             self.client.disconnect()
-        except Exception:
-            pass

@@ -1,5 +1,6 @@
 from pathlib import Path
-from typing import Dict, Any
+from typing import Any
+
 from linernodes.config.config_manager import ConfigManager
 
 
@@ -7,7 +8,7 @@ class MPDConfig:
     def __init__(self, config_manager: ConfigManager) -> None:
         self.config_manager = config_manager
         # Use the TOML structure which has mpd section
-        self.mpd_config: Dict[str, Any] = self.config_manager.get_all().get("mpd", {})
+        self.mpd_config: dict[str, Any] = self.config_manager.get_all().get("mpd", {})
 
     def get_mpd_path(self) -> Path:
         """Get the MPD data path."""

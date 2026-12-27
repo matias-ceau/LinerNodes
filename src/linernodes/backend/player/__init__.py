@@ -42,7 +42,7 @@ for music playback control, playlist management, and real-time status monitoring
 ### XDG Directory Structure
 ```
 ~/.config/linernodes/       # Configuration files
-~/.local/share/linernodes/   # Database and user data  
+~/.local/share/linernodes/   # Database and user data
 ~/.local/state/linernodes/   # MPD state and logs
 ~/.cache/linernodes/         # Temporary files and cache
 ```
@@ -105,10 +105,10 @@ Provides consistent API for all interfaces:
 - Thread-safe operations
 """
 
-from .mpd_controller import MpdController
 from .mpd_config import MPDConfig
+from .mpd_controller import MpdController
 
 __all__ = [
-    "MpdController",
     "MPDConfig",
+    "MpdController",
 ]

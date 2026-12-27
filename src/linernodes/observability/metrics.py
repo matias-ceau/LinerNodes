@@ -16,12 +16,12 @@ APIs:
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 import time
-from typing import Callable, Dict, Iterator, Optional
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 
-def counter(name: str, tags: Optional[Dict[str, str]] = None) -> Callable[[int], None]:
+def counter(name: str, tags: dict[str, str] | None = None) -> Callable[[int], None]:
     """Return a callable that increments a counter.
 
     Parameters
@@ -37,14 +37,14 @@ def counter(name: str, tags: Optional[Dict[str, str]] = None) -> Callable[[int],
         A function increment(amount: int = 1) -> None that discards input.
     """
 
-    def increment(amount: int = 1) -> None:  # noqa: ARG001 - amount intentionally unused
+    def increment(amount: int = 1) -> None:
         # Pure no-op
         return None
 
     return increment
 
 
-def gauge(name: str, tags: Optional[Dict[str, str]] = None) -> Callable[[float], None]:
+def gauge(name: str, tags: dict[str, str] | None = None) -> Callable[[float], None]:
     """Return a callable that sets a gauge value.
 
     Parameters
@@ -60,7 +60,7 @@ def gauge(name: str, tags: Optional[Dict[str, str]] = None) -> Callable[[float],
         A function set(value: float) -> None that discards input.
     """
 
-    def set_value(value: float) -> None:  # noqa: ARG001 - value intentionally unused
+    def set_value(value: float) -> None:
         # Pure no-op
         return None
 
@@ -68,7 +68,7 @@ def gauge(name: str, tags: Optional[Dict[str, str]] = None) -> Callable[[float],
 
 
 @contextmanager
-def timer(name: str, tags: Optional[Dict[str, str]] = None) -> Iterator[float]:  # noqa: ARG001 - name/tags intentionally unused
+def timer(name: str, tags: dict[str, str] | None = None) -> Iterator[float]:
     """Context manager that measures elapsed time, but does not emit.
 
     Usage
@@ -102,8 +102,8 @@ def timer(name: str, tags: Optional[Dict[str, str]] = None) -> Iterator[float]: 
 
 
 def record_distribution(
-    name: str, value: float, tags: Optional[Dict[str, str]] = None
-) -> None:  # noqa: ARG001 - parameters intentionally unused
+    name: str, value: float, tags: dict[str, str] | None = None
+) -> None:
     """Record a distribution sample.
 
     No-op by default. Safe to call from any path.
@@ -117,4 +117,4 @@ def record_distribution(
     tags:
         Optional tags (unused).
     """
-    return None
+    return

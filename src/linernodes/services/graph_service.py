@@ -4,12 +4,11 @@ GraphService: thin facade for knowledge graph data retrieval.
 Default behavior uses DatabaseManager.get_graph_data_bulk_cached(limit).
 Provides cache invalidation method.
 
-TODO: Consider enabling a DuckDB backend via a feature flag in a future phase.
 """
 
 from __future__ import annotations
 
-from typing import Optional, Dict, Any
+from typing import Any
 
 # Lightweight logging (safe import)
 try:
@@ -31,11 +30,11 @@ class GraphService:
     This class wraps DatabaseManager graph APIs to provide a stable interface.
     """
 
-    def __init__(self, db_manager: Optional[DatabaseManager] = None) -> None:
+    def __init__(self, db_manager: DatabaseManager | None = None) -> None:
         self._db = db_manager or DatabaseManager()
         _logger.debug("GraphService initialized", extra={"operation": "graph_init"})
 
-    def graph_data(self, limit: int = 5000) -> Dict[str, Any]:
+    def graph_data(self, limit: int = 5000) -> dict[str, Any]:
         _logger.debug(
             "graph_data called",
             extra={"operation": "graph_data", "limit": limit},

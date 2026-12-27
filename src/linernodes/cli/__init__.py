@@ -116,7 +116,7 @@ Structured data displayed in formatted tables:
 ### Progress Indicators
 Real-time progress for long-running operations:
     ```
-     Scanning sources... 1,234 tracks found
+    Scanning sources... 1,234 tracks found
     ============================100% Complete
      Imported 1,234 tracks successfully
     ```
@@ -175,7 +175,7 @@ The CLI is designed for easy extension:
     ```python
     import click
     from linernodes.cli.commands import cli
-    
+
     @cli.command()
     def custom_command():
         \"\"\"Custom command implementation.\"\"\"

@@ -14,7 +14,7 @@ class CustomSource(MusicSource):
     def scan_tracks(self) -> Iterator[SourceTrack]:
         # Implementation for custom source
         yield SourceTrack(title="...", source_path="custom://...")
-        
+
 # Register the new source type
 source_registry.register("custom", CustomSource)
 ```
@@ -83,7 +83,7 @@ sources:
       recursive: true
       follow_symlinks: false
       watch_mode: true
-  
+
   spotify:  # Future
     enabled: false
     client_id: "your_client_id"
@@ -130,10 +130,16 @@ if local_source.is_available():
 - Progressive loading for large collections
 """
 
-from .base import MusicSource, SourceTrack, SourceStatus, source_registry
+# Import source implementations to register them
+from . import beets_source, local_files  # noqa: F401
+from .base import MusicSource, SourceStatus, SourceTrack, source_registry
 from .source_manager import SourceManager
 
-# Import source implementations to register them
-from . import local_files
-
-__all__ = ['MusicSource', 'SourceTrack', 'SourceStatus', 'source_registry', 'SourceManager', 'local_files']
+__all__ = [
+    "MusicSource",
+    "SourceManager",
+    "SourceStatus",
+    "SourceTrack",
+    "local_files",
+    "source_registry",
+]

@@ -8,7 +8,7 @@ and managing music metadata with support for multiple sources and rich relations
 ### Core Tables
 - **tracks**: Individual music tracks with metadata
 - **albums**: Album/release information
-- **artists**: Artist and person information  
+- **artists**: Artist and person information
 - **sources**: Track source locations and availability
 - **playlists**: User-defined collections
 - **track_sources**: Many-to-many relationship for multi-source tracks
@@ -95,6 +95,6 @@ The schema supports migration and evolution:
 """
 
 from .database import LinerDatabase
-from .models import DatabaseManager, Artist, Album, Track, Source
+from .models import Album, Artist, DatabaseManager, Source, Track
 
-__all__ = ['LinerDatabase', 'DatabaseManager', 'Artist', 'Album', 'Track', 'Source']
+__all__ = ["Album", "Artist", "DatabaseManager", "LinerDatabase", "Source", "Track"]

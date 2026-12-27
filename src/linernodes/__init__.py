@@ -1,14 +1,14 @@
 """LinerNodes - Album-Centric Music Knowledge Graph System.
 
-LinerNodes is a comprehensive, modular music knowledge graph system built around 
-album-centric data organization with MPD integration, multiple interfaces, and 
+LinerNodes is a comprehensive, modular music knowledge graph system built around
+album-centric data organization with MPD integration, multiple interfaces, and
 MusicBrainz connectivity.
 
 ## Core Architecture
 
 ### Album-Centric Design
-The fundamental entity is the Album (any collection that could exist on a single 
-physical medium). All other entities (artists, tracks, genres, labels, people) are 
+The fundamental entity is the Album (any collection that could exist on a single
+physical medium). All other entities (artists, tracks, genres, labels, people) are
 related to and organized around these albums, creating a rich web of musical knowledge.
 
 ### Multi-Source Architecture
@@ -106,7 +106,7 @@ The system is designed for extensibility:
 - **Database Evolution**: Schema migrations and optimization
 - **Configuration Flexibility**: Environment-specific settings
 
-For detailed documentation, see individual module docstrings and 
+For detailed documentation, see individual module docstrings and
 the project's CLAUDE.md file.
 """
 
@@ -115,19 +115,19 @@ __author__ = "LinerNodes Project"
 __description__ = "Album-centric music knowledge graph with MPD integration"
 
 # Core imports for common usage
-from .config.config_manager import ConfigManager
-from .backend.database.models import DatabaseManager, Track, Album, Artist
+from .backend.database.models import Album, Artist, DatabaseManager, Track
 from .backend.player.mpd_controller import MpdController
+from .config.config_manager import ConfigManager
 
 # Version info
 __all__ = [
-    "__version__",
-    "__author__", 
-    "__description__",
-    "ConfigManager",
-    "DatabaseManager",
-    "Track",
     "Album",
     "Artist",
+    "ConfigManager",
+    "DatabaseManager",
     "MpdController",
+    "Track",
+    "__author__",
+    "__description__",
+    "__version__",
 ]

@@ -1,5 +1,8 @@
 # LinerNodes Database Schema Design
 
+> Original design, kept for reference. The current schema is in `src/linernodes/backend/database/database.py`
+> and `src/linernodes/knowledge_graph/graph_db.py`; the reasons for the changes are in `SPEC.md`.
+
 ## Overview
 
 LinerNodes uses SQLite as its internal database to maintain an authoritative, source-agnostic music collection. This document outlines the database schema designed to handle multiple music sources while maintaining MusicBrainz integration and rich relationship mapping.
