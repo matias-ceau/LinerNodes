@@ -115,18 +115,18 @@ interfaces:
     port: 8501
     auto_refresh: true
     refresh_interval: 5
-  
+
   tui:
     theme: dark
     vim_keys: true
     show_help: true
-  
+
   graph:
     host: localhost
     port: 8502
     max_nodes: 200
     layout_algorithm: spring
-  
+
   mcp:
     host: localhost
     port: 8000
@@ -175,7 +175,7 @@ class CustomInterface:
     def __init__(self):
         self.db = DatabaseManager()
         self.player = MpdController()
-    
+
     def run(self):
         # Custom interface implementation
         pass
@@ -205,58 +205,30 @@ Future support for interface plugins:
 - Caching strategies for frequently accessed data
 """
 
-# Import-time safe exports and aliases for tests
-# Guard optional heavy imports to avoid test-time failures if deps missing
+from importlib import import_module
+from typing import Any
 
-# Web interface (optional)
-try:
-    from .web import WebInterface  # type: ignore
-except Exception:  # pragma: no cover
-    WebInterface = None  # type: ignore[assignment]
-
-# Graph explorer and alias GraphExplorer -> MusicGraphExplorer (optional UI deps)
-try:
-    from .graph_explorer import MusicGraphExplorer  # type: ignore[assignment]
-    GraphExplorer = MusicGraphExplorer  # alias for tests
-except Exception:  # Optional dependency (streamlit/plotly) may be missing
-    MusicGraphExplorer = None  # type: ignore[assignment]
-    GraphExplorer = None  # type: ignore[assignment]
-
-# Re-export modules commonly referenced in tests (import-time safe)
-try:
-    from . import mcp_server as mcp_server  # type: ignore
-except Exception:  # pragma: no cover
-    mcp_server = None  # type: ignore[assignment]
-
-try:
-    from . import tui as tui  # type: ignore
-except Exception:  # pragma: no cover
-    tui = None  # type: ignore[assignment]
-
-try:
-    from . import fast_graph_explorer as fast_graph_explorer  # type: ignore
-except Exception:  # pragma: no cover
-    fast_graph_explorer = None  # type: ignore[assignment]
-
-# MarkdownCardGenerator: import real implementation if available; otherwise shim
-try:
-    from ..knowledge_graph.markdown_cards import (  # type: ignore
-        MarkdownCardGenerator as _RealMarkdownCardGenerator,
-    )
-    MarkdownCardGenerator = _RealMarkdownCardGenerator  # type: ignore[assignment]
-except Exception:
-    class MarkdownCardGenerator:  # type: ignore[no-redef]
-        """Minimal shim to satisfy tests; replace with real implementation if present."""
-
-        def generate(self, text: str) -> str:
-            return text
+# Loaded on first use, so that the CLI does not start Streamlit or Textual.
+_EXPORTS = {
+    "WebInterface": (".web", "WebInterface"),
+    "MusicGraphExplorer": (".graph_explorer", "MusicGraphExplorer"),
+    "GraphExplorer": (".graph_explorer", "MusicGraphExplorer"),
+    "MarkdownCardGenerator": (
+        "..knowledge_graph.markdown_cards",
+        "MarkdownCardGenerator",
+    ),
+}
 
 __all__ = [
-    "WebInterface",
-    "MusicGraphExplorer",
     "GraphExplorer",
     "MarkdownCardGenerator",
-    "mcp_server",
-    "tui",
-    "fast_graph_explorer",
+    "MusicGraphExplorer",
+    "WebInterface",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    if name not in _EXPORTS:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module, attribute = _EXPORTS[name]
+    return getattr(import_module(module, __name__), attribute)

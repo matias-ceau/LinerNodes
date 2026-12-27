@@ -134,6 +134,6 @@ from .base import MusicSource, SourceTrack, SourceStatus, source_registry
 from .source_manager import SourceManager
 
 # Import source implementations to register them
-from . import local_files
+from . import beets_source, local_files
 
 __all__ = ['MusicSource', 'SourceTrack', 'SourceStatus', 'source_registry', 'SourceManager', 'local_files']

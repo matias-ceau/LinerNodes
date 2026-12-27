@@ -147,7 +147,6 @@ class ConfigManager:
                 "crossfade": 2
             },
             "knowledge_graph": {
-                "db_path": "~/.local/share/linernodes/knowledge.db",
                 "cards_dir": "~/.local/share/linernodes/cards",
                 "auto_import": False
             },
@@ -159,6 +158,16 @@ class ConfigManager:
             "musicbrainz": {
                 "rate_limit": 1.0,
                 "user_agent": "LinerNodes/1.0"
+            },
+            "sources": {
+                "beets": {"main": {"library": "~/.config/beets/library.db", "directory": "~/music"}}
+            },
+            "listenbrainz": {
+                "username": None
+            },
+            "notes": {
+                "dir": "~/Sync/brain-dump/music",
+                "import_from": "~/PKM/notes"
             }
         }
     

@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 import logging
 
+from ..knowledge_graph.graph_db import GraphData
+
 logger = logging.getLogger(__name__)
 
 
@@ -28,6 +30,9 @@ class SourceTrack:
     duration_ms: Optional[int] = None
     genre: Optional[str] = None
     year: Optional[int] = None
+    bpm: Optional[int] = None
+    album_artist: Optional[str] = None
+    album_key: Optional[str] = None  # tells apart two owned copies of one release
     format: Optional[str] = None
     quality: Optional[str] = None
     
@@ -39,6 +44,7 @@ class SourceTrack:
     mbid: Optional[str] = None
     album_mbid: Optional[str] = None
     artist_mbid: Optional[str] = None
+    release_group_mbid: Optional[str] = None
     
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary for database storage."""
@@ -109,6 +115,10 @@ class MusicSource(ABC):
         """Get a streamable URL for a track by its source ID."""
         pass
     
+    def graph_data(self) -> Optional[GraphData]:
+        """Entities and links this source contributes to the graph, if any."""
+        return None
+
     def can_play_directly(self) -> bool:
         """Whether this source can play tracks directly (e.g., local files)."""
         return False

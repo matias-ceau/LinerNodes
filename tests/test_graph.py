@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """Simple test to verify graph interface works."""
 
+import os
+import signal
 import sys
 import time
 import subprocess
+from pathlib import Path
+
 import requests
 
 def test_graph_interface():
@@ -12,35 +16,24 @@ def test_graph_interface():
     
     # Start the interface
     process = subprocess.Popen([
-        "uv", "run", "linernodes", "interface", "graph", "--port", "8503"
-    ], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        str(Path(sys.executable).with_name("linernodes")), "interface", "graph", "--port", "8503"
+    ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     
-    # Wait for startup
-    print("⏱️  Waiting for interface to start...")
-    for i in range(30):  # 30 second timeout
-        try:
-            response = requests.get("http://localhost:8503", timeout=2)
-            if response.status_code == 200:
-                print("✅ Graph interface is running!")
-                print("🌐 Access at: http://localhost:8503")
-                return True
-        except Exception:
-            time.sleep(1)
-            continue
-    
-    print("❌ Graph interface failed to start within 30 seconds")
-    
-    # Print any error output
     try:
-        stdout, stderr = process.communicate(timeout=1)
-        if stderr:
-            print("Error output:")
-            print(stderr.decode())
-    except Exception:
-        pass
-        
-    return False
+        # Wait for startup
+        print("⏱️  Waiting for interface to start...")
+        for _ in range(30):  # 30 second timeout
+            try:
+                response = requests.get("http://localhost:8503", timeout=2)
+                if response.status_code == 200:
+                    print("✅ Graph interface is running!")
+                    return
+            except requests.RequestException:
+                time.sleep(1)
+        raise AssertionError("Graph interface failed to start within 30 seconds")
+    finally:
+        os.killpg(process.pid, signal.SIGTERM)  # the server runs in a child process
+        process.communicate(timeout=10)
 
 if __name__ == "__main__":
-    success = test_graph_interface()
-    sys.exit(0 if success else 1)
+    test_graph_interface()

@@ -40,48 +40,25 @@ class MPDClient(Protocol):
 # Keep a runtime alias to the real client for construction if used elsewhere
 RealMPDClient = _RealMPDClient
 
-# Support both pyxdg and xdg-base-dirs style APIs
-try:
-    # pyxdg
-    from xdg.BaseDirectory import (
-        xdg_config_home as _xdg_config_home,
-        xdg_data_home as _xdg_data_home,
-        xdg_state_home as _xdg_state_home,
-        xdg_cache_home as _xdg_cache_home,
-    )
+from pathlib import Path as _Path
 
-    def xdg_config_home() -> str:
-        return _xdg_config_home  # type: ignore[no-redef]
+def _home_dir(env: str, default: str) -> str:
+    val = _os.environ.get(env)
+    if val:
+        return val
+    return str(_Path.home() / default)
 
-    def xdg_data_home() -> str:
-        return _xdg_data_home  # type: ignore[no-redef]
+def xdg_config_home() -> str:
+    return _home_dir("XDG_CONFIG_HOME", ".config")
 
-    def xdg_state_home() -> str:
-        return _xdg_state_home  # type: ignore[no-redef]
+def xdg_data_home() -> str:
+    return _home_dir("XDG_DATA_HOME", ".local/share")
 
-    def xdg_cache_home() -> str:
-        return _xdg_cache_home  # type: ignore[no-redef]
-except Exception:
-    # Fallback: emulate using pathlib and environment variables
-    from pathlib import Path as _Path
+def xdg_state_home() -> str:
+    return _home_dir("XDG_STATE_HOME", ".local/state")
 
-    def _home_dir(env: str, default: str) -> str:
-        val = _os.environ.get(env)
-        if val:
-            return val
-        return str(_Path.home() / default)
-
-    def xdg_config_home() -> str:
-        return _home_dir("XDG_CONFIG_HOME", ".config")
-
-    def xdg_data_home() -> str:
-        return _home_dir("XDG_DATA_HOME", ".local/share")
-
-    def xdg_state_home() -> str:
-        return _home_dir("XDG_STATE_HOME", ".local/state")
-
-    def xdg_cache_home() -> str:
-        return _home_dir("XDG_CACHE_HOME", ".cache")
+def xdg_cache_home() -> str:
+    return _home_dir("XDG_CACHE_HOME", ".cache")
 
 # moved to top to satisfy import-order (ruff E402)
 

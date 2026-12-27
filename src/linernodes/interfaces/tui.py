@@ -1,72 +1,21 @@
-# Lightweight import-guarded TUI module so tests can patch MpdController
-# If textual is not installed, we still expose MpdController symbol and run_tui
-try:
-    from textual.app import App, ComposeResult
-    from textual.containers import Container, Horizontal
-    from textual.widgets import Header, Footer, Static, Button, ProgressBar, Label, DataTable
-    from textual.binding import Binding
-    from textual.reactive import reactive
-    from textual import work
-    import asyncio
-    from typing import Optional
-except Exception:  # pragma: no cover
-    class _DummyBaseApp:
-        # Support subscript usage like App[None]
-        def __class_getitem__(cls, _item):
-            return cls
-    App = _DummyBaseApp  # type: ignore
+"""Terminal interface built with Textual."""
 
-    # Lightweight stubs for textual constructs so class definitions don't error
-    class _DummyWidget:
-        def __init__(self, *args, **kwargs): pass
+import asyncio
+from typing import Optional
 
-    class _DummyBinding:
-        # Allow construction like Binding("q", "quit", "Quit")
-        def __init__(self, *args, **kwargs): pass
+from textual import work
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Container, Horizontal
+from textual.reactive import reactive
+from textual.widgets import Button, DataTable, Footer, Header, Label, ProgressBar, Static
 
-    def reactive(x=None):  # type: ignore
-        return x
+from ..backend.player.mpd_controller import MpdController
 
-    def work(*a, **k):  # type: ignore
-        def _decorator(f):
-            return f
-        return _decorator
 
-    ComposeResult = object  # type: ignore
-    Container = _DummyWidget  # type: ignore
-    Horizontal = _DummyWidget  # type: ignore
-    Header = _DummyWidget  # type: ignore
-    Footer = _DummyWidget  # type: ignore
-    Static = _DummyWidget  # type: ignore
-    class _DummyButton(_DummyWidget):  # provide nested Pressed type for annotations
-        class Pressed:  # type placeholder for textual Button.Pressed message
-            pass
-    Button = _DummyButton  # type: ignore
-    ProgressBar = _DummyWidget  # type: ignore
-    Label = _DummyWidget  # type: ignore
-    DataTable = _DummyWidget  # type: ignore
-    Binding = _DummyBinding  # type: ignore
-    asyncio = None
-    from typing import Optional  # noqa: F401
+def run_tui() -> None:
+    MusicPlayerTUI().run()
 
-# Ensure patch target exists at this module path
-try:
-    from ..backend.player.mpd_controller import MpdController  # type: ignore[import-not-found]
-except Exception:  # pragma: no cover
-    class MpdController:  # minimal shim
-        def play(self) -> None: ...
-        def pause(self) -> None: ...
-        def stop(self) -> None: ...
-        def next(self) -> None: ...
-        def previous(self) -> None: ...
-        def set_volume(self, _lvl: int) -> None: ...
-        def get_current_song(self):
-            return None
-
-def run_tui() -> None:  # pragma: no cover
-    # In tests, this function is patched. If textual is available, a richer UI
-    # could be constructed here, but for stabilization this is a no-op.
-    pass
 
 class PlayerStatus(Static):
     """Widget to display current player status"""
@@ -274,8 +223,3 @@ class MusicPlayerTUI(App[None]):
         """Force refresh of status display."""
         self.notify("Refreshing...") # type: ignore
 
-# This duplicate definition is intentionally commented out to avoid F811
-# def run_tui():
-#     """Entry point to run the TUI."""
-#     app = MusicPlayerTUI()
-#     app.run()

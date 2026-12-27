@@ -10,6 +10,7 @@ from datetime import datetime
 from .base import MusicSource, SourceStatus, source_registry
 from ..backend.database.models import DatabaseManager
 from ..config.config_manager import ConfigManager
+from ..knowledge_graph.graph_db import KnowledgeGraphDB
 
 
 logger = logging.getLogger(__name__)
@@ -173,144 +174,66 @@ class SourceManager:
                 'error': f'Source {source_name} not found'
             }
         
-        source = self.sources[source_name]
-        logger.info(f"Importing from source: {source_name}")
-        
+        started = datetime.now()
+        result = self.sync_source(source_name)
+        if result['status'] != 'success':
+            return result
+        return {
+            'status': 'success',
+            'tracks_imported': result['tracks_added'],
+            'tracks_skipped': result['tracks_unchanged'] + result['tracks_updated'],
+            'error_count': 0,
+            'import_duration': (datetime.now() - started).total_seconds()
+        }
+
+    def sync_source(self, source_name: str) -> Dict[str, Any]:
+        """Synchronize a source: add new tracks, update changed ones, mark missing ones.
+
+        The source may be named fully ("beets_main") or by its type ("beets").
+        """
+        source = self.sources.get(source_name)
+        if source is None:
+            same_type = self.get_sources_by_type(source_name)
+            if len(same_type) != 1:
+                return {
+                    'status': 'error',
+                    'error': f'Source {source_name} not found'
+                }
+            source = same_type[0]
+        logger.info(f"Syncing source: {source.name}")
+
         try:
             if not source.is_available():
                 return {
                     'status': 'error',
                     'error': 'Source not available'
                 }
-            
-            import_start = datetime.now()
-            tracks_imported = 0
-            tracks_skipped = 0
-            error_count = 0
-            
-            for track in source.scan_tracks():
+            counts = self.db_manager.sync_source_tracks(source.source_type, source.scan_tracks())
+            links = {'added': 0, 'removed': 0}
+            data = source.graph_data()
+            if data is not None:
+                graph = KnowledgeGraphDB(self.db_manager.db.db_path)
                 try:
-                    # Check if track already exists
-                    if self._track_exists(track):
-                        tracks_skipped += 1
-                        continue
-                    
-                    # Import track
-                    self.db_manager.import_track_from_source(
-                        track_data=track.to_dict(),
-                        source_data=track.to_source_dict()
-                    )
-                    
-                    tracks_imported += 1
-                    
-                    # Log progress
-                    if (tracks_imported + tracks_skipped) % 100 == 0:
-                        logger.info(f"Processed {tracks_imported + tracks_skipped} tracks "
-                                  f"from {source_name} ({tracks_imported} imported)")
-                    
-                except Exception as e:
-                    error_count += 1
-                    logger.error(f"Error importing track {track.title}: {e}")
-                    
-                    # Stop if too many errors
-                    if error_count > 100:
-                        logger.error(f"Too many errors importing from {source_name}, stopping")
-                        break
-            
-            import_duration = (datetime.now() - import_start).total_seconds()
-            
+                    links = graph.replace_origin(source.source_type, data)
+                finally:
+                    graph.close()
+                self.db_manager.invalidate_graph_cache()
             return {
                 'status': 'success',
-                'tracks_imported': tracks_imported,
-                'tracks_skipped': tracks_skipped,
-                'error_count': error_count,
-                'import_duration': import_duration
+                'tracks_added': counts['added'],
+                'tracks_updated': counts['updated'],
+                'tracks_unchanged': counts['unchanged'],
+                'tracks_removed': counts['unavailable'],
+                'links_added': links['added'],
+                'links_removed': links['removed']
             }
-            
-        except Exception as e:
-            logger.error(f"Error importing from source {source_name}: {e}")
-            return {
-                'status': 'error',
-                'error': str(e)
-            }
-    
-    def _track_exists(self, track) -> bool:
-        """Check if a track already exists in the database."""
-        # Simple existence check - could be made more sophisticated
-        with self.db_manager.db.connection() as conn:
-            cursor = conn.execute(
-                """SELECT COUNT(*) FROM sources 
-                   WHERE source_type = ? AND source_id = ?""",
-                (track.source_type, track.source_id)
-            )
-            return cursor.fetchone()[0] > 0
-    
-    def sync_source(self, source_name: str) -> Dict[str, Any]:
-        """Synchronize a source (update existing, add new, mark unavailable)."""
-        if source_name not in self.sources:
-            return {
-                'status': 'error',
-                'error': f'Source {source_name} not found'
-            }
-        
-        source = self.sources[source_name]
-        logger.info(f"Syncing source: {source_name}")
-        
-        try:
-            # Get existing tracks from this source
-            with self.db_manager.db.connection() as conn:
-                cursor = conn.execute(
-                    "SELECT source_id FROM sources WHERE source_type = ?",
-                    (source.source_type,)
-                )
-                existing_source_ids = {row[0] for row in cursor.fetchall()}
-            
-            # Scan current tracks
-            current_source_ids = set()
-            added = 0
-            updated = 0
-            
-            for track in source.scan_tracks():
-                current_source_ids.add(track.source_id)
-                
-                if track.source_id not in existing_source_ids:
-                    # New track
-                    self.db_manager.import_track_from_source(
-                        track_data=track.to_dict(),
-                        source_data=track.to_source_dict()
-                    )
-                    added += 1
-                else:
-                    # Update existing (could implement smart updating here)
-                    updated += 1
-            
-            # Mark missing tracks as unavailable
-            missing_source_ids = existing_source_ids - current_source_ids
-            removed = len(missing_source_ids)
-            
-            if missing_source_ids:
-                with self.db_manager.db.connection() as conn:
-                    placeholders = ','.join('?' * len(missing_source_ids))
-                    conn.execute(
-                        f"""UPDATE sources SET availability = 'unavailable' 
-                            WHERE source_type = ? AND source_id IN ({placeholders})""",
-                        [source.source_type] + list(missing_source_ids)
-                    )
-            
-            return {
-                'status': 'success',
-                'tracks_added': added,
-                'tracks_updated': updated,
-                'tracks_removed': removed
-            }
-            
         except Exception as e:
             logger.error(f"Error syncing source {source_name}: {e}")
             return {
                 'status': 'error',
                 'error': str(e)
             }
-    
+
     def get_summary(self) -> Dict[str, Any]:
         """Get a comprehensive summary of all sources."""
         statuses = self.get_source_statuses()

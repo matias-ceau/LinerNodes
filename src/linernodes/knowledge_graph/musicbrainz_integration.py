@@ -7,29 +7,42 @@ from .models import (
     Album, Artist, Relationship,
     EntityType, RelationshipType, EntityFactory
 )
-from .graph_db import KnowledgeGraphDB
+from .graph_db import KnowledgeGraphDB, entity_id, make_relationship
 from typing import Protocol, runtime_checkable, Iterable, cast
 
 @runtime_checkable
 class _KGDBProto(Protocol):
-    def add_entity(self, entity: Any) -> None: ...
-    def add_relationship(self, rel: Any) -> None: ...
-    def search_entities(self, query: str, entity_type: "EntityType") -> Iterable[Any]: ...
-    # optional: some implementations expose a .conn for raw SQL lookups
+    def add_entity(self, entity: Any, origin: str = ...) -> bool: ...
+    def add_relationship(self, relationship: Any) -> bool: ...
+    def search_entities(self, query: str, entity_type: Any = None) -> Iterable[Any]: ...
     conn: Any
 
 class MusicBrainzIntegration:
     """Integration with MusicBrainz to populate the knowledge graph."""
     
-    def __init__(self, kg_db: KnowledgeGraphDB, user_agent: str = "LinerNodes/1.0"):
+    def __init__(self, kg_db: Optional[KnowledgeGraphDB] = None, user_agent: str = "LinerNodes/1.0"):
         """Initialize MusicBrainz integration."""
         # Narrow to a protocol so pyright sees methods provided by the facade/backends
-        self.kg_db = cast(_KGDBProto, kg_db)
+        self.kg_db = cast(_KGDBProto, kg_db or KnowledgeGraphDB())
         
         # Set up MusicBrainz client
-        mb.set_useragent("LinerNodes", "1.0", "https://github.com/your-repo/linernodes")
+        mb.set_useragent("LinerNodes", "1.0", "https://github.com/matias-ceau/LinerNodes")
         mb.set_rate_limit(limit_or_interval=1.0, new_requests=1)
         
+    def _add_entity(self, entity: Any) -> None:
+        entity.id = entity_id(entity.entity_type, entity.name, entity.mbid)
+        self.kg_db.add_entity(entity, origin="musicbrainz")
+
+    def _add_relationship(self, relationship: Relationship) -> None:
+        self.kg_db.add_relationship(
+            make_relationship(
+                relationship.source_id,
+                relationship.target_id,
+                relationship.relationship_type,
+                origin="musicbrainz",
+            )
+        )
+
     def search_and_import_release(self, query: str, limit: int = 10) -> List[Album]:
         """Search for releases and import them into the knowledge graph."""
         try:
@@ -62,7 +75,7 @@ class MusicBrainzIntegration:
             )['release']
             
             album = self._create_album_from_mb_data(release_data)
-            self.kg_db.add_entity(album)
+            self._add_entity(album)
             
             self._import_release_artists(release_data, album)
             self._import_release_recordings(release_data, album)
@@ -88,7 +101,7 @@ class MusicBrainzIntegration:
             )['artist']
             
             artist = self._create_artist_from_mb_data(artist_data)
-            self.kg_db.add_entity(artist)
+            self._add_entity(artist)
             
             self._import_artist_relationships(artist_data, artist)
             
@@ -221,7 +234,7 @@ class MusicBrainzIntegration:
                         mbid=artist_data['id'],
                         sort_name=artist_data.get('sort-name', artist_data['name'])
                     )
-                    self.kg_db.add_entity(artist)
+                    self._add_entity(artist)
                 
                 # Create relationship
                 relationship = Relationship(
@@ -230,7 +243,7 @@ class MusicBrainzIntegration:
                     target_id=artist.id,
                     relationship_type=RelationshipType.PERFORMED_BY
                 )
-                self.kg_db.add_relationship(relationship)
+                self._add_relationship(relationship)
     
     def _import_release_recordings(self, release_data: Dict[str, Any], album: Album):
         """Import recordings/tracks from a release."""
@@ -258,7 +271,7 @@ class MusicBrainzIntegration:
                     album_id=album.id
                 )
                 
-                self.kg_db.add_entity(recording)
+                self._add_entity(recording)
                 track_recordings.append(recording.id)
                 
                 # Create relationship
@@ -268,11 +281,11 @@ class MusicBrainzIntegration:
                     target_id=recording.id,
                     relationship_type=RelationshipType.CONTAINS_RECORDING
                 )
-                self.kg_db.add_relationship(relationship)
+                self._add_relationship(relationship)
         
         # Update album with recording IDs
         album.recordings = track_recordings
-        self.kg_db.add_entity(album)  # Update existing
+        self._add_entity(album)  # Update existing
     
     def _import_release_labels(self, release_data: Dict[str, Any], album: Album):
         """Import label information from a release."""
@@ -294,7 +307,7 @@ class MusicBrainzIntegration:
                     mbid=label_data['id'],
                     label_code=label_data.get('label-code')
                 )
-                self.kg_db.add_entity(label)
+                self._add_entity(label)
             
             # Create relationship
             relationship = Relationship(
@@ -303,7 +316,7 @@ class MusicBrainzIntegration:
                 target_id=label.id,
                 relationship_type=RelationshipType.RELEASED_BY
             )
-            self.kg_db.add_relationship(relationship)
+            self._add_relationship(relationship)
     
     def _import_release_genres(self, release_data: Dict[str, Any], album: Album):
         """Import genre/tag information from a release."""
@@ -315,27 +328,20 @@ class MusicBrainzIntegration:
                 genre_name = tag['name'].title()
                 genres.append(genre_name)
                 
-                # Create genre entity if not exists
-                existing_genres = self.kg_db.search_entities(
-                    genre_name, EntityType.GENRE
-                )
-                
-                if not existing_genres:
-                    genre = EntityFactory.create_genre(name=genre_name)
-                    self.kg_db.add_entity(genre)
-                    
-                    # Create relationship
-                    relationship = Relationship(
+                genre = EntityFactory.create_genre(name=genre_name)
+                self._add_entity(genre)
+                self._add_relationship(
+                    Relationship(
                         id=None,
                         source_id=album.id,
                         target_id=genre.id,
                         relationship_type=RelationshipType.HAS_GENRE
                     )
-                    self.kg_db.add_relationship(relationship)
-        
+                )
+
         # Update album genres
         album.genres = genres
-        self.kg_db.add_entity(album)  # Update existing
+        self._add_entity(album)  # Update existing
     
     def _import_artist_relationships(self, artist_data: Dict[str, Any], artist: Artist):
         """Import artist relationship information."""

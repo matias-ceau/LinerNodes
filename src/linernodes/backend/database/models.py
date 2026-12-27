@@ -3,15 +3,23 @@ Database models for LinerNodes internal database.
 Provides high-level interfaces to the SQLite database operations.
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass, asdict, field
 from datetime import datetime, date
-from typing import Optional, List, Dict, Any
+from typing import TYPE_CHECKING, Iterable, Optional, List, Dict, Any
 from pathlib import Path
 import pickle
+import sqlite3
 import hashlib
 import os
 
+from ...knowledge_graph.graph_db import entity_id
+from ...knowledge_graph.models import EntityType
 from .database import LinerDatabase
+
+if TYPE_CHECKING:
+    from ...sources.base import SourceTrack
 
 
 @dataclass
@@ -70,7 +78,10 @@ class Artist:
 class Album:
     title: str
     id: Optional[int] = None
-    mbid: Optional[str] = None
+    mbid: Optional[str] = None  # MusicBrainz release, shared by several owned copies
+    copy_key: Optional[str] = None
+    entity_id: Optional[str] = None
+    release_group_mbid: Optional[str] = None
     artist_credit: Optional[str] = None
     release_date: Optional[date] = None
     release_date_precision: Optional[str] = None
@@ -167,44 +178,6 @@ class Source:
         if self.is_local:
             return Path(self.source_id)
         return None
-
-
-@dataclass
-class Genre:
-    """Genre model."""
-    name: str
-    id: Optional[int] = None
-    parent_id: Optional[int] = None
-    description: Optional[str] = None
-    created_at: Optional[datetime] = None
-
-
-@dataclass
-class Label:
-    """Record label model."""
-    name: str
-    id: Optional[int] = None
-    mbid: Optional[str] = None
-    type: Optional[str] = None
-    country: Optional[str] = None
-    begin_date: Optional[date] = None
-    end_date: Optional[date] = None
-    created_at: Optional[datetime] = None
-    updated_at: Optional[datetime] = None
-
-
-@dataclass
-class Playlist:
-    """Playlist model."""
-    name: str
-    id: Optional[int] = None
-    description: Optional[str] = None
-    type: str = 'user'  # user, smart, imported_spotify, etc.
-    rules: Optional[Dict[str, Any]] = None  # For smart playlists
-    total_tracks: int = 0
-    total_duration_ms: int = 0
-    created_at: Optional[datetime] = None
-    updated_at: Optional[datetime] = None
 
 
 class DatabaseManager:
@@ -353,7 +326,7 @@ class DatabaseManager:
         with self.db.connection() as conn:
             # Get row counts for key tables
             tables_info = []
-            for table in ['albums', 'tracks', 'artists']:
+            for table in ['albums', 'tracks', 'entities', 'relationships']:
                 try:
                     count = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
                     tables_info.append((table, count))
@@ -363,6 +336,7 @@ class DatabaseManager:
             # Add database file modification time
             db_stat = os.stat(self.db.db_path)
             fingerprint_data = {
+                'path': str(self.db.db_path),
                 'tables': dict(tables_info),
                 'db_mtime': db_stat.st_mtime,
                 'db_size': db_stat.st_size
@@ -482,47 +456,113 @@ class DatabaseManager:
             album.save(self.db)
             return album
     
-    def import_track_from_source(self, track_data: Dict[str, Any], 
-                                source_data: Dict[str, Any]) -> Track:
-        """Import a track with its source information."""
-        # Find or create album
-        album_title = track_data.get('album') or 'Unknown Album'
-        artist_name = track_data.get('artist') or 'Unknown Artist'
-        
-        album = self.find_or_create_album(
-            title=album_title,
-            artist_credit=artist_name,
-            mbid=track_data.get('album_mbid')
-        )
-        
-        # Create track
-        track = Track(
-            title=track_data['title'],
-            album_id=album.id,
-            artist_credit=track_data.get('artist'),
-            track_number=track_data.get('track_number'),
-            disc_number=track_data.get('disc_number', 1),
-            duration_ms=track_data.get('duration_ms'),
-            genre=track_data.get('genre'),
-            year=track_data.get('year'),
-            file_format=track_data.get('format'),
-            mbid=track_data.get('mbid')
-        )
-        track.save(self.db)
-        
-        # Add source
-        source = Source(
-            track_id=track.id,
-            source_type=source_data['source_type'],
-            source_id=source_data['source_id'],
-            source_url=source_data.get('source_url'),
-            source_metadata=source_data.get('metadata', {}),
-            quality=source_data.get('quality')
-        )
-        source.save(self.db)
-        
-        return track
-    
+    def sync_source_tracks(self, source_type: str, tracks: Iterable[SourceTrack]) -> Dict[str, int]:
+        """Make the library match what a source currently holds, in one transaction.
+
+        New tracks are added, changed ones updated, and missing ones marked unavailable.
+        """
+        counts = {'added': 0, 'updated': 0, 'unchanged': 0, 'unavailable': 0}
+        with self.db.connection() as conn:
+            known = {
+                row['source_id']: row
+                for row in conn.execute(
+                    """SELECT s.source_id, s.availability, s.track_id, s.source_url,
+                              t.title, t.artist_credit, t.album_id, t.track_number, t.disc_number,
+                              t.duration_ms, t.genre, t.year, t.bpm, t.file_format, t.mbid
+                       FROM sources s JOIN tracks t ON t.id = s.track_id
+                       WHERE s.source_type = ?""",
+                    (source_type,),
+                )
+            }
+            albums: Dict[str, int] = {}
+            seen: set[str] = set()
+            for track in tracks:
+                if track.source_id in seen:
+                    continue
+                seen.add(track.source_id)
+                values = {
+                    'title': track.title,
+                    'artist_credit': track.artist,
+                    'album_id': self._sync_album(conn, source_type, track, albums),
+                    'track_number': track.track_number,
+                    'disc_number': track.disc_number or 1,
+                    'duration_ms': track.duration_ms,
+                    'genre': track.genre,
+                    'year': track.year,
+                    'bpm': track.bpm,
+                    'file_format': track.format,
+                    'mbid': track.mbid,
+                }
+                row = known.get(track.source_id)
+                if row is None:
+                    cursor = conn.execute(
+                        f"INSERT INTO tracks ({', '.join(values)}) VALUES ({', '.join('?' * len(values))})",
+                        tuple(values.values()),
+                    )
+                    conn.execute(
+                        "INSERT INTO sources (track_id, source_type, source_id, source_url) VALUES (?, ?, ?, ?)",
+                        (cursor.lastrowid, source_type, track.source_id, track.source_url),
+                    )
+                    counts['added'] += 1
+                elif (
+                    row['availability'] == 'available'
+                    and row['source_url'] == track.source_url
+                    and all(row[k] == v for k, v in values.items())
+                ):
+                    counts['unchanged'] += 1
+                else:
+                    conn.execute(
+                        f"UPDATE tracks SET {', '.join(f'{k} = ?' for k in values)}, "
+                        "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                        (*values.values(), row['track_id']),
+                    )
+                    conn.execute(
+                        "UPDATE sources SET availability = 'available', source_url = ? "
+                        "WHERE source_type = ? AND source_id = ?",
+                        (track.source_url, source_type, track.source_id),
+                    )
+                    counts['updated'] += 1
+            for source_id, row in known.items():
+                if source_id not in seen and row['availability'] == 'available':
+                    conn.execute(
+                        "UPDATE sources SET availability = 'unavailable' WHERE source_type = ? AND source_id = ?",
+                        (source_type, source_id),
+                    )
+                    counts['unavailable'] += 1
+        self.invalidate_graph_cache()
+        return counts
+
+    def _sync_album(
+        self, conn: sqlite3.Connection, source_type: str, track: SourceTrack, cache: Dict[str, int]
+    ) -> int:
+        title = (track.album or '').strip() or 'Unknown Album'
+        artist = track.album_artist or track.artist or 'Unknown Artist'
+        key = f"{source_type}:{track.album_key or f'{artist}/{title}'}"
+        if key not in cache:
+            identity = entity_id(EntityType.ALBUM, f"{artist} {title}", track.album_mbid)
+            values = (title, artist, track.album_mbid, identity, track.release_group_mbid)
+            row = conn.execute(
+                "SELECT id, title, artist_credit, mbid, entity_id, release_group_mbid "
+                "FROM albums WHERE copy_key = ?",
+                (key,),
+            ).fetchone()
+            if row is None:
+                cursor = conn.execute(
+                    "INSERT INTO albums (title, artist_credit, mbid, entity_id, release_group_mbid, copy_key) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (*values, key),
+                )
+                cache[key] = cursor.lastrowid or 0
+            else:
+                if tuple(row)[1:] != values:
+                    conn.execute(
+                        "UPDATE albums SET title = ?, artist_credit = ?, mbid = ?, entity_id = ?, "
+                        "release_group_mbid = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                        (*values, row['id']),
+                    )
+                cache[key] = row['id']
+        return cache[key]
+
     def get_stats(self) -> Dict[str, Any]:
         stats = self.db.get_database_stats()
         

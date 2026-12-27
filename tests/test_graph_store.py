@@ -1,0 +1,112 @@
+import sqlite3
+
+import pytest
+
+from linernodes.backend.database.database import LinerDatabase, SchemaMismatchError
+from linernodes.knowledge_graph.graph_db import (
+    GraphData,
+    KnowledgeGraphDB,
+    entity_id,
+    make_relationship,
+)
+from linernodes.knowledge_graph.models import (
+    EntityFactory,
+    EntityType,
+    RelationshipType,
+)
+
+
+def contribution(origin: str, *names: str) -> GraphData:
+    data = GraphData()
+    album = data.add_entity(EntityFactory.create_album("Album", id="album:1"))
+    for name in names:
+        artist = data.add_entity(
+            EntityFactory.create_artist(name, id=entity_id(EntityType.ARTIST, name))
+        )
+        data.link(
+            make_relationship(
+                album, artist, RelationshipType.PERFORMED_BY, origin, "ref"
+            )
+        )
+    return data
+
+
+@pytest.fixture
+def graph():
+    db = KnowledgeGraphDB(":memory:")
+    yield db
+    db.close()
+
+
+def test_artist_and_person_share_one_identity():
+    assert entity_id(EntityType.ARTIST, "Ron Carter") == entity_id(
+        EntityType.PERSON, "ron carter"
+    )
+    assert entity_id(EntityType.ARTIST, "Ron Carter", "x") != entity_id(
+        EntityType.ARTIST, "Ron Carter", "y"
+    )
+
+
+def test_replacing_an_origin_leaves_others_alone(graph):
+    graph.replace_origin("beets", contribution("beets", "Ron Carter", "Wayne Shorter"))
+    graph.replace_origin("note", contribution("note", "Ron Carter"))
+    assert len(graph.get_relationships("album:1")) == 3
+
+    result = graph.replace_origin("beets", contribution("beets", "Wayne Shorter"))
+
+    assert result == {"added": 0, "removed": 1}
+    assert {(r.origin, r.target_id) for r in graph.get_relationships("album:1")} == {
+        ("beets", "artist:name:wayneshorter"),
+        ("note", "artist:name:roncarter"),
+    }
+    graph.replace_origin("note", GraphData())
+    assert graph.get_entity("artist:name:roncarter") is None
+
+
+def test_replacing_with_the_same_data_changes_nothing(graph):
+    graph.replace_origin("beets", contribution("beets", "Ron Carter"))
+    before = list(graph.conn.iterdump())
+    assert graph.replace_origin("beets", contribution("beets", "Ron Carter")) == {
+        "added": 0,
+        "removed": 0,
+    }
+    assert list(graph.conn.iterdump()) == before
+
+
+def test_exported_origins_can_be_restored(graph):
+    graph.replace_origin("beets", contribution("beets", "Ron Carter"))
+    graph.replace_origin("musicbrainz", contribution("musicbrainz", "Wayne Shorter"))
+    exported = graph.export_origins(excluded=("beets", "note"))
+    assert list(exported) == ["musicbrainz"]
+    other = KnowledgeGraphDB(":memory:")
+    other.replace_origin("musicbrainz", exported["musicbrainz"])
+    assert [r.target_id for r in other.get_relationships("album:1")] == [
+        "artist:name:wayneshorter"
+    ]
+
+
+def test_exact_names_come_first_in_search(graph):
+    graph.replace_origin(
+        "beets", contribution("beets", "Ron Carter Quartet", "Ron Carter")
+    )
+    assert [e.name for e in graph.search_entities("ron carter")] == [
+        "Ron Carter",
+        "Ron Carter Quartet",
+    ]
+
+
+def test_default_store_shares_the_library_file(isolated_home):
+    graph = KnowledgeGraphDB()
+    graph.add_entity(EntityFactory.create_genre("Jazz", id="genre:jazz"))
+    assert (isolated_home / ".local/share/linernodes/music.db").exists()
+    assert LinerDatabase().get_database_stats()["tracks"] == 0
+
+
+def test_database_from_another_version_is_refused(tmp_path):
+    path = tmp_path / "music.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE tracks (id INTEGER)")
+    conn.commit()
+    conn.close()
+    with pytest.raises(SchemaMismatchError, match="database rebuild"):
+        LinerDatabase(path)

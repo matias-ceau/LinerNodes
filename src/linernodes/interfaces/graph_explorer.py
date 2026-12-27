@@ -14,58 +14,26 @@ except Exception:
 import networkx as nx
 from typing import Dict, Optional, TYPE_CHECKING
 
-# Test-facing imports with fallbacks
-try:
-    from linernodes.knowledge_graph.graph_db import KnowledgeGraphDB  # type: ignore[import-not-found]
-except Exception:
-    KnowledgeGraphDB = None  # type: ignore
-
-try:
-    from linernodes.knowledge_graph.markdown_cards import MarkdownCardGenerator  # type: ignore[import-not-found]
-except Exception:
-    class MarkdownCardGenerator:
-        def generate_card(self, entity):
-            from pathlib import Path
-            return Path("card.md")
-import sys
-from pathlib import Path
-import time
-import psutil
 import os
+import sys
+import time
+from pathlib import Path
 
-# Handle imports for both direct execution and package import
-try:
+import psutil
+
+if __package__:
     from ..backend.database.models import DatabaseManager
-    # from ..backend.database.models import Track, Album, Artist  # unused
-    # from ..backend.database.database import LinerDatabase       # unused
-except ImportError:
-    # Handle direct execution by adding parent directory to path
-    import os
-    sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
+    from ..knowledge_graph.graph_db import KnowledgeGraphDB
+    from ..knowledge_graph.markdown_cards import MarkdownCardGenerator
+else:  # run as a script by Streamlit
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from linernodes.backend.database.models import DatabaseManager
-
-
-if TYPE_CHECKING:
-    # Provide precise types for static analysis when available
-    import plotly.graph_objects as _go
+    from linernodes.knowledge_graph.graph_db import KnowledgeGraphDB
+    from linernodes.knowledge_graph.markdown_cards import MarkdownCardGenerator
 
 if TYPE_CHECKING:
-    # Only for static analysis; avoids runtime dependency on plotly for types
     import plotly.graph_objects as _go
 
-if TYPE_CHECKING:
-    # Narrow plotly types only for static analysis, no runtime import requirement
-    import plotly.graph_objects as _go
-
-# Re-export patch targets expected by tests
-# - KnowledgeGraphDB must be importable from interfaces.graph_explorer
-# - MarkdownCardGenerator must exist (simple passthrough behavior)
-try:
-    from ..knowledge_graph.graph_db import KnowledgeGraphDB as _KGDB
-except Exception:
-    _KGDB = None  # type: ignore[assignment]
-
-KnowledgeGraphDB = _KGDB
 
 class MusicGraphExplorer:
     """Interactive graph visualization of your music collection."""
@@ -84,6 +52,8 @@ class MusicGraphExplorer:
             'artist': '#4ecdc4',     # Teal
             'track': '#45b7d1',      # Blue
             'genre': '#96ceb4',      # Green
+            'label': '#f7b267',      # Orange
+            'person': '#b388eb',     # Purple
         }
         
         # Size mapping for different entity types
@@ -92,21 +62,21 @@ class MusicGraphExplorer:
             'artist': 25,
             'track': 12,
             'genre': 18,
+            'label': 14,
+            'person': 16,
         }
 
-        # Additional shims for tests
-        try:
-            self.kg_db = KnowledgeGraphDB(":memory:") if KnowledgeGraphDB else None
-        except Exception:
-            self.kg_db = None
-        try:
-            self.card_generator = MarkdownCardGenerator()
-        except Exception:
-            self.card_generator = None
-    
-    def build_networkx_graph(self, entity_types, max_entities, depth):
-        # Minimal stub to satisfy tests
-        return nx.Graph()
+        self.kg_db = KnowledgeGraphDB(self.db_manager.db.db_path)
+        self.card_generator = MarkdownCardGenerator()
+
+    def build_networkx_graph(self, entity_types, max_entities, depth) -> nx.Graph:
+        """Build a graph limited to the given entity types (all when empty)."""
+        graph = self.build_graph(max_entities)
+        wanted = {getattr(t, "value", t) for t in entity_types or []}
+        if wanted and graph.number_of_nodes():
+            keep = [n for n, data in graph.nodes(data=True) if data["type"] in wanted]
+            graph = graph.subgraph(keep).copy()
+        return graph
 
     def build_graph(self, max_nodes: int = 10000) -> nx.Graph:
         """Build a NetworkX graph from the music database.

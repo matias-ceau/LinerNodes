@@ -135,7 +135,7 @@ class TestCLICommands:
         mock_controller = Mock()
         mock_controller_class.return_value = mock_controller
         
-        result = self.runner.invoke(cli, ['play'])
+        result = self.runner.invoke(cli, ['player', 'play'])
         assert result.exit_code == 0
         assert "Music started playing" in result.output
     
@@ -145,7 +145,7 @@ class TestCLICommands:
         mock_controller = Mock()
         mock_controller_class.return_value = mock_controller
         
-        result = self.runner.invoke(cli, ['pause'])
+        result = self.runner.invoke(cli, ['player', 'pause'])
         assert result.exit_code == 0
         assert "Music paused" in result.output
         mock_controller.pause.assert_called_once()
@@ -160,7 +160,7 @@ class TestCLICommands:
         }
         mock_controller_class.return_value = mock_controller
         
-        result = self.runner.invoke(cli, ['current'])
+        result = self.runner.invoke(cli, ['player', 'current'])
         assert result.exit_code == 0
         assert "Now playing: Test Song by Test Artist" in result.output
     
@@ -170,7 +170,7 @@ class TestCLICommands:
         mock_controller = Mock()
         mock_controller_class.return_value = mock_controller
         
-        result = self.runner.invoke(cli, ['add', 'test.mp3'])
+        result = self.runner.invoke(cli, ['player', 'add', 'test.mp3'])
         assert result.exit_code == 0
         assert "Added test.mp3 to the playlist" in result.output
         mock_controller.add_to_playlist.assert_called_once_with('test.mp3') # type: ignore
@@ -414,8 +414,8 @@ class TestInterfaceCommands:
         result = self.runner.invoke(cli, ['interface', 'mcp'])
         assert result.exit_code == 0
         assert "Starting LinerNodes MCP server" in result.output
-        assert "0.0.0.0:8000" in result.output
-        mock_uvicorn.assert_called_once_with(mock_app, host="0.0.0.0", port=8000)
+        assert "127.0.0.1:8000" in result.output
+        mock_uvicorn.assert_called_once_with(mock_app, host="127.0.0.1", port=8000)
     
     @patch('src.linernodes.cli.commands.run_tui')
     def test_interface_tui(self, mock_run_tui):

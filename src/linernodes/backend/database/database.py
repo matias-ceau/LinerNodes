@@ -12,6 +12,8 @@ from contextlib import contextmanager
 
 import os
 
+from ...knowledge_graph.graph_db import GRAPH_SCHEMA
+
 # XDG fallback without external dependency
 def xdg_data_home():
     """Get XDG data home directory with fallback."""
@@ -21,17 +23,32 @@ def xdg_data_home():
 logger = logging.getLogger(__name__)
 
 
+def default_db_path() -> Path:
+    return Path(xdg_data_home()) / "linernodes" / "music.db"
+
+
+SCHEMA_VERSION = 2
+
+# Tables of older versions holding what the user entered. Never discarded.
+USER_TABLES = (
+    "playback_history",
+    "track_ratings",
+    "playlists",
+    "playlist_tracks",
+    "tags",
+    "track_tags",
+)
+
+
+class SchemaMismatchError(RuntimeError):
+    """The database was written by another version of LinerNodes."""
+
+
 class LinerDatabase:
     """Internal SQLite database for music metadata and relationships."""
     
     def __init__(self, db_path: Optional[Path] = None):
-        if db_path is None:
-            # Default to XDG data directory
-            data_dir = Path(xdg_data_home()) / "linernodes"
-            data_dir.mkdir(parents=True, exist_ok=True)
-            db_path = data_dir / "music.db"
-        
-        self.db_path = Path(db_path)
+        self.db_path = Path(db_path) if db_path else default_db_path()
         # callbacks that invalidate higher-level caches when data mutates
         self._cache_invalidation_callbacks: List[Callable[[], None]] = []
         self._ensure_database()
@@ -49,12 +66,23 @@ class LinerDatabase:
                 logger.warning(f"Cache invalidation callback failed: {e}")
     
     def _ensure_database(self):
-        """Create database and tables if they don't exist."""
+        """Create the schema, or refuse a database written by another version."""
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with self.connection() as conn:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version == SCHEMA_VERSION:
+                return
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").fetchone():
+                raise SchemaMismatchError(
+                    f"{self.db_path} uses schema {version}, this version needs {SCHEMA_VERSION}. "
+                    "Run: linernodes database rebuild"
+                )
+            conn.executescript(GRAPH_SCHEMA)
             self._create_tables(conn)
             self._create_indexes(conn)
             self._create_views(conn)
-    
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
     @contextmanager
     def connection(self):
         """Context manager for database connections."""
@@ -101,7 +129,10 @@ class LinerDatabase:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS albums (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                mbid TEXT UNIQUE,
+                copy_key TEXT UNIQUE,  -- one row per owned copy of a release
+                entity_id TEXT,  -- release in the graph
+                mbid TEXT,
+                release_group_mbid TEXT,
                 title TEXT NOT NULL,
                 artist_credit TEXT,
                 release_date DATE,
@@ -122,7 +153,7 @@ class LinerDatabase:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS tracks (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                mbid TEXT UNIQUE,
+                mbid TEXT,  -- recording, shared by every album it appears on
                 title TEXT NOT NULL,
                 artist_credit TEXT,
                 album_id INTEGER,
@@ -157,163 +188,18 @@ class LinerDatabase:
                 last_verified TIMESTAMP,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE CASCADE,
-                UNIQUE(track_id, source_type, source_id)
-            )
-        """)
-        
-        # Labels table
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS labels (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                mbid TEXT UNIQUE,
-                name TEXT NOT NULL,
-                type TEXT,
-                country TEXT,
-                begin_date DATE,
-                end_date DATE,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-        
-        # Genres table
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS genres (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL UNIQUE,
-                parent_id INTEGER,
-                description TEXT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (parent_id) REFERENCES genres(id)
-            )
-        """)
-        
-        # Relationship tables
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS artist_albums (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                artist_id INTEGER NOT NULL,
-                album_id INTEGER NOT NULL,
-                role TEXT DEFAULT 'primary',
-                order_position INTEGER DEFAULT 0,
-                FOREIGN KEY (artist_id) REFERENCES artists(id) ON DELETE CASCADE,
-                FOREIGN KEY (album_id) REFERENCES albums(id) ON DELETE CASCADE,
-                UNIQUE(artist_id, album_id, role)
+                UNIQUE(source_type, source_id)
             )
         """)
         
         conn.execute("""
-            CREATE TABLE IF NOT EXISTS artist_tracks (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                artist_id INTEGER NOT NULL,
-                track_id INTEGER NOT NULL,
-                role TEXT DEFAULT 'primary',
-                instrument TEXT,
-                order_position INTEGER DEFAULT 0,
-                FOREIGN KEY (artist_id) REFERENCES artists(id) ON DELETE CASCADE,
-                FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE CASCADE,
-                UNIQUE(artist_id, track_id, role, instrument)
-            )
+            CREATE TABLE IF NOT EXISTS listen_tracks (
+                recording_msid TEXT NOT NULL,
+                track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                PRIMARY KEY (recording_msid, track_id)
+            ) WITHOUT ROWID
         """)
-        
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS album_labels (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                album_id INTEGER NOT NULL,
-                label_id INTEGER NOT NULL,
-                catalog_number TEXT,
-                FOREIGN KEY (album_id) REFERENCES albums(id) ON DELETE CASCADE,
-                FOREIGN KEY (label_id) REFERENCES labels(id) ON DELETE CASCADE,
-                UNIQUE(album_id, label_id, catalog_number)
-            )
-        """)
-        
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS track_genres (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                track_id INTEGER NOT NULL,
-                genre_id INTEGER NOT NULL,
-                confidence REAL DEFAULT 1.0,
-                FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE CASCADE,
-                FOREIGN KEY (genre_id) REFERENCES genres(id) ON DELETE CASCADE,
-                UNIQUE(track_id, genre_id)
-            )
-        """)
-        
-        # User data tables
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS playlists (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL,
-                description TEXT,
-                type TEXT DEFAULT 'user',
-                rules TEXT,  -- JSON as TEXT
-                total_tracks INTEGER DEFAULT 0,
-                total_duration_ms INTEGER DEFAULT 0,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-        
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS playlist_tracks (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                playlist_id INTEGER NOT NULL,
-                track_id INTEGER NOT NULL,
-                position INTEGER NOT NULL,
-                added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (playlist_id) REFERENCES playlists(id) ON DELETE CASCADE,
-                FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE CASCADE,
-                UNIQUE(playlist_id, track_id, position)
-            )
-        """)
-        
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS playback_history (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                track_id INTEGER NOT NULL,
-                source_id INTEGER,
-                played_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                duration_played_ms INTEGER,
-                completed BOOLEAN DEFAULT FALSE,
-                FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE CASCADE,
-                FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE SET NULL
-            )
-        """)
-        
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS track_ratings (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                track_id INTEGER NOT NULL,
-                rating INTEGER CHECK (rating >= 1 AND rating <= 5),
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE CASCADE,
-                UNIQUE(track_id)
-            )
-        """)
-        
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS tags (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL UNIQUE,
-                color TEXT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-        
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS track_tags (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                track_id INTEGER NOT NULL,
-                tag_id INTEGER NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE CASCADE,
-                FOREIGN KEY (tag_id) REFERENCES tags(id) ON DELETE CASCADE,
-                UNIQUE(track_id, tag_id)
-            )
-        """)
-        
+
         # System tables
         conn.execute("""
             CREATE TABLE IF NOT EXISTS musicbrainz_cache (
@@ -324,21 +210,6 @@ class LinerDatabase:
                 cached_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 expires_at TIMESTAMP,
                 UNIQUE(entity_type, mbid)
-            )
-        """)
-        
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS import_jobs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                source_type TEXT NOT NULL,
-                source_path TEXT NOT NULL,
-                status TEXT DEFAULT 'pending',
-                total_items INTEGER DEFAULT 0,
-                processed_items INTEGER DEFAULT 0,
-                error_message TEXT,
-                started_at TIMESTAMP,
-                completed_at TIMESTAMP,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
         
@@ -362,18 +233,6 @@ class LinerDatabase:
             "CREATE INDEX IF NOT EXISTS idx_sources_track ON sources(track_id)",
             "CREATE INDEX IF NOT EXISTS idx_sources_type ON sources(source_type)",
             "CREATE INDEX IF NOT EXISTS idx_sources_availability ON sources(availability)",
-            
-            # Relationship indexes
-            "CREATE INDEX IF NOT EXISTS idx_artist_albums_artist ON artist_albums(artist_id)",
-            "CREATE INDEX IF NOT EXISTS idx_artist_albums_album ON artist_albums(album_id)",
-            "CREATE INDEX IF NOT EXISTS idx_artist_tracks_artist ON artist_tracks(artist_id)",
-            "CREATE INDEX IF NOT EXISTS idx_artist_tracks_track ON artist_tracks(track_id)",
-            
-            # User data indexes
-            "CREATE INDEX IF NOT EXISTS idx_playback_history_track ON playback_history(track_id)",
-            "CREATE INDEX IF NOT EXISTS idx_playback_history_played_at ON playback_history(played_at)",
-            "CREATE INDEX IF NOT EXISTS idx_playlist_tracks_playlist ON playlist_tracks(playlist_id)",
-            "CREATE INDEX IF NOT EXISTS idx_playlist_tracks_position ON playlist_tracks(playlist_id, position)",
         ]
         
         for index in indexes:
@@ -411,63 +270,39 @@ class LinerDatabase:
             SELECT 
                 a.*,
                 COUNT(t.id) as actual_track_count,
-                SUM(t.duration_ms) as total_duration_ms,
-                GROUP_CONCAT(DISTINCT ar.name) as artists
+                SUM(t.duration_ms) as total_duration_ms
             FROM albums a
-            LEFT JOIN tracks t ON a.id = t.album_id  
-            LEFT JOIN artist_albums aa ON a.id = aa.album_id
-            LEFT JOIN artists ar ON aa.artist_id = ar.id
+            LEFT JOIN tracks t ON a.id = t.album_id
             GROUP BY a.id
         """)
         
-        # Graph relationships view for fast graph building with smart sampling
+        # Typed links first, then tracks, so that a limited graph keeps the links.
         conn.execute("""
             CREATE VIEW IF NOT EXISTS graph_relationships AS
-            -- Album to Artist relationships (prioritize albums with more tracks)
-            SELECT 
-                'album' as source_type,
-                'album_' || a.id as source_id,
-                a.title as source_name,
-                'artist' as target_type,
-                'artist_' || a.artist_credit as target_id,
-                a.artist_credit as target_name,
-                'performed_by' as relationship_type,
-                COALESCE((SELECT COUNT(*) FROM tracks t WHERE t.album_id = a.id), 0) as weight
-            FROM albums a 
-            WHERE a.artist_credit IS NOT NULL
-            
+            SELECT
+                source.entity_type as source_type,
+                source.id as source_id,
+                source.name as source_name,
+                target.entity_type as target_type,
+                target.id as target_id,
+                target.name as target_name,
+                r.relationship_type as relationship_type,
+                2 as weight
+            FROM relationships r
+            JOIN entities source ON source.id = r.source_id
+            JOIN entities target ON target.id = r.target_id
+            GROUP BY r.source_id, r.target_id, r.relationship_type
+
             UNION ALL
-            
-            -- Track to Album relationships  
-            SELECT 
-                'track' as source_type,
-                'track_' || t.id as source_id,
-                t.title as source_name,
-                'album' as target_type,
-                'album_' || t.album_id as target_id,
-                a.title as target_name,
-                'belongs_to' as relationship_type,
-                1 as weight
+
+            SELECT
+                'track', 'track:' || t.id, t.title,
+                'album', COALESCE(a.entity_id, 'album:' || a.id), a.title,
+                'belongs_to', 1
             FROM tracks t
             JOIN albums a ON t.album_id = a.id
-            
-            UNION ALL
-            
-            -- Track to Artist relationships (through album)
-            SELECT 
-                'track' as source_type,
-                'track_' || t.id as source_id,
-                t.title as source_name,
-                'artist' as target_type,
-                'artist_' || a.artist_credit as target_id,
-                a.artist_credit as target_name,
-                'performed_by' as relationship_type,
-                1 as weight
-            FROM tracks t
-            JOIN albums a ON t.album_id = a.id
-            WHERE a.artist_credit IS NOT NULL
         """)
-    
+
     # CRUD operations for core entities
     
     def add_artist(self, name: str, **kwargs) -> int:
@@ -498,8 +333,9 @@ class LinerDatabase:
             cursor = conn.execute(
                 """INSERT INTO albums (title, artist_credit, release_date,
                    release_date_precision, type, status, barcode, total_tracks,
-                   total_discs, cover_art_url, cover_art_local_path, mbid)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   total_discs, cover_art_url, cover_art_local_path, mbid,
+                   copy_key, entity_id, release_group_mbid)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     title,
                     kwargs.get('artist_credit'),
@@ -512,7 +348,10 @@ class LinerDatabase:
                     kwargs.get('total_discs', 1),
                     kwargs.get('cover_art_url'),
                     kwargs.get('cover_art_local_path'),
-                    kwargs.get('mbid')
+                    kwargs.get('mbid'),
+                    kwargs.get('copy_key'),
+                    kwargs.get('entity_id'),
+                    kwargs.get('release_group_mbid')
                 )
             )
             self._invalidate_caches()
@@ -617,11 +456,16 @@ class LinerDatabase:
             stats = {}
             
             # Count each table
-            tables = ['artists', 'albums', 'tracks', 'sources', 'playlists']
+            tables = ['albums', 'tracks', 'sources', 'relationships']
             for table in tables:
                 cursor = conn.execute(f"SELECT COUNT(*) FROM {table}")
                 stats[table] = cursor.fetchone()[0]
             
+            cursor = conn.execute(
+                "SELECT COUNT(*) FROM entities WHERE entity_type IN ('artist', 'person')"
+            )
+            stats['artists'] = cursor.fetchone()[0]
+
             # Available tracks (with sources)
             cursor = conn.execute(
                 "SELECT COUNT(DISTINCT track_id) FROM sources WHERE availability = 'available'"

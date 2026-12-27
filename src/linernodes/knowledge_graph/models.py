@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 from enum import Enum
@@ -28,6 +28,8 @@ class RelationshipType(Enum):
     
     # Artist relationships
     MEMBER_OF = "member_of"
+    CONTRIBUTOR = "contributor"
+    RECOMMENDED_BY = "recommended_by"
     COLLABORATED_WITH = "collaborated_with"
     INFLUENCED_BY = "influenced_by"
     SIMILAR_TO = "similar_to"
@@ -48,9 +50,9 @@ class BaseEntity:
     entity_type: EntityType
     name: str
     mbid: Optional[str] = None  # MusicBrainz ID
-    created_at: datetime = datetime.now()
-    updated_at: datetime = datetime.now()
-    metadata: Dict[str, Any] = {}
+    created_at: datetime = field(default_factory=datetime.now)
+    updated_at: datetime = field(default_factory=datetime.now)
+    metadata: Dict[str, Any] = field(default_factory=dict)
     
     def __post_init__(self):
         if not self.id:
@@ -69,8 +71,8 @@ class Album(BaseEntity):
     packaging: Optional[str] = None  # CD, Vinyl, Digital, etc.
     total_tracks: int = 0
     total_length: Optional[int] = None  # in seconds
-    genres: List[str] = []
-    recordings: List[str] = []
+    genres: List[str] = field(default_factory=list)
+    recordings: List[str] = field(default_factory=list)
     
     def __post_init__(self):
         super().__post_init__()
@@ -96,8 +98,8 @@ class Artist(BaseEntity):
 class Genre(BaseEntity):
     """Genre/style entity."""
     description: str = ""
-    parent_genres: List[str] = []
-    child_genres: List[str] = []
+    parent_genres: List[str] = field(default_factory=list)
+    child_genres: List[str] = field(default_factory=list)
     
     def __post_init__(self):
         super().__post_init__()
@@ -125,8 +127,8 @@ class Person(BaseEntity):
     death_date: Optional[datetime] = None
     gender: Optional[str] = None
     country: Optional[str] = None
-    instruments: List[str] = []
-    roles: List[str] = []
+    instruments: List[str] = field(default_factory=list)
+    roles: List[str] = field(default_factory=list)
     
     def __post_init__(self):
         super().__post_init__()
@@ -152,10 +154,13 @@ class Relationship:
     source_id: str
     target_id: str
     relationship_type: RelationshipType
-    attributes: Dict[str, Any] = {}
+    attributes: Dict[str, Any] = field(default_factory=dict)
     begin_date: Optional[datetime] = None
     end_date: Optional[datetime] = None
-    created_at: datetime = datetime.now()
+    created_at: datetime = field(default_factory=datetime.now)
+    role: str = ""
+    origin: str = "manual"
+    reference: str = ""  # album or note supporting the link
     
     def __post_init__(self):
         if not self.id:
@@ -185,7 +190,7 @@ class EntityFactory:
         entity_type_val: object | None = kwargs.pop('entity_type', None)
         entity_type = EntityFactory._coerce_entity_type(entity_type_val, EntityType.ALBUM)
         return Album(
-            id=kwargs.get('id'),
+            id=kwargs.pop('id', None),
             name=name,
             entity_type=entity_type,
             **kwargs
@@ -197,9 +202,9 @@ class EntityFactory:
         entity_type_val: object | None = kwargs.pop('entity_type', None)
         entity_type = EntityFactory._coerce_entity_type(entity_type_val, EntityType.ARTIST)
         return Artist(
-            id=kwargs.get('id'),
+            id=kwargs.pop('id', None),
             name=name,
-            sort_name=kwargs.get('sort_name', name),
+            sort_name=kwargs.pop('sort_name', name),
             entity_type=entity_type,
             **kwargs
         )
@@ -210,7 +215,7 @@ class EntityFactory:
         entity_type_val: object | None = kwargs.pop('entity_type', None)
         entity_type = EntityFactory._coerce_entity_type(entity_type_val, EntityType.GENRE)
         return Genre(
-            id=kwargs.get('id'),
+            id=kwargs.pop('id', None),
             name=name,
             entity_type=entity_type,
             **kwargs
@@ -222,7 +227,7 @@ class EntityFactory:
         entity_type_val: object | None = kwargs.pop('entity_type', None)
         entity_type = EntityFactory._coerce_entity_type(entity_type_val, EntityType.RECORDING)
         return Recording(
-            id=kwargs.get('id'),
+            id=kwargs.pop('id', None),
             name=name,
             entity_type=entity_type,
             **kwargs
@@ -234,7 +239,7 @@ class EntityFactory:
         entity_type_val: object | None = kwargs.pop('entity_type', None)
         entity_type = EntityFactory._coerce_entity_type(entity_type_val, EntityType.PERSON)
         return Person(
-            id=kwargs.get('id'),
+            id=kwargs.pop('id', None),
             name=name,
             entity_type=entity_type,
             **kwargs
@@ -246,7 +251,7 @@ class EntityFactory:
         entity_type_val: object | None = kwargs.pop('entity_type', None)
         entity_type = EntityFactory._coerce_entity_type(entity_type_val, EntityType.LABEL)
         return Label(
-            id=kwargs.get('id'),
+            id=kwargs.pop('id', None),
             name=name,
             entity_type=entity_type,
             **kwargs

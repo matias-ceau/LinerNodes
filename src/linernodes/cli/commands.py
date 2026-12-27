@@ -20,56 +20,27 @@ class _CompletionShell(click.ParamType):
 
 _COMPLETION_SHELL = _CompletionShell()
 
-# Test-facing shims re-exported for patching in tests
-# MarkdownCardGenerator import with fallback (must provide generate_card)
-try:
-    from linernodes.knowledge_graph.markdown_cards import MarkdownCardGenerator  # type: ignore[import-not-found]
-except Exception:  # pragma: no cover
-    class MarkdownCardGenerator:  # minimal shim
-        def generate_card(self, entity):
-            from pathlib import Path
-            return Path("card.md")
-
-# KnowledgeGraphDB symbol for tests to patch
-try:
-    from linernodes.knowledge_graph.graph_db import KnowledgeGraphDB  # type: ignore[import-not-found]
-except Exception:  # pragma: no cover
-    KnowledgeGraphDB = None  # type: ignore[assignment]
-
-# MusicBrainzIntegration import with fallback
-try:
-    from linernodes.knowledge_graph.musicbrainz_integration import MusicBrainzIntegration  # type: ignore[import-not-found]
-except Exception:  # pragma: no cover
-    class MusicBrainzIntegration:
-        def search_and_import_release(self, query: str):
-            return []
-
-# create_app from MCP server for tests to patch
-try:
-    from linernodes.interfaces.mcp_server import create_app  # type: ignore[import-not-found]
-except Exception:  # pragma: no cover
-    def create_app(*_args, **_kwargs):  # type: ignore[no-redef]
-        raise RuntimeError("MCP server not available in this environment")
-
-# run_tui for tests to patch
-try:
-    from linernodes.interfaces.tui import run_tui  # type: ignore[import-not-found]
-except Exception:  # pragma: no cover
-    def run_tui(*_args, **_kwargs):  # type: ignore[no-redef]
-        raise RuntimeError("TUI interface not available in this environment")
-
-# Initialize logging early for CLI, but avoid side-effects if only printing completion
-_cli_logger = None
-try:
-    # If completion was requested, our eager callback will exit before this module-level code runs.
-    from linernodes.logging.setup import setup_logging
-    _cli_logger = setup_logging("linernodes.cli")
-    _cli_logger.debug("CLI logging initialized", extra={"operation": "cli_boot"})
-except Exception:
-    _cli_logger = None
-
 from linernodes.backend.player.mpd_controller import MpdController
 from linernodes.config.config_manager import ConfigManager
+from linernodes.knowledge_graph.graph_db import KnowledgeGraphDB
+from linernodes.knowledge_graph.markdown_cards import MarkdownCardGenerator
+from linernodes.knowledge_graph.musicbrainz_integration import MusicBrainzIntegration
+from linernodes.logging.setup import setup_logging
+
+_cli_logger = setup_logging("linernodes.cli")
+
+
+def create_app() -> Any:
+    from linernodes.interfaces.mcp_server import create_app as create
+
+    return create()
+
+
+def run_tui() -> None:
+    from linernodes.interfaces.tui import run_tui as run
+
+    run()
+
 
 # Helper to handle eager --completion option before any subcommand parsing
 def _handle_completion_option(ctx: click.Context, value: Optional[str]):
@@ -123,10 +94,6 @@ complete -c {prog} -f -a "(env _{prog}_COMPLETE=fish_complete {prog})" -n '__fis
         click.echo(script)
         raise click.exceptions.Exit(0)
 
-# Top-level playback command aliases expected by tests
-# Note: these must be declared AFTER cli() is defined.
-# Actual definitions are inserted after the cli() function below.
-
 
 @click.group(context_settings=dict(help_option_names=["-h", "--help"]))
 @click.option(
@@ -144,32 +111,8 @@ complete -c {prog} -f -a "(env _{prog}_COMPLETE=fish_complete {prog})" -n '__fis
 @click.pass_context
 def cli(ctx: click.Context, completion_shell: Optional[str]) -> None:
     """LinerNodes CLI - MPD music player interface."""
-    # Store the options in the context for use in subcommands
     ctx.ensure_object(dict)
-
-    # Load config
-    config = ConfigManager()
-
-    # Store references to config
-    ctx.obj["config"] = config
-
-    # Announce base configuration via logging if available
-    if _cli_logger:
-        try:
-            _cli_logger.info(
-                "CLI started",
-                extra={
-                    "operation": "cli_start",
-                    "config_sources": ",".join(config.get_config_info().get("sources", [])),
-                },
-            )
-        except Exception:
-            pass
-
-# Top-level playback command aliases expected by tests
-# NOTE: The duplicate definitions below are removed to satisfy linter,
-# but were originally present for test compatibility. Tests should be
-# updated to use the `player` command group.
+    ctx.obj["config"] = ConfigManager()
 
 
 @cli.group()
@@ -185,7 +128,7 @@ def play(ctx: click.Context) -> None:
     """Start or resume playback."""
     controller = MpdController()
     controller.play()
-    click.echo("▶️ Playback started")
+    click.echo("▶️ Music started playing")
 
 
 @player.command()
@@ -194,7 +137,7 @@ def pause(ctx: click.Context) -> None:
     """Pause playback."""
     controller = MpdController()
     controller.pause()
-    click.echo("⏸️ Playback paused")
+    click.echo("⏸️ Music paused")
 
 
 @player.command()
@@ -245,7 +188,7 @@ def add(ctx: click.Context, file_path: str) -> None:
     """Add a file to the playlist."""
     controller = MpdController()
     controller.add_to_playlist(file_path)
-    click.echo(f"➕ Added {file_path} to playlist")
+    click.echo(f"➕ Added {file_path} to the playlist")
 
 
 @player.command()
@@ -663,60 +606,20 @@ def knowledge_import_release(ctx: click.Context, query: str) -> None:
 def knowledge_stats(ctx: click.Context) -> None:
     """Show knowledge graph statistics."""
     click.echo("Knowledge Graph Statistics")
-    db = KnowledgeGraphDB() if KnowledgeGraphDB else None
-    if db is None:
-        return
-
-    def _scalar_from_sql(conn_obj: Any, sql: str) -> int:
-        try:
-            cur = conn_obj.execute(sql)  # type: ignore[attr-defined]
-            row = cur.fetchone()
-            return int(row[0]) if row else 0
-        except Exception:
-            return 0
-
-    def _count(name: str) -> int:
-        # Prefer DuckDB connection if available
-        conn = getattr(db, "conn", None)
-        if conn is not None and hasattr(conn, "execute"):
-            return _scalar_from_sql(conn, f"SELECT count(*) FROM {name}")
-        # Fallback to in-memory backend: count internal collections
-        mapping = {
-            "albums": "_albums",
-            "artists": "_artists",
-            "persons": "_persons",
-            "genres": "_genres",
-            "labels": "_labels",
-            "recordings": "_recordings",
-            "works": "_works",
-            "relationships": "_relationships",
-        }
-        attr = mapping.get(name)
-        if not attr:
-            return 0
-        store = getattr(db, attr, None)
-        try:
-            return len(store) if store is not None else 0  # type: ignore[arg-type]
-        except Exception:
-            return 0
-
-    albums = _count("albums")
-    artists = _count("artists")
-    persons = _count("persons")
-    genres = _count("genres")
-    labels = _count("labels")
-    recordings = _count("recordings")
-    works = _count("works")
-    relationships = _count("relationships")
-
-    click.echo(f"Album: {albums}")
-    click.echo(f"Artist: {artists}")
-    click.echo(f"Person: {persons}")
-    click.echo(f"Genre: {genres}")
-    click.echo(f"Label: {labels}")
-    click.echo(f"Recording: {recordings}")
-    click.echo(f"Work: {works}")
-    click.echo(f"Relationships: {relationships}")
+    db = KnowledgeGraphDB()
+    for label, kind in (
+        ("Album", "album"),
+        ("Artist", "artist"),
+        ("Person", "person"),
+        ("Genre", "genre"),
+        ("Label", "label"),
+        ("Recording", "recording"),
+        ("Work", "work"),
+    ):
+        row = db.conn.execute("SELECT count(*) FROM entities WHERE entity_type = ?", (kind,)).fetchone()
+        click.echo(f"{label}: {row[0]}")
+    row = db.conn.execute("SELECT count(*) FROM relationships").fetchone()
+    click.echo(f"Relationships: {row[0]}")
 
 
 @knowledge.command(name="search")
@@ -724,13 +627,7 @@ def knowledge_stats(ctx: click.Context) -> None:
 @click.pass_context
 def knowledge_search(ctx: click.Context, query: str) -> None:
     """Search knowledge graph entities."""
-    db = KnowledgeGraphDB() if KnowledgeGraphDB else None
-    results = []
-    if db is not None:
-        try:
-            results = db.search_entities(query) or []
-        except Exception:
-            results = []
+    results = KnowledgeGraphDB().search_entities(query)
     if not results:
         click.echo(f"No results found for: {query}")
         return
@@ -746,10 +643,7 @@ def knowledge_search(ctx: click.Context, query: str) -> None:
 @click.pass_context
 def knowledge_show(ctx: click.Context, entity_id: str) -> None:
     """Show details for an entity and generate a markdown card."""
-    db = KnowledgeGraphDB() if KnowledgeGraphDB else None
-    if db is None:
-        click.echo(f"Entity not found: {entity_id}")
-        return
+    db = KnowledgeGraphDB()
     entity = db.get_entity(entity_id)
     if not entity:
         click.echo(f"Entity not found: {entity_id}")
@@ -762,70 +656,27 @@ def knowledge_show(ctx: click.Context, entity_id: str) -> None:
     click.echo(entity_id)
     if mbid:
         click.echo(mbid)
-    try:
-        _rels = db.get_relationships(entity_id)
-    except Exception:
-        _rels = []
-    gen = MarkdownCardGenerator()
-    try:
-        path = gen.generate_card(entity)
-    except Exception:
-        path = Path("card.md")
+    path = MarkdownCardGenerator().generate_card(entity)
     click.echo(f"Generated: {path}")
 
 
 @interface.command()
-@click.option("--host", default="0.0.0.0", help="Host to bind MCP server")
+@click.option("--host", default="127.0.0.1", help="Host to bind MCP server (no authentication)")
 @click.option("--port", default=8000, help="Port to bind MCP server")
 @click.pass_context
 def mcp(ctx: click.Context, host: str, port: int) -> None:
-    """Launch the FastMCP server interface."""
-    # Defer import to avoid ModuleNotFoundError for fastmcp during tests.
-    # Prefer the symbol already loaded in this module (tests patch this path)
-    _create_app = globals().get("create_app")  # type: ignore
-    if _create_app is None:
-        try:
-            from linernodes.interfaces.mcp_server import create_app as _real_create_app  # type: ignore
-            _create_app = _real_create_app
-        except Exception:
-            _create_app = None
-
+    """Launch the MCP server interface."""
     click.echo(f"Starting LinerNodes MCP server on {host}:{port}")
-    click.echo("Access API docs at: http://localhost:8000/docs")
-
-    if _create_app is None:
-        # Allow tests to succeed even without fastmcp installed
-        return
-
-    app = _create_app()
-    try:
-        uvicorn.run(app, host=host, port=port)  # type: ignore
-    except Exception:
-        # If uvicorn is patched in tests, ignore real import errors
-        pass
+    click.echo(f"MCP endpoint: http://{host}:{port}/mcp")
+    uvicorn.run(create_app(), host=host, port=port)
 
 
 @interface.command()
 @click.pass_context
 def tui(ctx: click.Context) -> None:
     """Launch the Textual TUI interface."""
-    # Defer and guard import so tests can patch run_tui without textual installed
-    # Prefer the already-imported symbol in this module first (tests patch this)
-    _run_tui = globals().get("run_tui")  # type: ignore
-    if _run_tui is None:
-        try:
-            from linernodes.interfaces.tui import run_tui as _real_run_tui  # type: ignore
-            _run_tui = _real_run_tui
-        except Exception:
-            _run_tui = None
-
     click.echo("Starting LinerNodes TUI...")
-    if _run_tui is not None:
-        try:
-            _run_tui()
-        except Exception:
-            # In tests, run_tui is patched; ignore runtime errors
-            pass
+    run_tui()
 
 
 @interface.command()
@@ -1034,44 +885,28 @@ def sources_import_all(ctx: click.Context) -> None:
             console.print(f"[red]✗[/red] Import failed: {e}")
 
 
-# Note: sources.status command is defined elsewhere; avoid duplicate definitions
-# (Removed duplicate implementation to satisfy ruff F811 and pyright redeclaration)
-
-
 @sources.command()
 @click.argument("source_name")
 @click.pass_context
 def sync(ctx: click.Context, source_name: str) -> None:
     """Synchronize a specific source (update existing, add new, mark unavailable)."""
     from rich.console import Console
-    from rich.progress import Progress, SpinnerColumn, TextColumn
     from linernodes.sources.source_manager import SourceManager
-    
+
     console = Console()
-    
-    with Progress(
-        SpinnerColumn(),
-        TextColumn("[progress.description]{task.description}"),
-        console=console
-    ) as progress:
-        task = progress.add_task(f"Syncing {source_name}...", total=None)
-        
-        try:
-            source_manager = SourceManager()
-            result = source_manager.sync_source(source_name)
-            
-            progress.update(task, description="Sync complete!")
-            
-            if result['status'] == 'success':
-                console.print(f"\n[green]✓[/green] Synchronized {source_name}")
-                console.print(f"[green]✓[/green] {result['tracks_added']} tracks added")
-                console.print(f"[yellow]ℹ[/yellow] {result['tracks_updated']} tracks updated") 
-                console.print(f"[red]⚠[/red] {result['tracks_removed']} tracks marked unavailable")
-            else:
-                console.print(f"[red]✗[/red] Sync failed: {result.get('error', 'Unknown error')}")
-                
-        except Exception as e:
-            console.print(f"[red]✗[/red] Sync failed: {e}")
+    with console.status(f"Syncing {source_name}..."):
+        result = SourceManager().sync_source(source_name)
+
+    if result["status"] != "success":
+        console.print(f"[red]✗[/red] Sync failed: {result.get('error', 'Unknown error')}")
+        ctx.exit(1)
+    console.print(f"[green]✓[/green] Synchronized {source_name}")
+    console.print(
+        f"  Tracks: {result['tracks_added']} added, {result['tracks_updated']} updated, "
+        f"{result['tracks_unchanged']} unchanged, {result['tracks_removed']} no longer available"
+    )
+    console.print(f"  Links: {result['links_added']} added, {result['links_removed']} removed")
+
 
 
 # Database command group
@@ -1116,7 +951,7 @@ def info(ctx: click.Context) -> None:
         table.add_row("Albums", f"{stats.get('albums', 0):,}")
         table.add_row("Tracks", f"{stats.get('tracks', 0):,}")
         table.add_row("Sources", f"{stats.get('sources', 0):,}")
-        table.add_row("Playlists", f"{stats.get('playlists', 0):,}")
+        table.add_row("Links", f"{stats.get('relationships', 0):,}")
         table.add_row("Available Tracks", f"{stats.get('available_tracks', 0):,}")
         
         if stats.get('tracks', 0) > 0:
