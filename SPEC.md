@@ -1,6 +1,6 @@
 # SPEC: Step 1, foundations and data
 
-Status: DRAFT, awaiting approval. No implementation yet.
+Status: APPROVED on 2026-12-27.
 Date: 2026-12-27
 
 ## Why
@@ -119,7 +119,7 @@ Location: `~/Sync/brain-dump/music/albums/` and `music/people/`, configurable.
 - Copies the 842 notes with `ntype: album`, wherever they are in `~/PKM/notes`.
 - Copies notes of `ntype: person` only when an album links to them as artist or contributor. People linked only by `recommended_by` are not copied: they are friends and family, and `brain-dump` is pushed to GitHub.
 - Does not copy covers (447 MB). Cover lines stay as they are, so covers will not display in `brain-dump` for now.
-- Keeps the body text exactly, including `recommended_by` names (**owner to confirm**, see below).
+- Keeps the body text exactly, including `recommended_by` names (kept on purpose: "recommended by" is a link worth having).
 - Changes only the header: adds the fields below, and drops the `latitude`, `longitude` and `altitude` values. An existing destination file is never overwritten.
 - After import, the `brain-dump` copy is the one in use. The original is an archive. `notes check` reports originals edited since the import, but does not merge them.
 - Shows the plan and writes only with `--apply`.
@@ -184,10 +184,6 @@ On the owner's real data:
 - about 760 album notes match a beets album;
 - `knowledge related "Herbie Hancock"` lists links with their origin;
 - `ruff`, `pyright` and `pytest` pass. Tests make no network request.
-
-## To confirm by the owner
-
-About 120 album notes name who recommended the album, often family. `brain-dump` is pushed to a private GitHub repository, and its history keeps everything. Proposed: **keep the names**, because "recommended by" is a link worth having in the graph and the radio. Alternative: leave that line empty in the copies.
 
 ## Order of work
 
