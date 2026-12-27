@@ -54,7 +54,7 @@ class HistorySource(ABC):
 
     @property
     def account(self) -> str:
-        return f"{self.name}:{self.user}"
+        return f"{self.name}:{self.user.casefold()}"
 
     @abstractmethod
     def fetch(self, before: int | None) -> HistoryPage:

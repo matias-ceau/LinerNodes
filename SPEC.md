@@ -95,7 +95,7 @@ The same link from two origins is two rows. Re-importing an origin replaces that
 
 ### Sources
 
-- **`BeetsSource`** (a `MusicSource`) opens the beets database read-only. Track identity is the beets release-track ID, or the file path when it is missing or not unique. It fails clearly if an expected column is missing.
+- **`BeetsSource`** (a `MusicSource`) opens the beets database read-only. Track identity is the beets release-track ID, or the file path when it is missing or not unique. It fails clearly if an expected column is missing. A track or album that left beets leaves `music.db` at the next sync.
 - **`ListenBrainzHistory`** implements a new `HistorySource` interface, because a listen is an event and not a playable track.
 - **`ObsidianNotes`** reads and writes notes. It evolves from `markdown_cards.py`.
 

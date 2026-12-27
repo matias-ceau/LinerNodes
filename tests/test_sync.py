@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import zipfile
+from contextlib import closing
 
 import pytest
 from click.testing import CliRunner
@@ -171,6 +172,32 @@ def test_rebuild_keeps_history_and_other_origins(home, export, listens):
     assert names == {"music.db", "music.db.previous", "history.db", "notes-import.json"}
 
 
+def test_rebuild_keeps_details_from_other_origins(home):
+    service = SyncService()
+    service.sync_library()
+    album = EntityFactory.create_album(
+        "Maiden Voyage", id="album:rel", mbid="rel", barcode="123"
+    )
+    with closing(KnowledgeGraphDB()) as graph:
+        graph.add_entity(album, origin="musicbrainz")
+    service.rebuild()
+    with closing(KnowledgeGraphDB()) as graph:
+        assert getattr(graph.get_entity("album:rel"), "barcode", None) == "123"
+
+
+def test_export_holds_every_track(home, tmp_path, monkeypatch):
+    service = SyncService()
+    with service.library.db.connection() as conn:
+        conn.execute("INSERT INTO albums (id, title) VALUES (1, 'Big')")
+        conn.executemany(
+            "INSERT INTO tracks (title, album_id) VALUES (?, 1)",
+            [(str(i),) for i in range(10_050)],
+        )
+    path = tmp_path / "all.json"
+    run("database", "export", "--output", path)
+    assert "10050" in run("database", "export", "--output", path)
+
+
 def test_failed_rebuild_keeps_the_old_file(home, library):  # noqa: F811
     service = SyncService()
     service.sync_library()
@@ -200,9 +227,26 @@ def old_database(service, *statements):
 
 
 def test_rebuild_replaces_an_old_version(home):
-    old_database(SyncService())
+    service = SyncService()
+    old_database(service)
     assert "database rebuild" in run("history", "stats", code=1)
-    assert "Rebuilt" in run("database", "rebuild")
+    for _ in range(3):
+        assert "Rebuilt" in run("database", "rebuild")
+    (kept,) = service.db_path.parent.glob("music.db.version-0-*")
+    with closing(sqlite3.connect(kept)) as conn:
+        assert [row[0] for row in conn.execute("SELECT name FROM sqlite_master")] == [
+            "track_ratings"
+        ]
+
+
+def test_rebuild_stops_when_another_version_holds_other_links(home):
+    service = SyncService()
+    old_database(
+        service,
+        "CREATE TABLE entity_origins (entity_id, origin)",
+        "INSERT INTO entity_origins VALUES (1, 'ai')",
+    )
+    assert "cannot carry over: ai" in run("database", "rebuild", code=1)
 
 
 def test_rebuild_never_drops_what_the_user_entered(home):

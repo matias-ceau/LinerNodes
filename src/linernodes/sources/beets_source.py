@@ -239,8 +239,15 @@ class _ArtistIndex:
         return min(names, key=lambda n: (-names[n], n)) if names else None
 
     def only_id(self, name: str) -> str | None:
-        """The artist ID behind a name, when exactly one artist bears it."""
-        found = self._ids.get(normalize_name(name), set())
+        """The artist ID behind a name, when exactly one artist bears it.
+
+        One wrong tag may give a name the ID of somebody else: when several IDs
+        compete, only those mostly used with this name count.
+        """
+        key = normalize_name(name)
+        found = self._ids.get(key, set())
+        if len(found) > 1:
+            found = {i for i in found if normalize_name(self.name(i) or "") == key}
         return next(iter(found)) if len(found) == 1 else None
 
     def pairs(

@@ -205,6 +205,12 @@ class SourceManager:
             if len(same_type) != 1:
                 return {"status": "error", "error": f"Source {source_name} not found"}
             source = same_type[0]
+        if len(self.get_sources_by_type(source.source_type)) > 1:
+            # Each sync replaces what its type contributed: two would erase each other.
+            return {
+                "status": "error",
+                "error": f"only one {source.source_type} source can be configured",
+            }
         logger.info(f"Syncing source: {source.name}")
 
         try:
@@ -227,7 +233,7 @@ class SourceManager:
                 "tracks_added": counts["added"],
                 "tracks_updated": counts["updated"],
                 "tracks_unchanged": counts["unchanged"],
-                "tracks_removed": counts["unavailable"],
+                "tracks_removed": counts["removed"],
                 "links_added": links["added"],
                 "links_removed": links["removed"],
             }

@@ -189,3 +189,105 @@ def test_missing_column_is_reported(tmp_path):
     conn.close()
     with pytest.raises(RuntimeError, match="mb_trackid"):
         list(BeetsSource("beets_main", {"library": str(path)}).scan_tracks())
+
+
+def change(library, *statements):
+    conn = sqlite3.connect(library)
+    for statement in statements:
+        conn.execute(statement)
+    conn.commit()
+    conn.close()
+
+
+def test_reused_album_number_does_not_inherit_old_tracks(manager, library):
+    manager.sync_source("beets")
+    change(
+        library,
+        "DELETE FROM items WHERE album_id = 2",
+        "UPDATE albums SET album = 'New', albumartist = 'Other', mb_albumid = 'new' WHERE id = 2",
+    )
+    conn = sqlite3.connect(library)
+    add(
+        conn,
+        "items",
+        id=9,
+        album_id=2,
+        path=b"/m/9.flac",
+        title="Fresh",
+        artist="Other",
+        mb_releasetrackid="rt9",
+    )
+    conn.commit()
+    conn.close()
+    manager.sync_source("beets")
+    with manager.db_manager.db.connection() as conn:
+        rows = conn.execute(
+            "SELECT t.title, a.title FROM tracks t JOIN albums a ON a.id = t.album_id ORDER BY 1"
+        )
+        assert [tuple(r) for r in rows] == [
+            ("Dolphin Dance", "Maiden Voyage"),
+            ("Fresh", "New"),
+        ]
+
+
+def test_album_without_tracks_leaves(manager, library):
+    manager.sync_source("beets")
+    change(
+        library,
+        "DELETE FROM items WHERE album_id = 2",
+        "DELETE FROM albums WHERE id = 2",
+    )
+    assert manager.sync_source("beets")["tracks_removed"] == 2
+    assert manager.db_manager.get_stats()["albums"] == 1
+
+
+def test_one_wrong_tag_does_not_split_an_artist(manager, library):
+    conn = sqlite3.connect(library)
+    for number, identifier in (
+        (10, "sm"),
+        (11, "sm"),
+        (12, "rc"),
+    ):  # the last one is a tagging mistake
+        add(
+            conn,
+            "items",
+            id=number,
+            album_id=1,
+            path=b"/m/%d" % number,
+            title="x",
+            artist="Someone Else",
+            artists="Someone Else",
+            mb_artistids=identifier,
+            mb_releasetrackid=str(number),
+        )
+    for number in (13, 14):
+        add(
+            conn,
+            "items",
+            id=number,
+            album_id=1,
+            path=b"/m/%d" % number,
+            title="x",
+            artist="Ron Carter",
+            artists="Ron Carter",
+            mb_artistids="rc",
+            mb_releasetrackid=str(number),
+        )
+    conn.commit()
+    conn.close()
+    manager.sync_source("beets")
+    graph = KnowledgeGraphDB()
+    composers = {
+        r.target_id
+        for r in graph.get_relationships("album:rel")
+        if r.role == "composer"
+    }
+    assert composers == {"artist:rc", "artist:sm"}
+
+
+def test_two_sources_of_one_type_are_refused(library):
+    config = ConfigManager()
+    source = {"library": str(library)}
+    config.config["sources"] = {"beets": {"main": source, "other": source}}
+    manager = SourceManager(config, DatabaseManager())
+    assert "only one beets source" in manager.sync_source("beets_main")["error"]

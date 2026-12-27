@@ -87,7 +87,9 @@ class HistoryStore:
                 "INSERT INTO listens (account, listened_at, recording_msid, artist, title, release,"
                 " recording_mbid, raw) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (account, listened_at, recording_msid) DO UPDATE SET "
-                "recording_mbid = excluded.recording_mbid, raw = excluded.raw "
+                "recording_mbid = excluded.recording_mbid, "
+                "raw = json_set(listens.raw, '$.track_metadata.mbid_mapping', "
+                "json(json_extract(excluded.raw, '$.track_metadata.mbid_mapping'))) "
                 "WHERE listens.recording_mbid IS NULL AND excluded.recording_mbid IS NOT NULL",
                 (
                     (

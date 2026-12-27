@@ -155,6 +155,12 @@ def test_ai_block_is_added_then_updated(ending):
     assert (ending == "\r\n") == ("\r\n" in updated)
 
 
+@pytest.mark.parametrize("mark", ["\u2028", "\x85", "\x0c", "\r"])
+def test_rare_line_breaks_do_not_lock_the_block(mark):
+    text = with_ai_block(note(ALBUM), "credits", "musicbrainz", f"One{mark}Two")
+    assert not note(text).blocks[0].edited_by_human
+
+
 def test_block_edited_by_a_human_is_left_alone():
     text = with_ai_block(
         note(ALBUM), "credits", "musicbrainz", "Bass: Ron Carter"
@@ -238,6 +244,12 @@ def test_second_import_overwrites_nothing(notes):
     assert (plan.copies, len(plan.already_there)) == ([], 2)
     assert notes.apply_import(plan) == 0
     assert copy.read_text() == "mine"
+
+
+def test_two_originals_with_one_name_are_refused(notes, vault):
+    (vault[0] / "Bleep (Fat Possum, 2012).md").write_text(ALBUM)
+    with pytest.raises(NoteError, match="rename one of them"):
+        notes.plan_import()
 
 
 def test_names_used_elsewhere_in_the_vault_are_reported(notes, vault):

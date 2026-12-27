@@ -165,6 +165,29 @@ def test_missing_match_is_filled_but_never_replaced(store):
     assert stored() == "first"
 
 
+def test_original_record_survives_a_late_match(store):
+    first = {
+        "track_metadata": {"additional_info": {"player": "x"}, "mbid_mapping": None}
+    }
+    later = {
+        "track_metadata": {
+            "additional_info": {},
+            "mbid_mapping": {"recording_mbid": "rec"},
+        }
+    }
+    store.add(ACCOUNT, [listen(1, raw=first)])
+    store.add(ACCOUNT, [listen(1, recording_mbid="rec", raw=later)])
+    raw = json.loads(store.conn.execute("SELECT raw FROM listens").fetchone()[0])
+    assert raw["track_metadata"] == {
+        "additional_info": {"player": "x"},
+        "mbid_mapping": {"recording_mbid": "rec"},
+    }
+
+
+def test_user_name_case_does_not_duplicate_the_history():
+    assert ListenBrainzHistory("Me").account == ListenBrainzHistory("me").account
+
+
 def test_newer_database_is_refused(tmp_path):
     path = tmp_path / "history.db"
     HistoryStore(path).close()

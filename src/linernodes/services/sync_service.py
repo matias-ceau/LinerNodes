@@ -7,6 +7,7 @@ import sqlite3
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from ..backend.database.database import SCHEMA_VERSION, USER_TABLES, default_db_path
@@ -98,7 +99,7 @@ class SyncService:
                 raise SyncError(f"{name}: {result['error']}")
             messages.append(
                 f"{name}: {result['tracks_added']} tracks added, {result['tracks_updated']} updated, "
-                f"{result['tracks_removed']} no longer available; "
+                f"{result['tracks_removed']} removed; "
                 f"{result['links_added']} links added, {result['links_removed']} removed"
             )
         return "; ".join(messages)
@@ -143,15 +144,16 @@ class SyncService:
 
         Everything comes from beets and the notes again. Links from other origins are carried over.
         """
-        carried, had_notes = _read_before_rebuild(self.db_path)
+        carried, had_notes, version = _read_before_rebuild(self.db_path)
         building = self.db_path.with_name(f"{self.db_path.name}.new")
         _remove_database(building)
         try:
             new = SyncService(self.config, building, self.history_path)
-            new.sync_library()
+            # Carried entities come first: they may hold details beets does not have.
             with closing(KnowledgeGraphDB(building)) as graph:
                 for origin, data in carried.items():
                     graph.replace_origin(origin, data)
+            new.sync_library()
             if had_notes or self.notes.notes_dir.is_dir():
                 new.sync_notes()
             with HistoryStore(self.history_path) as store:
@@ -163,18 +165,23 @@ class SyncService:
             raise
         if self.db_path.exists():
             _close_journal(self.db_path)
-            self.db_path.replace(
-                self.db_path.with_name(f"{self.db_path.name}.previous")
-            )
+            self.db_path.replace(self._place_for_previous(version))
         building.replace(self.db_path)
         self._library = None
         return f"{stats['tracks']} tracks, {stats['albums']} albums, {stats['relationships']} links"
 
+    def _place_for_previous(self, version: int) -> Path:
+        """One earlier copy is enough, but a file from another version is always kept."""
+        suffix = "previous"
+        if version != SCHEMA_VERSION:
+            suffix = f"version-{version}-{datetime.now():%Y%m%d-%H%M%S}"
+        return self.db_path.with_name(f"{self.db_path.name}.{suffix}")
 
-def _read_before_rebuild(path: Path) -> tuple[dict[str, GraphData], bool]:
-    """Return what a rebuild must carry over, and whether notes were in the graph."""
+
+def _read_before_rebuild(path: Path) -> tuple[dict[str, GraphData], bool, int]:
+    """Return what a rebuild must carry over, whether notes were in the graph, and the version."""
     if not path.exists():
-        return {}, False
+        return {}, False, SCHEMA_VERSION
     with closing(sqlite3.connect(path)) as conn:
         tables = {
             row[0]
@@ -192,14 +199,24 @@ def _read_before_rebuild(path: Path) -> tuple[dict[str, GraphData], bool]:
                 f"{path} holds data that cannot be rebuilt: {', '.join(filled)}. Nothing was changed."
             )
         version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version != SCHEMA_VERSION and "entity_origins" in tables:
+            others = conn.execute(
+                "SELECT DISTINCT origin FROM entity_origins WHERE origin NOT IN ('beets', ?)",
+                (NOTE_ORIGIN,),
+            ).fetchall()
+            if others:
+                raise SyncError(
+                    f"{path} is from another version and holds links this one cannot carry over: "
+                    f"{', '.join(row[0] for row in others)}. Nothing was changed."
+                )
     if version != SCHEMA_VERSION:
-        return {}, False
+        return {}, False, version
     with closing(KnowledgeGraphDB(path)) as graph:
         carried = graph.export_origins(excluded=("beets", NOTE_ORIGIN))
         had_notes = graph.conn.execute(
             "SELECT 1 FROM entity_origins WHERE origin = ? LIMIT 1", (NOTE_ORIGIN,)
         ).fetchone()
-    return carried, had_notes is not None
+    return carried, had_notes is not None, version
 
 
 def _close_journal(path: Path) -> None:

@@ -176,7 +176,9 @@ def with_ai_block(note: Note, block_id: str, sources: str, text: str) -> str:
     """Return the note text with one AI block added or updated, and nothing else changed."""
     if note.problem:
         raise NoteError(f"{note.path.name}: {note.problem}")
-    text = text.strip()
+    text = "\n".join(
+        text.strip().splitlines()
+    )  # rare line breaks would not survive the file
     begin = f"%% ai:begin id={block_id} sources={sources} hash={block_hash(text)} %%"
     if _MARKER.search(text) or not _BEGIN.fullmatch(begin):
         raise NoteError("the AI text or its label would break the block format")
@@ -270,6 +272,7 @@ class ObsidianNotes:
         }
         elsewhere = self._names_outside()
         plan = ImportPlan()
+        targets: set[Path] = set()
         for note in notes:
             if note.problem:
                 raise NoteError(f"{note.path}: {note.problem}")
@@ -281,6 +284,11 @@ class ObsidianNotes:
                 plan.people_left_out.append(note.path.stem)
                 continue
             target = self.notes_dir / FOLDERS[note.kind] / note.path.name
+            if target in targets:
+                raise NoteError(
+                    f"two original notes are named {target.name}: rename one of them"
+                )
+            targets.add(target)
             if target.exists():
                 plan.already_there.append(target)
                 continue

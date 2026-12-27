@@ -938,7 +938,7 @@ def sources_import_all(ctx: click.Context) -> None:
 @click.argument("source_name")
 @click.pass_context
 def sync(ctx: click.Context, source_name: str) -> None:
-    """Synchronize a specific source (update existing, add new, mark unavailable)."""
+    """Synchronize a specific source (update existing, add new, remove missing)."""
     from rich.console import Console
 
     from linernodes.sources.source_manager import SourceManager
@@ -955,7 +955,7 @@ def sync(ctx: click.Context, source_name: str) -> None:
     console.print(f"[green]✓[/green] Synchronized {source_name}")
     console.print(
         f"  Tracks: {result['tracks_added']} added, {result['tracks_updated']} updated, "
-        f"{result['tracks_unchanged']} unchanged, {result['tracks_removed']} no longer available"
+        f"{result['tracks_unchanged']} unchanged, {result['tracks_removed']} removed"
     )
     console.print(
         f"  Links: {result['links_added']} added, {result['links_removed']} removed"
@@ -1043,7 +1043,7 @@ def export(ctx: click.Context, output_format: str, output: str | None) -> None:
         db_manager = DatabaseManager()
 
         # Get all tracks with details
-        tracks = db_manager.search_music("", limit=10000)  # Get all tracks
+        tracks = db_manager.search_music("", limit=-1)  # SQLite: no limit
 
         if not tracks:
             console.print("[yellow]No tracks found to export[/yellow]")

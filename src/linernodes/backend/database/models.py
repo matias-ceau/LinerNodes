@@ -507,9 +507,10 @@ class DatabaseManager:
     ) -> dict[str, int]:
         """Make the library match what a source currently holds, in one transaction.
 
-        New tracks are added, changed ones updated, and missing ones marked unavailable.
+        New tracks are added, changed ones updated, and missing ones removed: this
+        database is a copy, the source is the reference.
         """
-        counts = {"added": 0, "updated": 0, "unchanged": 0, "unavailable": 0}
+        counts = {"added": 0, "updated": 0, "unchanged": 0, "removed": 0}
         with self.db.connection() as conn:
             known = {
                 row["source_id"]: row
@@ -575,13 +576,14 @@ class DatabaseManager:
                         (track.source_url, source_type, track.source_id),
                     )
                     counts["updated"] += 1
-            for source_id, row in known.items():
-                if source_id not in seen and row["availability"] == "available":
-                    conn.execute(
-                        "UPDATE sources SET availability = 'unavailable' WHERE source_type = ? AND source_id = ?",
-                        (source_type, source_id),
-                    )
-                    counts["unavailable"] += 1
+            gone = [(row["track_id"],) for key, row in known.items() if key not in seen]
+            conn.executemany("DELETE FROM tracks WHERE id = ?", gone)
+            # Sources reuse the numbers of deleted albums: an empty album must not linger.
+            conn.execute(
+                "DELETE FROM albums WHERE copy_key IS NOT NULL "
+                "AND id NOT IN (SELECT album_id FROM tracks WHERE album_id IS NOT NULL)"
+            )
+            counts["removed"] = len(gone)
         self.invalidate_graph_cache()
         return counts
 
