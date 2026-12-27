@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 import time
+import unicodedata
 import zlib
 from collections.abc import Callable, Iterator
 from contextlib import closing
@@ -489,7 +491,8 @@ class EnrichService:
                         unreadable.add((answer.service, answer.kind, answer.key))
             found["answers that could not be read"] = sorted(map(" ".join, unreadable))
             written = _artists_in_beets(conn)
-            different, bare = [], []
+            names = _Names(conn)
+            different, bare = set(), []
             for answer in lookups.answers(MUSICBRAINZ, "release"):
                 if (
                     answer.key not in wanted
@@ -500,9 +503,10 @@ class EnrichService:
                 name = albums.get(answer.key, release.get("title") or answer.key)
                 if not has_credits(release):
                     bare.append(name)
-                problem = _artist_differs(written.get(answer.key), release)
-                if problem:
-                    different.append(f"{name}: {problem}")
+                for copy in written.get(answer.key, []):
+                    problem = _artist_differs(copy, release, names)
+                    if problem:
+                        different.add(f"{name}: {problem}")
             found["albums whose artist differs from MusicBrainz"] = sorted(different)
             found["albums without any credit in MusicBrainz"] = sorted(bare)
         return {title: items for title, items in found.items() if items}
@@ -576,8 +580,12 @@ class _Names:
             self._known.add(mbid)
 
     def only_id(self, name: str) -> str | None:
-        found = self._ids.get(normalize_name(name), set())
+        found = self.ids(name)
         return next(iter(found)) if len(found) == 1 else None
+
+    def ids(self, name: str) -> set[str]:
+        """Identifiers of the artists bearing that name."""
+        return self._ids.get(normalize_name(name), set())
 
     def knows(self, mbid: str) -> bool:
         return mbid in self._known
@@ -626,9 +634,11 @@ def _label(title: str, attributes: dict[str, Any]) -> str:
     return f"{artist} – {title}" if artist else title
 
 
-def _artists_in_beets(conn: sqlite3.Connection) -> dict[str, tuple[str, set[str]]]:
-    """For each owned release: the artist as written in beets, and the artist IDs beets gives."""
-    found: dict[str, tuple[str, set[str]]] = {}
+def _artists_in_beets(
+    conn: sqlite3.Connection,
+) -> dict[str, list[tuple[str, set[str]]]]:
+    """For each owned release, each of its copies: the artist as written in beets, and its IDs."""
+    found: dict[str, list[tuple[str, set[str]]]] = {}
     tables = {
         row[0]
         for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
@@ -647,26 +657,62 @@ def _artists_in_beets(conn: sqlite3.Connection) -> dict[str, tuple[str, set[str]
                 (entity,),
             )
         }
-        found[mbid] = (written or "", ids)
+        found.setdefault(mbid, []).append((written or "", ids))
     return found
 
 
+def _words(text: str) -> list[str]:
+    """The words of a name, without case or accents."""
+    folded = unicodedata.normalize("NFKD", text).casefold()
+    return re.findall(
+        r"\w+", "".join(c for c in folded if not unicodedata.combining(c))
+    )
+
+
+def _known_names(credit: dict[str, Any]) -> set[str]:
+    """Every way MusicBrainz writes a credited artist, the sort name read both ways."""
+    artist = credit.get("artist") or {}
+    sort_name = artist.get("sort-name") or ""
+    names = {credit.get("name"), artist.get("name"), sort_name}
+    if (
+        ", " in sort_name
+    ):  # "Yoshimura, Hiroshi" is how 吉村弘 is written in Latin letters
+        last, first = sort_name.split(", ", 1)
+        names.add(f"{first} {last}")
+    return {name for name in names if name}
+
+
 def _artist_differs(
-    written: tuple[str, set[str]] | None, release: dict[str, Any]
+    written: tuple[str, set[str]], release: dict[str, Any], names: _Names
 ) -> str:
-    """Say how the artist in beets and the one MusicBrainz credits disagree, if they do."""
-    credited = credited_artists(release)
-    if not written or not credited:
-        return ""
+    """Say how the artist in beets and the one MusicBrainz credits disagree, if they do.
+
+    The same artist written in another script, in another order or among others
+    is no disagreement.
+    """
+    credited = {mbid for mbid, _ in credited_artists(release)}
     name, ids = written
-    theirs = " & ".join(sorted(next(iter(sorted(names))) for _, names in credited))
-    if ids and not ids & {mbid for mbid, _ in credited}:
+    if not credited:
+        return ""
+    theirs = "".join(_credit_phrase(release))
+    if ids and not ids & credited:
         return f"beets gives another artist ID than MusicBrainz ({theirs})"
-    known = {normalize_name(n) for _, names in credited for n in names}
-    joined = normalize_name("".join(_credit_phrase(release)))
-    if name and normalize_name(name) not in known | {joined}:
-        return f"beets says {name!r}, MusicBrainz says {theirs!r}"
-    return ""
+    if not name or normalize_name(name) == normalize_name(theirs):
+        return ""
+    # A band is not its leader: a name borne by somebody else only is another artist.
+    homonyms = names.ids(name)
+    if homonyms and not homonyms & credited:
+        return f"beets says {name!r}, another artist than MusicBrainz's {theirs!r}"
+    words, whole = _words(name), normalize_name(name)
+    for credit in release.get("artist-credit") or []:
+        for known in _known_names(credit):
+            sought = _words(known)
+            starts = range(len(words) - len(sought) + 1)
+            if normalize_name(known) == whole or (
+                sought and any(words[i : i + len(sought)] == sought for i in starts)
+            ):
+                return ""
+    return f"beets says {name!r}, MusicBrainz says {theirs!r}"
 
 
 def _credit_phrase(release: dict[str, Any]) -> Iterator[str]:

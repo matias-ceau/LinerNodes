@@ -525,6 +525,120 @@ def test_report_names_an_artist_written_differently(service, web):  # noqa: F811
     ]
 
 
+def written_as(name: str, copy: int | None = None) -> None:
+    """Change the artist beets wrote, on every copy of the album or on one."""
+    with closing(KnowledgeGraphDB()) as graph, graph.conn:
+        graph.conn.execute(
+            "UPDATE albums SET artist_credit = ? WHERE ? IS NULL OR copy_key = ?",
+            (name, copy, f"beets:{copy}"),
+        )
+
+
+DIFFERS = "albums whose artist differs from MusicBrainz"
+
+
+@pytest.mark.parametrize(
+    ("written", "credit"),
+    [
+        (
+            "Herbie Hancock",
+            [
+                {
+                    "name": "ハービー・ハンコック",
+                    "artist": {
+                        **person(HH, "ハービー・ハンコック"),
+                        "sort-name": "Hancock, Herbie",
+                    },
+                }
+            ],
+        ),
+        (
+            "Herbie Hancock & Ron Carter",
+            [
+                {"name": "Ron Carter", "joinphrase": " / ", "artist": CARTER},
+                {"name": "The Herbie Hancock", "artist": HANCOCK},
+            ],
+        ),
+        (
+            "Herbie Hancock; Somebody Else, An Orchestra",
+            [{"name": "Herbie Hancock", "artist": HANCOCK}],
+        ),
+        ("H.E.R.B.I.E.", [{"name": "Herbie", "artist": person(HH, "HERBIE")}]),
+    ],
+)
+def test_the_same_artist_written_another_way_is_not_reported(
+    service,
+    web,  # noqa: F811
+    written,
+    credit,
+):
+    web.route.release[REL] = {**MAIDEN_VOYAGE, "artist-credit": credit}
+    written_as(written)
+    service.run()
+    assert DIFFERS not in service.report()
+
+
+def test_a_name_that_belongs_to_another_artist_is_reported(service, web):  # noqa: F811
+    written_as("Ron Carter")
+    service.run()
+    problem = (
+        "beets says 'Ron Carter', another artist than MusicBrainz's 'Herbie Hancock'"
+    )
+    assert service.report()[DIFFERS] == [f"Herbie Hancock – Maiden Voyage: {problem}"]
+
+
+def test_a_band_is_not_its_leader(service, web):  # noqa: F811
+    with closing(KnowledgeGraphDB()) as graph:
+        trio = EntityFactory.create_artist(
+            "Herbie Hancock Trio", id=f"artist:{mbid(60)}", mbid=mbid(60)
+        )
+        graph.add_entity(trio, origin="manual")
+    written_as("Herbie Hancock Trio")
+    service.run()
+    problem = "beets says 'Herbie Hancock Trio', another artist than MusicBrainz's 'Herbie Hancock'"
+    assert service.report()[DIFFERS] == [f"Herbie Hancock – Maiden Voyage: {problem}"]
+
+
+def test_two_artists_credited_together_are_not_the_band_of_that_name(service, web):  # noqa: F811
+    with closing(KnowledgeGraphDB()) as graph:
+        duo = EntityFactory.create_artist(
+            "Herbie Hancock & Ron Carter", id=f"artist:{mbid(61)}", mbid=mbid(61)
+        )
+        graph.add_entity(duo, origin="manual")
+    web.route.release[REL] = {
+        **MAIDEN_VOYAGE,
+        "artist-credit": [
+            {"name": "Herbie Hancock", "joinphrase": " & ", "artist": HANCOCK},
+            {"name": "Ron Carter", "artist": CARTER},
+        ],
+    }
+    written_as("Herbie Hancock & Ron Carter")
+    service.run()
+    assert DIFFERS not in service.report()
+
+
+def test_a_short_name_inside_a_longer_word_does_not_count(service, web):  # noqa: F811
+    air = person(HH, "Air")
+    web.route.release[REL] = {
+        **MAIDEN_VOYAGE,
+        "artist-credit": [{"name": "Air", "artist": air}],
+    }
+    written_as("Fairport Convention")
+    service.run()
+    assert service.report()[DIFFERS] == [
+        "Herbie Hancock – Maiden Voyage: beets says 'Fairport Convention', MusicBrainz says 'Air'"
+    ]
+
+
+def test_every_copy_of_a_release_is_compared(service, web):  # noqa: F811
+    written_as("Ron Carter", copy=1)
+    service.run()
+    assert len(service.report()[DIFFERS]) == 1
+    written_as("Herbie Hancock", copy=1)
+    written_as("Ron Carter", copy=2)
+    assert len(service.report()[DIFFERS]) == 1
+
+
 def test_nothing_to_report_when_all_agrees(service):
     service.run()
     assert service.report() == {}
