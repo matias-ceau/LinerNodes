@@ -171,6 +171,7 @@ def enrich(credited: bool, limit: int | None, refresh: bool, only_status: bool) 
     from rich.progress import BarColumn, Progress, TextColumn, TimeRemainingColumn
 
     console = Console()
+    failed = False
     with _clear_errors():
         service = SyncService().enrichment()
         if not only_status:
@@ -183,11 +184,22 @@ def enrich(credited: bool, limit: int | None, refresh: bool, only_status: bool) 
             )
             with Progress(*columns, console=console, transient=True) as progress:
                 task = progress.add_task("Asking", total=min(waiting, limit or waiting))
+                done = 0
 
-                def step(kind: str, key: str, outcome: str) -> None:
-                    progress.update(task, advance=1, description=f"{kind}: {outcome}")
+                def step(kind: str, key: str, outcome: str, left: int) -> None:
+                    nonlocal done
+                    done += 1
+                    # Credits name more musicians to ask about: the end moves as the run learns.
+                    total = done + left if limit is None else max(done, limit)
+                    progress.update(
+                        task,
+                        completed=done,
+                        total=min(done + left, total),
+                        description=f"{kind}: {outcome}",
+                    )
 
                 result = service.run(limit, credited, refresh, step)
+            failed = bool(result.gave_up)
             console.print(
                 f"{result.requests} requests: {result.kept} answers kept, "
                 f"{result.not_found} not found, {result.gave_up} without answer"
@@ -211,8 +223,8 @@ def enrich(credited: bool, limit: int | None, refresh: bool, only_status: bool) 
                 console.print(
                     f"  {len(items) - len(shown)} more: linernodes enrich --status"
                 )
-        if not only_status and result.gave_up:
-            raise click.exceptions.Exit(1)
+    if failed:
+        raise click.exceptions.Exit(1)
 
 
 @click.command()

@@ -70,7 +70,7 @@ A third file, `~/.local/share/linernodes/lookups.db`, holds each answer from Mus
 - It is never deleted or shortened by the program. There is no expiry.
 - An answer is replaced only when a newer complete answer has arrived.
 - "Not found" is kept too, so it is not asked again at every run, and it is reported.
-- `music.db` is built from it. At rebuild, links of origin `musicbrainz` and `wikidata` are read again from the kept answers. An origin with no kept answer at all is carried over as before, so a database from before this step loses nothing.
+- `music.db` is built from it. At rebuild, links of origin `musicbrainz` and `wikidata` are read again from the kept answers. An origin with no kept answer at all is carried over as before, and so are the links written without a kept answer (they name no reference), so a database from before this step loses nothing.
 
 ### What is asked
 
@@ -106,9 +106,10 @@ Rules:
 
 `linernodes enrich` ends with a short report:
 
-- albums without a MusicBrainz ID, and IDs MusicBrainz does not know;
+- albums without a MusicBrainz ID, IDs MusicBrainz does not know, and IDs that are not MusicBrainz IDs at all (never asked);
 - albums whose artist in beets is not the artist MusicBrainz gives for that release (4 known today);
-- albums with no credit at all in MusicBrainz, which the owner could add there.
+- albums with no credit at all in MusicBrainz, which the owner could add there;
+- kept answers that could not be read: they add no link, and stay kept.
 
 ### Contact
 

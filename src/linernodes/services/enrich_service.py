@@ -10,6 +10,7 @@ import json
 import logging
 import sqlite3
 import time
+import zlib
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from dataclasses import dataclass, field
@@ -22,7 +23,7 @@ from ..backend.database.models import DatabaseManager
 from ..config.config_manager import ConfigManager
 from ..knowledge_graph import wikidata
 from ..knowledge_graph.graph_db import GraphData, KnowledgeGraphDB
-from ..knowledge_graph.lookups import LookupStore, default_lookups_path
+from ..knowledge_graph.lookups import Answer, LookupStore, default_lookups_path
 from ..knowledge_graph.models import Album
 from ..knowledge_graph.musicbrainz_credits import (
     ORIGIN as MUSICBRAINZ,
@@ -37,6 +38,7 @@ from ..knowledge_graph.musicbrainz_credits import (
     release_path,
 )
 from ..knowledge_graph.polite_client import PoliteClient, ServiceError
+from ..knowledge_graph.wikidata import is_mbid
 from ..text import normalize_name
 
 logger = logging.getLogger(__name__)
@@ -47,7 +49,12 @@ SERVICES = (MUSICBRAINZ, WIKIDATA)
 WIKIDATA_BATCH = 150  # artists in one query: well under Wikidata's 60 seconds
 GIVE_UP_AFTER = 3  # items refused in a row before the run stops
 
-Step = Callable[[str, str, str], None]  # kind, key, outcome
+# kind, key, outcome, and how many things are left to ask as far as known
+Step = Callable[[str, str, str, int], None]
+# Reads what was asked under a key into a graph.
+_Build = Callable[[str, Any, GraphData], None]
+# What reading an answer of an unexpected shape, or a damaged one, may raise.
+_UNREADABLE = (AttributeError, KeyError, TypeError, ValueError, zlib.error)
 
 
 @dataclass
@@ -60,13 +67,14 @@ class Pending:
 
     @property
     def requests(self) -> int:
+        """Requests needed when each is answered at once."""
         batches = -(-len(self.wikidata) // WIKIDATA_BATCH)
         return len(self.releases) + len(self.artists) + batches
 
 
 @dataclass
 class RunResult:
-    requests: int = 0
+    requests: int = 0  # every request sent, attempts refused included
     kept: int = 0
     not_found: int = 0
     gave_up: int = 0
@@ -92,6 +100,7 @@ class EnrichService:
             if db_path is None
             else db_path.with_name("lookups.db")
         )
+        self.clock: Callable[[], float] = time.monotonic
         self.sleep: Callable[[float], None] = time.sleep
         self._clients: dict[str, PoliteClient] = {}
 
@@ -105,16 +114,21 @@ class EnrichService:
 
     def _client(self, host: str) -> PoliteClient:
         if host not in self._clients:
-            self._clients[host] = PoliteClient(host, self.contact, sleep=self.sleep)
+            self._clients[host] = PoliteClient(
+                host, self.contact, clock=self.clock, sleep=self.sleep
+            )
         return self._clients[host]
+
+    def _made(self) -> int:
+        return sum(client.requests for client in self._clients.values())
 
     def _close(self) -> None:
         for client in self._clients.values():
             client.close()
         self._clients = {}
 
-    def _albums(self, conn: sqlite3.Connection, lookups: LookupStore) -> set[str]:
-        """Releases the owner has or noted, and those picked by hand."""
+    def _album_ids(self, conn: sqlite3.Connection, lookups: LookupStore) -> set[str]:
+        """IDs, as written, of the releases the owner has or noted and of those picked by hand."""
         rows = conn.execute(
             "SELECT DISTINCT mbid FROM entities WHERE entity_type = 'album' AND mbid != '' "
             "AND id IN (SELECT entity_id FROM entity_origins WHERE origin NOT IN (?, ?))",
@@ -122,17 +136,13 @@ class EnrichService:
         )
         return {row[0] for row in rows} | lookups.wanted("release")
 
+    def _albums(self, conn: sqlite3.Connection, lookups: LookupStore) -> set[str]:
+        """Releases MusicBrainz can be asked about: an ID that is not one of its own never is."""
+        return {mbid for mbid in self._album_ids(conn, lookups) if is_mbid(mbid)}
+
     def _artists(self, conn: sqlite3.Connection, credited: bool) -> list[str]:
         """Main artists of albums and tracks; with `credited`, then musicians of the credits."""
-        main = sorted(
-            row[0]
-            for row in conn.execute(
-                "SELECT DISTINCT mbid FROM entities WHERE entity_type IN ('artist', 'person') "
-                "AND mbid != '' AND mbid != ? AND id IN "
-                "(SELECT entity_id FROM entity_origins WHERE origin NOT IN (?, ?))",
-                (VARIOUS_ARTISTS, *SERVICES),
-            )
-        )
+        main = sorted(mbid for _, mbid in _artist_ids(conn) if is_mbid(mbid))
         if not credited:
             return main
         known = set(main)
@@ -142,7 +152,9 @@ class EnrichService:
             "GROUP BY e.mbid ORDER BY COUNT(*) DESC, e.mbid",
             (MUSICBRAINZ,),
         )
-        return main + [row[0] for row in others if row[0] not in known]
+        return main + [
+            row[0] for row in others if row[0] not in known and is_mbid(row[0])
+        ]
 
     def _wikidata_artists(self, conn: sqlite3.Connection) -> list[str]:
         """Every artist of the graph with an identifier Wikidata can be asked about."""
@@ -152,7 +164,7 @@ class EnrichService:
             "(SELECT entity_id FROM entity_origins WHERE origin != ?)",
             (VARIOUS_ARTISTS, WIKIDATA),
         )
-        return sorted(row[0] for row in rows if wikidata.is_mbid(row[0]))
+        return sorted(row[0] for row in rows if is_mbid(row[0]))
 
     def pending(self, credited: bool = False, refresh: bool = False) -> Pending:
         """What a run would ask. Makes no request and creates no file."""
@@ -170,7 +182,11 @@ class EnrichService:
         refresh: bool,
     ) -> Pending:
         def missing(wanted: list[str], service: str, kind: str) -> list[str]:
-            asked = set() if refresh else lookups.keys(service, kind)
+            if refresh:
+                # Longest ago first, so that a limited refresh moves through everything.
+                asked_at = lookups.asked_at(service, kind)
+                return sorted(wanted, key=lambda key: asked_at.get(key, 0))
+            asked = lookups.keys(service, kind)
             return [key for key in wanted if key not in asked]
 
         return Pending(
@@ -228,30 +244,45 @@ class EnrichService:
         Every answer is kept as soon as it arrives: a run can be stopped at any time.
         """
         result = RunResult()
-        budget = _Budget(limit, result, on_step or (lambda *_: None))
+        budget = _Budget(limit, result, on_step or (lambda *_: None), self._made)
         self._client(MUSICBRAINZ_HOST)  # fails now if there is no contact to give
+
+        def wanted(lookups: LookupStore) -> Pending:
+            with closing(KnowledgeGraphDB(self.db_path)) as graph:
+                return self._pending(graph.conn, lookups, credited, refresh)
+
+        def applied() -> None:
+            for origin, links in self.apply().items():
+                total = result.links.setdefault(origin, {"added": 0, "removed": 0})
+                for change, count in links.items():
+                    total[change] += count
+
         try:
             with LookupStore(self.lookups_path) as lookups:
-                for kind, path_of in (
-                    ("release", release_path),
-                    ("artist", artist_path),
-                ):
-                    with closing(KnowledgeGraphDB(self.db_path)) as graph:
-                        wanted = self._pending(graph.conn, lookups, credited, refresh)
-                    keys = wanted.releases if kind == "release" else wanted.artists
-                    self._ask_musicbrainz(kind, keys, path_of, lookups, budget)
-                    # Credits name musicians: the next questions depend on them.
-                    self.apply()
-                with closing(KnowledgeGraphDB(self.db_path)) as graph:
-                    wanted = self._pending(graph.conn, lookups, credited, refresh)
-                self._ask_wikidata(wanted.wikidata, lookups, budget)
+                found = wanted(lookups)
+                budget.expect(found.requests)
+                self._ask_musicbrainz(
+                    "release", found.releases, release_path, lookups, budget
+                )
+                # Credits name musicians: the next questions depend on them.
+                applied()
+                found = wanted(lookups)
+                budget.expect(Pending([], found.artists, found.wikidata).requests)
+                self._ask_musicbrainz(
+                    "artist", found.artists, artist_path, lookups, budget
+                )
+                applied()
+                found = wanted(lookups)
+                budget.expect(Pending(wikidata=found.wikidata).requests)
+                self._ask_wikidata(found.wikidata, lookups, budget)
         except _Stop as stop:
             result.stopped = str(stop)
         except KeyboardInterrupt:
             result.stopped = "stopped by hand"
         finally:
+            result.requests = self._made()
             self._close()
-        result.links = self.apply()
+        applied()
         return result
 
     def _ask_musicbrainz(
@@ -269,6 +300,10 @@ class EnrichService:
             url = f"https://{MUSICBRAINZ_HOST}{path}"
             try:
                 body = client.get(path)
+                if body is not None and not _is_entity(body):
+                    raise ServiceError(
+                        f"MusicBrainz gave something else than the {kind} asked for"
+                    )
             except ServiceError as error:
                 budget.refused(kind, key, error)
                 continue
@@ -291,7 +326,7 @@ class EnrichService:
             try:
                 body = client.post(wikidata.PATH, wikidata.query_form(batch))
                 rows = wikidata.split_answer(json.loads(body or b"{}"), batch)
-            except (ServiceError, KeyError, TypeError) as error:
+            except (ServiceError, *_UNREADABLE) as error:
                 budget.refused("wikidata", f"{len(batch)} artists", error)
                 continue
             for mbid, found in rows.items():
@@ -310,15 +345,20 @@ class EnrichService:
         client = self._client(MUSICBRAINZ_HOST)
         try:
             path = f"/ws/2/release?{urlencode({'query': query, 'limit': limit, 'fmt': 'json'})}"
-            found = json.loads(client.get(path) or b"{}").get("releases") or []
-            ids = [release["id"] for release in found if release.get("id")]
+            found = json.loads(client.get(path) or b"{}")
+            found = found.get("releases") if isinstance(found, dict) else None
+            ids = [
+                release["id"]
+                for release in found or []
+                if isinstance(release, dict) and is_mbid(release.get("id") or "")
+            ]
             with LookupStore(self.lookups_path) as lookups:
                 for mbid in ids:
                     lookups.want("release", mbid)
                     if mbid not in lookups.keys(MUSICBRAINZ, "release", found=True):
                         path = release_path(quote(mbid, safe=""))
                         body = client.get(path)
-                        if body is not None:
+                        if body is not None and _is_entity(body):
                             url = f"https://{MUSICBRAINZ_HOST}{path}"
                             lookups.put(MUSICBRAINZ, "release", mbid, body, url)
         finally:
@@ -346,8 +386,9 @@ class EnrichService:
     def apply(self) -> dict[str, dict[str, int]]:
         """Replace the links of each service by what its kept answers say. No request is made.
 
-        A service without any kept answer is left alone: its links, if any, were
-        made before answers were kept and cannot be made again.
+        A service without any kept answer is left alone, and so are the links written
+        without one: they were made before answers were kept and cannot be made again.
+        An answer that cannot be read adds nothing; `report` names it.
         """
         results: dict[str, dict[str, int]] = {}
         services = self.rebuildable()
@@ -357,28 +398,50 @@ class EnrichService:
             closing(KnowledgeGraphDB(self.db_path)) as graph,
             LookupStore(self.lookups_path, create=False) as lookups,
         ):
-            if MUSICBRAINZ in services:
+            for service in services:
                 data = GraphData()
-                albums = self._albums(graph.conn, lookups)
-                for answer in lookups.answers(MUSICBRAINZ, "release"):
-                    if answer.key in albums:
-                        release_graph(answer.key, answer.json(), data)
-                artists = set(self._artists(graph.conn, credited=False))
-                for answer in lookups.answers(MUSICBRAINZ, "artist"):
-                    # A musician asked about with --credited counts while an album credits them.
-                    if answer.key in artists or f"artist:{answer.key}" in data.entities:
-                        artist_graph(answer.key, answer.json(), data)
-                results[MUSICBRAINZ] = graph.replace_origin(MUSICBRAINZ, data)
-            if WIKIDATA in services:
-                data = GraphData()
-                names = _Names(graph.conn)
-                artists = set(self._wikidata_artists(graph.conn))
-                for answer in lookups.answers(WIKIDATA, "artist"):
-                    if answer.key in artists:
-                        wikidata.wikidata_graph(answer.key, answer.json(), names, data)
-                results[WIKIDATA] = graph.replace_origin(WIKIDATA, data)
+                for answer, build in self._kept(service, graph.conn, lookups, data):
+                    _read(answer, build, data)
+                unanswered = graph.unreferenced(service)
+                for entity in unanswered.entities.values():
+                    data.add_entity(entity)
+                for link in unanswered.relationships.values():
+                    data.link(link)
+                results[service] = graph.replace_origin(service, data)
         DatabaseManager(self.db_path).invalidate_graph_cache()
         return results
+
+    def _kept(
+        self,
+        service: str,
+        conn: sqlite3.Connection,
+        lookups: LookupStore,
+        data: GraphData,
+    ) -> Iterator[tuple[Answer, _Build]]:
+        """The kept answers of a service that concern the library, each with what reads it.
+
+        `data` is what the caller has read so far.
+        """
+        if service == MUSICBRAINZ:
+            albums = self._albums(conn, lookups)
+            for answer in lookups.answers(MUSICBRAINZ, "release"):
+                if answer.key in albums:
+                    yield answer, release_graph
+            artists = set(self._artists(conn, credited=False))
+            for answer in lookups.answers(MUSICBRAINZ, "artist"):
+                # A musician asked about with --credited counts while an album credits them.
+                if answer.key in artists or f"artist:{answer.key}" in data.entities:
+                    yield answer, artist_graph
+        elif service == WIKIDATA:
+            names = _Names(conn)
+
+            def influences(key: str, rows: Any, into: GraphData) -> None:
+                wikidata.wikidata_graph(key, rows, names, into)
+
+            artists = set(self._wikidata_artists(conn))
+            for answer in lookups.answers(WIKIDATA, "artist"):
+                if answer.key in artists:
+                    yield answer, influences
 
     def report(self) -> dict[str, list[str]]:
         """What the owner may want to correct, in beets or in MusicBrainz. Nothing is changed."""
@@ -403,15 +466,35 @@ class EnrichService:
                     SERVICES,
                 )
             )
+            found["albums whose ID is not a MusicBrainz ID"] = sorted(
+                f"{albums.get(mbid, mbid)} ({mbid})"
+                for mbid in self._album_ids(conn, lookups)
+                if not is_mbid(mbid)
+            )
+            found["artists whose ID is not a MusicBrainz ID"] = sorted(
+                f"{name} ({mbid})"
+                for name, mbid in _artist_ids(conn)
+                if not is_mbid(mbid)
+            )
             wanted = self._albums(conn, lookups)
             found["albums MusicBrainz does not know"] = sorted(
                 f"{albums.get(mbid, mbid)} ({mbid})"
                 for mbid in wanted & lookups.keys(MUSICBRAINZ, "release", found=False)
             )
+            unreadable = set()
+            for service in SERVICES:
+                data = GraphData()
+                for answer, build in self._kept(service, conn, lookups, data):
+                    if not _read(answer, build, data):
+                        unreadable.add((answer.service, answer.kind, answer.key))
+            found["answers that could not be read"] = sorted(map(" ".join, unreadable))
             written = _artists_in_beets(conn)
             different, bare = [], []
             for answer in lookups.answers(MUSICBRAINZ, "release"):
-                if answer.key not in wanted:
+                if (
+                    answer.key not in wanted
+                    or (MUSICBRAINZ, "release", answer.key) in unreadable
+                ):
                     continue
                 release = answer.json()
                 name = albums.get(answer.key, release.get("title") or answer.key)
@@ -428,14 +511,28 @@ class EnrichService:
 class _Budget:
     """Counts what a run spends, and ends it when it must."""
 
-    def __init__(self, limit: int | None, result: RunResult, on_step: Step) -> None:
+    def __init__(
+        self,
+        limit: int | None,
+        result: RunResult,
+        on_step: Step,
+        made: Callable[[], int],
+    ) -> None:
         self.limit, self.result, self.on_step = limit, result, on_step
+        self.made = (
+            made  # how many requests left this machine, refused attempts included
+        )
         self.refusals = 0
+        self.left = 0
+
+    def expect(self, things: int) -> None:
+        """Say how many things are still to ask, now that it is known better."""
+        self.left = things
 
     def spend(self) -> None:
-        if self.limit is not None and self.result.requests >= self.limit:
+        if self.limit is not None and self.made() >= self.limit:
             raise _Stop(f"stopped after {self.limit} requests, as asked")
-        self.result.requests += 1
+        self.left = max(0, self.left - 1)
 
     def answered(
         self,
@@ -450,13 +547,15 @@ class _Budget:
             kept, missing = (1, 0) if found else (0, 1)
         self.result.kept += kept
         self.result.not_found += missing
-        self.on_step(kind, key, "kept" if found else "not found")
+        self.result.requests = self.made()
+        self.on_step(kind, key, "kept" if found else "not found", self.left)
 
     def refused(self, kind: str, key: str, error: Exception) -> None:
         logger.info("%s %s: %s", kind, key, error)
         self.result.gave_up += 1
         self.refusals += 1
-        self.on_step(kind, key, "no answer")
+        self.result.requests = self.made()
+        self.on_step(kind, key, "no answer", self.left)
         if self.refusals >= GIVE_UP_AFTER:
             raise _Stop(f"{error}. Try again later: what was answered is kept")
 
@@ -482,6 +581,44 @@ class _Names:
 
     def knows(self, mbid: str) -> bool:
         return mbid in self._known
+
+
+def _is_entity(body: bytes) -> bool:
+    """Whether MusicBrainz answered with a release or an artist, and not with something else."""
+    try:
+        found = json.loads(body)
+    except ValueError:
+        return False
+    return isinstance(found, dict) and bool(found.get("id"))
+
+
+def _read(answer: Answer, build: _Build, data: GraphData) -> bool:
+    """Read a kept answer into `data`, all of it or nothing. Say whether it could be read."""
+    try:
+        found = answer.json()
+        build(answer.key, found, GraphData())  # a trial, so that nothing is half read
+    except _UNREADABLE as error:
+        logger.info(
+            "kept answer %s %s %s cannot be read: %r",
+            answer.service,
+            answer.kind,
+            answer.key,
+            error,
+        )
+        return False
+    build(answer.key, found, data)
+    return True
+
+
+def _artist_ids(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+    """Name and ID, as written, of the main artists of albums and tracks."""
+    rows = conn.execute(
+        "SELECT DISTINCT name, mbid FROM entities WHERE entity_type IN ('artist', 'person') "
+        "AND mbid != '' AND mbid != ? AND id IN "
+        "(SELECT entity_id FROM entity_origins WHERE origin NOT IN (?, ?))",
+        (VARIOUS_ARTISTS, *SERVICES),
+    )
+    return [(name, mbid) for name, mbid in rows]
 
 
 def _label(title: str, attributes: dict[str, Any]) -> str:

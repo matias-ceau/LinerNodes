@@ -138,6 +138,14 @@ class LookupStore:
         )
         return {row[0] for row in rows}
 
+    def asked_at(self, service: str, kind: str) -> dict[str, int]:
+        """When each thing was last answered, found or not."""
+        rows = self.conn.execute(
+            "SELECT key, fetched_at FROM answers WHERE service = ? AND kind = ?",
+            (service, kind),
+        )
+        return dict(rows.fetchall())
+
     def answers(self, service: str, kind: str) -> Iterator[Answer]:
         """Every kept answer of one kind, in a stable order."""
         rows = self.conn.execute(

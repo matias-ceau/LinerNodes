@@ -209,7 +209,8 @@ def _read_before_rebuild(
 ) -> tuple[dict[str, GraphData], bool, int]:
     """Return what a rebuild must carry over, whether notes were in the graph, and the version.
 
-    Origins listed in `again` will be made again from kept answers: they are not carried.
+    Origins listed in `again` will be made again from kept answers: of them, only the
+    links written without an answer are carried.
     """
     if not path.exists():
         return {}, False, SCHEMA_VERSION
@@ -235,7 +236,11 @@ def _read_before_rebuild(
                 "SELECT DISTINCT origin FROM entity_origins WHERE origin NOT IN ('beets', ?)",
                 (NOTE_ORIGIN,),
             ).fetchall()
-            others = [row for row in others if row[0] not in again]
+            others = [
+                row
+                for row in others
+                if row[0] not in again or _unanswered(conn, row[0])
+            ]
             if others:
                 raise SyncError(
                     f"{path} is from another version and holds links this one cannot carry over: "
@@ -245,10 +250,26 @@ def _read_before_rebuild(
         return {}, False, version
     with closing(KnowledgeGraphDB(path)) as graph:
         carried = graph.export_origins(excluded=("beets", NOTE_ORIGIN, *again))
+        for origin in again:
+            unanswered = graph.unreferenced(origin)
+            if unanswered.relationships:
+                carried[origin] = unanswered
         had_notes = graph.conn.execute(
             "SELECT 1 FROM entity_origins WHERE origin = ? LIMIT 1", (NOTE_ORIGIN,)
         ).fetchone()
     return carried, had_notes is not None, version
+
+
+def _unanswered(conn: sqlite3.Connection, origin: str) -> bool:
+    """Whether `origin` holds links no kept answer can give again. When in doubt, it does."""
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM relationships WHERE origin = ? AND COALESCE(reference, '') = '' LIMIT 1",
+            (origin,),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return True
+    return row is not None
 
 
 def _close_journal(path: Path) -> None:

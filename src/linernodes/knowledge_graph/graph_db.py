@@ -388,6 +388,27 @@ class KnowledgeGraphDB:
         ).fetchone()
         return row is None
 
+    def unreferenced(self, origin: str) -> GraphData:
+        """Links of `origin` that name no reference, with the entities they join.
+
+        They were written straight into the graph: nothing kept can give them again.
+        """
+        data = GraphData()
+        sources = self.conn.execute(
+            "SELECT DISTINCT source_id FROM relationships "
+            "WHERE origin = ? AND COALESCE(reference, '') = ''",
+            (origin,),
+        ).fetchall()
+        for (source_id,) in sources:
+            for rel in self.get_relationships(source_id):
+                if rel.origin == origin and not rel.reference:
+                    data.link(rel)
+                    for end in (rel.source_id, rel.target_id):
+                        entity = self.get_entity(end)
+                        if entity:
+                            data.add_entity(entity)
+        return data
+
     def export_origins(self, excluded: Iterable[str]) -> dict[str, GraphData]:
         """Return the contribution of every origin not listed in `excluded`."""
         skipped = set(excluded)
