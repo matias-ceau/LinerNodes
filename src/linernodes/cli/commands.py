@@ -21,6 +21,7 @@ class _CompletionShell(click.ParamType):
 _COMPLETION_SHELL = _CompletionShell()
 
 from linernodes.backend.player.mpd_controller import MpdController
+from linernodes.cli import sync_commands
 from linernodes.config.config_manager import ConfigManager
 from linernodes.knowledge_graph.graph_db import KnowledgeGraphDB
 from linernodes.knowledge_graph.markdown_cards import MarkdownCardGenerator
@@ -1115,3 +1116,10 @@ def completion_cmd(shell: str) -> None:
     # Reuse the same generator used by the eager --completion flag,
     # which emits static scripts and exits without triggering side-effects.
     _handle_completion_option(click.get_current_context(), shell)
+
+
+cli.add_command(sync_commands.sync)
+cli.add_command(sync_commands.history)
+cli.add_command(sync_commands.notes)
+database.add_command(sync_commands.rebuild)
+knowledge.add_command(sync_commands.related)

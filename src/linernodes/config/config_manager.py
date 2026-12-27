@@ -163,7 +163,8 @@ class ConfigManager:
                 "beets": {"main": {"library": "~/.config/beets/library.db", "directory": "~/music"}}
             },
             "listenbrainz": {
-                "username": None
+                "username": None,
+                "contact": None
             },
             "notes": {
                 "dir": "~/Sync/brain-dump/music",

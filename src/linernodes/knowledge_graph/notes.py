@@ -408,7 +408,11 @@ class ObsidianNotes:
                     or hashlib.sha256(original.read_bytes()).hexdigest() != digest
                 ):
                     problems["originals changed since the import"].append(name)
-        return {kind: found for kind, found in problems.items() if found}
+        return {
+            kind: list(dict.fromkeys(found))
+            for kind, found in problems.items()
+            if found
+        }
 
     def graph_data(self, library: LinerDatabase) -> GraphData:
         """Return the entities and links the notes describe."""
