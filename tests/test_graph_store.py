@@ -6,6 +6,7 @@ from linernodes.backend.database.database import LinerDatabase, SchemaMismatchEr
 from linernodes.knowledge_graph.graph_db import (
     GraphData,
     KnowledgeGraphDB,
+    NameRank,
     entity_id,
     make_relationship,
 )
@@ -145,3 +146,78 @@ def test_a_link_that_comes_back_with_other_details_is_updated():
     again = graph.get_relationships(entity_id(EntityType.ALBUM, "Album"))[0]
     assert again.attributes == {"tracks": ["1.1", "1.2"]}
     assert (again.id, again.created_at) == (first.id, first.created_at)
+
+
+def named(origin: str, name: str, rank: NameRank, uses: int = 1) -> GraphData:
+    """One artist, always the same, called `name` by `origin`."""
+    data = GraphData()
+    artist = data.add_entity(EntityFactory.create_artist(name, id="artist:x", mbid="x"))
+    for _ in range(uses):
+        data.name(artist, name, rank)
+    return data
+
+
+def name_of(graph: KnowledgeGraphDB) -> str:
+    entity = graph.get_entity("artist:x")
+    assert entity is not None
+    return entity.name
+
+
+def test_the_strongest_name_is_the_name_of_the_artist(graph):
+    graph.replace_origin("beets", named("beets", "Rich", NameRank.LIBRARY))
+    assert name_of(graph) == "Rich"
+    graph.replace_origin(
+        "musicbrainz", named("musicbrainz", "Richard D. James", NameRank.REFERENCE)
+    )
+    assert name_of(graph) == "Richard D. James"
+    graph.replace_origin("note", named("note", "Aphex", NameRank.OWNER))
+    assert name_of(graph) == "Aphex"
+
+    # The origins come again in any order: the name does not move.
+    graph.replace_origin("beets", named("beets", "Rich", NameRank.LIBRARY))
+    assert name_of(graph) == "Aphex"
+
+    graph.replace_origin("note", GraphData())
+    assert name_of(graph) == "Richard D. James"
+
+
+def test_between_two_names_of_one_strength_the_most_used_wins(graph):
+    data = named("note", "Bill Evans Trio", NameRank.OWNER)
+    for _ in range(3):
+        data.name("artist:x", "Bill Evans", NameRank.OWNER)
+    graph.replace_origin("note", data)
+    assert name_of(graph) == "Bill Evans"
+
+
+def test_a_name_from_one_record_only_stands_when_nothing_else_is_known(graph):
+    graph.replace_origin("beets", named("beets", "Rich", NameRank.ALSO, uses=9))
+    assert name_of(graph) == "Rich"
+    graph.replace_origin(
+        "musicbrainz", named("musicbrainz", "James, Richard D.", NameRank.DERIVED)
+    )
+    assert name_of(graph) == "James, Richard D."
+
+
+def test_every_name_of_an_artist_is_remembered_with_its_origin(graph):
+    graph.replace_origin("beets", named("beets", "Rich", NameRank.LIBRARY))
+    graph.replace_origin(
+        "musicbrainz", named("musicbrainz", "Richard D. James", NameRank.REFERENCE)
+    )
+    assert graph.names() == {"artist:x": {"Rich", "Richard D. James"}}
+    assert graph.names(without="musicbrainz") == {"artist:x": {"Rich"}}
+
+
+def test_an_artist_without_recorded_names_keeps_the_name_it_came_with(graph):
+    graph.replace_origin("beets", contribution("beets", "Friends"))
+    assert graph.get_entity("artist:name:friends").name == "Friends"
+
+
+def test_a_library_file_made_before_names_were_kept_gets_them(tmp_path):
+    path = tmp_path / "music.db"
+    LinerDatabase(path)
+    with sqlite3.connect(path) as conn:
+        conn.execute("DROP TABLE entity_names")
+    db = KnowledgeGraphDB(path)
+    db.replace_origin("beets", named("beets", "Rich", NameRank.LIBRARY))
+    assert db.names() == {"artist:x": {"Rich"}}
+    db.close()

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from linernodes.knowledge_graph.graph_db import GraphData
+from linernodes.knowledge_graph.graph_db import GraphData, NameRank
 from linernodes.knowledge_graph.models import EntityType, RelationshipType
 from linernodes.knowledge_graph.musicbrainz_credits import (
     VARIOUS_ARTISTS,
@@ -492,3 +492,71 @@ def test_various_artists_has_no_links():
     }
     bands, data = artist_links(answer, RelationshipType.MEMBER_OF)
     assert not bands and f"artist:{VARIOUS_ARTISTS}" not in data.entities
+
+
+# Names
+
+
+def names_of(answer: dict) -> dict[str, NameRank]:
+    return {
+        name: NameRank(rank) for (_, name), (rank, _) in graph_of(answer).names.items()
+    }
+
+
+def test_musicbrainz_gives_its_own_name_for_an_artist():
+    assert names_of(release([credit("producer", person("Richard D. James"))])) == {
+        "Leader": NameRank.REFERENCE,
+        "Richard D. James": NameRank.REFERENCE,
+    }
+    data = graph_of(HEAD_HUNTERS)
+    assert data.names[HANCOCK, "Herbie Hancock"][0] == NameRank.REFERENCE
+
+
+def test_a_name_in_another_script_is_also_read_from_the_sort_name():
+    takada = {**person("高田みどり"), "sort-name": "Takada, Midori"}
+    assert names_of(release([credit("instrument", takada, "marimba")])) == {
+        "Leader": NameRank.REFERENCE,
+        "高田みどり": NameRank.ALSO,
+        "Midori Takada": NameRank.DERIVED,
+    }
+
+
+@pytest.mark.parametrize(
+    ("name", "sort_name", "derived"),
+    [
+        ("Кино", "Kino", "Kino"),
+        ("Кино", "Кино", None),
+        ("Кино", "", None),
+        ("Ιάννης Ξενάκης", "Xenakis, Iannis", "Iannis Xenakis"),
+        ("東京キューバンボーイズ", "Tokyo Cuban Boys, The", "The Tokyo Cuban Boys"),
+        ("何か", "A, B, C", "A, B, C"),
+    ],
+)
+def test_sort_names_are_turned_around(name, sort_name, derived):
+    found = names_of(
+        release([credit("performer", {**person(name), "sort-name": sort_name})])
+    )
+    assert found.pop("Leader") == NameRank.REFERENCE
+    assert found == {name: NameRank.ALSO} | (
+        {derived: NameRank.DERIVED} if derived else {}
+    )
+
+
+def test_accents_and_punctuation_are_still_latin_script():
+    for name in ("Björk", "Sigur Rós", "?uestlove", "Smif‐n‐Wessun", "!!!", "2Pac"):
+        assert names_of(release([credit("vocal", person(name))]))[name] == (
+            NameRank.REFERENCE
+        )
+
+
+def test_an_artist_asked_about_gives_their_name_too():
+    data = GraphData()
+    artist_graph(HERBIE["id"], HERBIE, data)
+    assert data.names[HANCOCK, "Herbie Hancock"][0] == NameRank.REFERENCE
+
+
+def test_a_merged_artist_is_named_under_the_identity_of_the_library():
+    data = GraphData()
+    artist_graph("old-id", HERBIE, data)
+    assert data.names["artist:old-id", "Herbie Hancock"][0] == NameRank.REFERENCE
+    assert not [key for key in data.names if key[0] == HANCOCK]

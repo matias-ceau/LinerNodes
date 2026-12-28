@@ -17,7 +17,7 @@ from pathlib import Path
 
 from ..backend.database.database import LinerDatabase, default_db_path
 from ..text import normalize_name, normalize_title
-from .graph_db import GraphData, entity_id, make_relationship
+from .graph_db import GraphData, NameRank, entity_id, make_relationship
 from .models import Album, Artist, EntityType, Genre, Label, Person, RelationshipType
 
 ORIGIN = "note"
@@ -474,7 +474,7 @@ class ObsidianNotes:
 
             def artist_of(name: str, mbid: str | None = None) -> str:
                 mbid = mbid or names.only_id(name)
-                return data.add_entity(
+                identity = data.add_entity(
                     Artist(
                         id=entity_id(EntityType.ARTIST, name, mbid),
                         entity_type=EntityType.ARTIST,
@@ -482,6 +482,10 @@ class ObsidianNotes:
                         mbid=mbid,
                     )
                 )
+                if mbid:
+                    # How the owner writes a name is how the artist is called.
+                    data.name(identity, name, NameRank.OWNER)
+                return identity
 
             artists = note.links("artist")
             own_id = note.mbid("mb_albumartistid") if len(artists) == 1 else None
@@ -548,6 +552,13 @@ class _ArtistNames:
             for row in conn.execute(
                 "SELECT name, mbid FROM entities WHERE mbid IS NOT NULL AND entity_type IN ('artist', 'person')"
                 " AND id IN (SELECT entity_id FROM entity_origins WHERE origin != ?)",
+                (ORIGIN,),
+            ):
+                self._ids[normalize_name(row["name"])].add(row["mbid"])
+            # An artist is found under every name another origin gives them.
+            for row in conn.execute(
+                "SELECT n.name, e.mbid FROM entity_names n JOIN entities e ON e.id = n.entity_id "
+                "WHERE n.origin != ? AND e.mbid IS NOT NULL AND e.entity_type IN ('artist', 'person')",
                 (ORIGIN,),
             ):
                 self._ids[normalize_name(row["name"])].add(row["mbid"])

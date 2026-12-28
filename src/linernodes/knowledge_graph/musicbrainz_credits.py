@@ -10,7 +10,8 @@ from collections import defaultdict
 from datetime import datetime
 from typing import Any
 
-from .graph_db import GraphData, entity_id, make_relationship
+from ..text import is_latin, turned_sort_name
+from .graph_db import GraphData, NameRank, entity_id, make_relationship
 from .models import (
     BaseEntity,
     EntityFactory,
@@ -155,7 +156,7 @@ def _artist(
     mbid, name = known_as or found.get("id"), found.get("name")
     if not mbid or not name or _nobody(found):
         return None
-    return data.add_entity(
+    identity = data.add_entity(
         EntityFactory.create_artist(
             name,
             id=entity_id(EntityType.ARTIST, name, mbid),
@@ -165,6 +166,15 @@ def _artist(
             artist_type=found.get("type") or "Person",
         )
     )
+    if is_latin(name):
+        data.name(identity, name, NameRank.REFERENCE)
+    else:
+        # A name the owner may not read: the sort name is its Latin form.
+        data.name(identity, name, NameRank.ALSO)
+        said = turned_sort_name(found.get("sort-name") or "")
+        if said and is_latin(said):
+            data.name(identity, said, NameRank.DERIVED)
+    return identity
 
 
 def _genres(

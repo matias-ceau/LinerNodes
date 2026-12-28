@@ -4,7 +4,8 @@ import os
 import pytest
 
 from linernodes.backend.database.models import DatabaseManager
-from linernodes.knowledge_graph.graph_db import KnowledgeGraphDB
+from linernodes.knowledge_graph.graph_db import GraphData, KnowledgeGraphDB, NameRank
+from linernodes.knowledge_graph.models import EntityFactory
 from linernodes.knowledge_graph.notes import (
     NoteError,
     ObsidianNotes,
@@ -328,3 +329,41 @@ def test_record_keeps_the_original_state(notes, vault):
     imported(notes)
     digest = hashlib.sha256((vault[0] / "Ron Carter.md").read_bytes()).hexdigest()
     assert digest in notes.record.read_text()
+
+
+# Names
+
+
+def test_the_owner_names_the_artists(notes, library):
+    db = library(album="Other")
+    imported(notes)
+    names = notes.graph_data(db).names
+    assert names[f"artist:{ARTIST}", "Friends"][0] == NameRank.OWNER
+    # Nobody else knows Ron Carter here: he is his name, and there is nothing to choose.
+    assert [entity for entity, _ in names] == [f"artist:{ARTIST}"]
+
+
+def test_an_artist_is_found_under_any_name_and_called_as_the_owner_writes(
+    notes, library
+):
+    db = library(album="Other")
+    imported(notes)
+    graph = KnowledgeGraphDB(db.db_path)
+    known = GraphData()
+    carter = known.add_entity(
+        EntityFactory.create_artist("Ronald Carter", id="artist:rc", mbid="rc")
+    )
+    known.name(carter, "Ronald Carter", NameRank.REFERENCE)
+    known.name(carter, "Ron Carter", NameRank.ALSO)
+    graph.replace_origin("musicbrainz", known)
+    assert graph.get_entity(carter).name == "Ronald Carter"
+
+    graph.replace_origin("note", notes.graph_data(db))
+    assert graph.get_entity(carter).name == "Ron Carter"
+    assert graph.get_entity("artist:name:roncarter") is None
+    # Read again, the notes say the same.
+    assert graph.replace_origin("note", notes.graph_data(db)) == {
+        "added": 0,
+        "removed": 0,
+    }
+    assert graph.get_entity(carter).name == "Ron Carter"

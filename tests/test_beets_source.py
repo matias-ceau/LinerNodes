@@ -4,7 +4,7 @@ import pytest
 
 from linernodes.backend.database.models import DatabaseManager
 from linernodes.config.config_manager import ConfigManager
-from linernodes.knowledge_graph.graph_db import KnowledgeGraphDB
+from linernodes.knowledge_graph.graph_db import KnowledgeGraphDB, NameRank
 from linernodes.sources.beets_source import _ALBUM_COLUMNS, _ITEM_COLUMNS, BeetsSource
 from linernodes.sources.source_manager import SourceManager
 
@@ -291,3 +291,28 @@ def test_two_sources_of_one_type_are_refused(library):
     config.config["sources"] = {"beets": {"main": source, "other": source}}
     manager = SourceManager(config, DatabaseManager())
     assert "only one beets source" in manager.sync_source("beets_main")["error"]
+
+
+def test_the_library_says_how_it_most_often_calls_an_artist(library):
+    conn = sqlite3.connect(library)
+    add(
+        conn,
+        "items",
+        id=9,
+        album_id=1,
+        path=b"/m/9.flac",
+        title="Duo",
+        artist="Herbie",
+        artists="Herbie",
+        mb_artistids="hh",
+        mb_trackid="r9",
+        mb_releasetrackid="rt9",
+    )
+    conn.commit()
+    conn.close()
+    names = BeetsSource("beets_main", {"library": str(library)}).graph_data().names
+    assert names["artist:hh", "Herbie Hancock"][0] == NameRank.LIBRARY
+    assert names["artist:hh", "Herbie"][0] == NameRank.ALSO
+    assert names["artist:rc", "Ron Carter"][0] == NameRank.LIBRARY
+    # Somebody without an ID is their name: there is nothing to choose.
+    assert not [key for key in names if key[0].startswith("artist:name:")]

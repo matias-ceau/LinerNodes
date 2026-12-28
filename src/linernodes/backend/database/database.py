@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from ...knowledge_graph.graph_db import GRAPH_SCHEMA
+from ...knowledge_graph.graph_db import GRAPH_SCHEMA, NAMES_TABLE
 
 
 # XDG fallback without external dependency
@@ -74,6 +74,8 @@ class LinerDatabase:
         with self.connection() as conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             if version == SCHEMA_VERSION:
+                # Files made before names were kept only lack this table.
+                conn.execute(NAMES_TABLE)
                 return
             if conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1"

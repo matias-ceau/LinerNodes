@@ -18,7 +18,7 @@ This is the first time the program writes inside the owner's notes.
 2. A name is a link only when it leads somewhere. The graph in Obsidian gains connections, not clutter.
 3. Human text stays byte for byte as it is.
 4. The block follows the data: it is updated when the credits change, and left alone for good once a human has edited it.
-5. Each artist is written under one name, the one the owner already uses.
+5. Each artist is written under one name: the owner's when they wrote one, else MusicBrainz's.
 
 ## Non-goals
 
@@ -118,13 +118,14 @@ A name with characters a file name refuses is linked under a cleaned name and sh
 
 ### One name per artist
 
-The name written for an artist is, in this order:
+The graph keeps every name an artist is known under, with where it comes from. The name written is, in this order:
 
-1. the name of their people note;
-2. the name the library gives them as the artist of an album;
-3. MusicBrainz's own name, or its sort name turned around when that name is not in Latin script.
+1. the name the owner writes in their notes;
+2. MusicBrainz's own name, when it is in Latin script;
+3. the name the library uses most;
+4. MusicBrainz's sort name turned around (`Takada, Midori` gives `Midori Takada`).
 
-A name used for one track or one record (`Rich`, `Mr. Lif on a MiniDisc mic`) is never the name of the artist. The graph takes the same name, so `knowledge related` and the notes agree.
+A name used on one record (`Rich`, `Mr. Lif on a MiniDisc mic`) is the artist's name only when nothing else is known. A link in a note finds its artist under any of these names. `knowledge related` and the notes show the same name.
 
 ### Reading
 
