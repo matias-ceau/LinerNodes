@@ -146,6 +146,10 @@ linernodes sync
 # One request per second: about an hour the first time. It can be stopped and resumed.
 linernodes enrich
 
+# Write who is on each record into its album note. Without --apply it only shows the plan.
+linernodes notes credits
+linernodes notes credits --apply
+
 # Setup and start MPD for playback
 linernodes mpd setup
 ```
@@ -247,6 +251,9 @@ linernodes history sync              # recent listens
 linernodes history stats
 linernodes notes import [--apply]    # first copy of the notes
 linernodes notes check               # malformed notes, conflicts, albums not in the library
+linernodes notes credits             # which notes would get or update their credits block
+linernodes notes credits --apply     # write the blocks; human text is never changed
+linernodes notes credits --show Head # print the block of the notes whose name contains this
 ```
 
 ### Music Player

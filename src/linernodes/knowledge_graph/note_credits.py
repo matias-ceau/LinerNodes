@@ -322,7 +322,7 @@ def credits_text(album: str, graph: _Graph, links: _Links) -> str | None:
     writers = graph.written_by(album)
     if writers:
         order = sorted(writers, key=lambda p: (-writers[p], graph.names[p], p))
-        sentences.append(f"Written by {', '.join(map(links.person, order))}.")
+        sentences.append(_sentence(f"Written by {', '.join(map(links.person, order))}"))
     made: dict[tuple[int, bool, str], set[str]] = defaultdict(set)
     for credit in graph.credits.get(album, ()):
         if credit.role in PRODUCTION:
@@ -335,7 +335,9 @@ def credits_text(album: str, graph: _Graph, links: _Links) -> str | None:
     if made:
         sentences.append(
             " ".join(
-                f"{key[2][0].upper()}{key[2][1:]}: {', '.join(sorted(made[key]))}."
+                _sentence(
+                    f"{key[2][0].upper()}{key[2][1:]}: {', '.join(sorted(made[key]))}"
+                )
                 for key in sorted(made)
             )
         )
@@ -349,13 +351,20 @@ def credits_text(album: str, graph: _Graph, links: _Links) -> str | None:
     ]
     if shared:
         sentences.append(
-            f"Also played on other albums here: {', '.join(dict.fromkeys(shared))}."
+            _sentence(
+                f"Also played on other albums here: {', '.join(dict.fromkeys(shared))}"
+            )
         )
     if not lines and not sentences:
         return None
     return "\n".join(
         ["# credits", "", *lines, *([""] if lines and sentences else []), *sentences]
     )
+
+
+def _sentence(text: str) -> str:
+    """End with one full stop, also after a name that ends with its own."""
+    return text if text.endswith(".") else f"{text}."
 
 
 def _ranges(tracks: tuple[str, ...], several_discs: bool) -> str:

@@ -18,7 +18,7 @@ This is the first time the program writes inside the owner's notes.
 2. A name is a link only when it leads somewhere. The graph in Obsidian gains connections, not clutter.
 3. Human text stays byte for byte as it is.
 4. The block follows the data: it is updated when the credits change, and left alone for good once a human has edited it.
-5. Each artist is written under one name: the owner's when they wrote one, else MusicBrainz's.
+5. Each artist is written under one name, MusicBrainz's, and linked where the owner already links them.
 
 ## Non-goals
 
@@ -31,7 +31,7 @@ This is the first time the program writes inside the owner's notes.
 
 ## Must never happen
 
-- A byte changed outside the generated block, the blank line that separates it, and the value of the `origin` field.
+- A byte changed outside the generated block, the line end and blank line that separate it, and the value of the `origin` field.
 - A block edited by a human is overwritten or removed.
 - A note is written when it changed since it was read, when it has a malformed block, or when it is a Syncthing conflict file.
 - A link that points to someone else: two people with the same name behind one link.
@@ -44,7 +44,7 @@ This is the first time the program writes inside the owner's notes.
 
 | Approach | Trade-off |
 |---|---|
-| **Links only for names that lead somewhere (recommended)** | Every link in the graph is a real connection: about 1,240 names, nearly all on two notes or more. A name can become a link in an older note when a new album arrives. |
+| **Links only for names that lead somewhere (recommended)** | Every link in the graph is a real connection: about 1,250 names. A name can become a link in an older note when a new album arrives. |
 | A link for every credited person | Each note depends only on its own album. About 3,100 musicians credited once become isolated dots around their album. |
 | A note created for each musician | Lets Obsidian hide what has no note. Adds about 1,200 files to a vault that also holds unrelated notes. |
 
@@ -54,12 +54,13 @@ A link to someone credited on one album carries nothing the plain name does not:
 
 Measured on 2026-12-28, reading only.
 
-- 842 album notes, 762 match an album of the library, 614 would get a block. 80 notes describe albums that are not in the library, 148 albums have no usable credit.
+- 842 album notes, 762 match an album of the library, 617 would get a block. The others describe albums MusicBrainz has no credit for, or was never asked about.
 - A block has 9 lines at the median, 97 at most (a compilation).
 - 3,860 people are credited on these albums. 753 of them on two albums or more.
 - The hubs are technical: Rudy van Gelder is on 48 albums, Alfred Lion on 25. As links they would tie half the jazz shelf together for no musical reason.
 - 267 tunes are played on two noted albums or more.
-- 17 names are borne by several artists (Bill Evans the pianist and the saxophonist, three Tony Williams).
+- A few names are borne by several artists (Bill Evans the pianist and the saxophonist, three Tony Williams).
+- The owner's links are file names: `[[Arvo Part]]`, `[[_Brother_ Jack McDuff]]`, and `[[Compilations]]` for Various Artists. They say where a link goes, not how an artist is called.
 - 24 names hold characters a file name refuses (`?uestlove`, `Richard "Pistol" Allen`).
 - 104 artists do not have the name MusicBrainz gives them. Some are right for the owner (`Midori Takada`, where MusicBrainz says `高田みどり`). Others are how one record credited them: Richard D. James is called `Rich` on 35 albums, most of them by Aphex Twin, because one album is signed "Mike & Rich".
 - 834 of the 842 notes have a `# notes` heading, after `# data` and `# tracklist`.
@@ -70,31 +71,32 @@ Measured on 2026-12-28, reading only.
 
 ### The block
 
-Built from real data for *Head Hunters*:
+As it would be written for *Head Hunters* today:
 
 ```markdown
-%% ai:begin id=credits sources=musicbrainz hash=0b95250972f7ab07 %%
+%% ai:begin id=credits sources=musicbrainz hash=f3d635bf22f7038e %%
 # credits
 
 - [[Herbie Hancock]]: Rhodes piano, clavinet, synthesizer
-- [[Bill Summers]]: congas, shekere, balafon, agogô, cabasa, whistle, tambourine, percussion, surdo, gankogui
-- [[Bennie Maupin]]: soprano saxophone, tenor saxophone, bass clarinet, alto flute
-- [[Paul Jackson]]: marímbula, electric bass guitar, bass (1)
+- [[Bennie Maupin]]: alto flute, bass clarinet, soprano saxophone, tenor saxophone
+- [[Bill Summers]]: agogô, balafon, cabasa, congas, gankogui, percussion, shekere, surdo, tambourine, whistle
 - [[Harvey Mason]]: drums (drum set), arranger (2)
+- [[Paul Jackson]]: electric bass guitar, marímbula, bass (1)
 
-Written by [[Herbie Hancock]], [[Paul Jackson]], [[Harvey Mason]], [[Bennie Maupin]].
-Producer: Herbie Hancock, David Rubinson.
+Written by [[Herbie Hancock]], [[Bennie Maupin]], [[Harvey Mason]], [[Paul Jackson]].
+Producer: David Rubinson, Herbie Hancock.
 Also played on other albums here: [[Chameleon]].
 %% ai:end %%
 ```
 
 - The markers are the ones step 1 defined. Obsidian hides them in reading view.
-- **Musicians:** one line per person, the album's own artists first. Roles are MusicBrainz's words. Track numbers follow a role only when it does not cover the whole album.
+- **Musicians:** one line per person, the album's own artists first, then those on the most tracks. Roles are MusicBrainz's words. Track numbers follow a role only when it does not cover the whole album. `guest` or `additional` is said when it holds for the whole role.
 - **Written by:** the writers of the album's tunes.
 - **Production:** producers, engineers, mixing, mastering, remixers, programming. Always plain text, never links.
 - **Shared tunes:** only the tunes also played on another noted album.
 - Photography, design, liner notes and legal credits stay in the graph and out of the note.
 - A part with nothing to say is left out. A note whose album has no credit gets no block.
+- The same graph always gives the same text, whatever the order it was filled in.
 
 ### Where it goes
 
@@ -104,32 +106,40 @@ Just before the `# notes` heading, so the owner's own text stays last. In the 8 
 
 A musician or a writer is a link when one of these holds:
 
-- a people note bears their name;
+- the owner's notes already link them: a people note, or an `artist::` or `personnel::` link;
 - they are an artist of an album of the library;
 - they play, arrange or write on at least two noted albums.
 
 Otherwise the name is plain text.
 
-When several artists bear the same name, the one with a people note, or else the one on the most albums, keeps the link. The others are plain text. A tie gives no link to anybody. `notes check` lists these names.
+The link goes where the owner's links already go, and shows the artist's name: `[[Arvo Part|Arvo Pärt]]`. One artist stays one dot in Obsidian's graph.
 
-A tune is a link when it is on two noted albums or more, and its title is not also another tune, a person or a note.
+When several artists would share a link, the one on the most albums keeps it and the others are plain text. With as many albums each, nobody gets it. A name that is also a note elsewhere in the vault is plain text. `notes check` lists these names.
 
-A name with characters a file name refuses is linked under a cleaned name and shown as it is: `[[Richard 'Pistol' Allen|Richard "Pistol" Allen]]`.
+A tune is a link when it is on two noted albums or more, and its title is not also another shared tune, a person or a note.
+
+A name with characters a file name refuses is linked the way the owner already names such files, and shown as it is: `[[Richard _Pistol_ Allen|Richard "Pistol" Allen]]`.
 
 ### One name per artist
 
-The graph keeps every name an artist is known under, with where it comes from. The name written is, in this order:
+The graph keeps every name an artist is known under, with where it comes from. The name shown is, in this order:
 
-1. the name the owner writes in their notes;
-2. MusicBrainz's own name, when it is in Latin script;
-3. the name the library uses most;
-4. MusicBrainz's sort name turned around (`Takada, Midori` gives `Midori Takada`).
+1. MusicBrainz's own name, when it is in Latin script;
+2. the name the library uses most, when it is in Latin script;
+3. MusicBrainz's sort name turned around (`Takada, Midori` gives `Midori Takada`);
+4. any other name, the most used first.
 
 A name used on one record (`Rich`, `Mr. Lif on a MiniDisc mic`) is the artist's name only when nothing else is known. A link in a note finds its artist under any of these names. `knowledge related` and the notes show the same name.
+
+Tried on a copy of the graph: 339 artists change name. `Rich` becomes `Richard D. James`, `Ghostface` becomes `Ghostface Killah`, `Kanye West` becomes `Ye`.
+
+MusicBrainz keeps a person and their stage name as two artists (Daniel Dumile writes, MF DOOM performs). They stay two here.
 
 ### Reading
 
 The notes reader ignores generated blocks. What MusicBrainz said must not come back into the graph as if the owner had written it.
+
+`sync` reads the notes once more after the credits: a musician a note names may only be known once MusicBrainz has spoken. One `sync` is enough for the graph to settle.
 
 ### Updates
 
@@ -167,9 +177,9 @@ linernodes notes check                      also: edited blocks, names without a
 
 On the owner's real data:
 
-- `notes credits` lists about 614 notes and changes no file (checksums of all notes identical);
+- `notes credits` lists about 617 notes and changes no file (checksums of all notes identical);
 - a copy of `music/` is taken outside the vault before the first real write, and its place is told to the owner;
-- after `--apply`, each written note, with its block and the `origin` value put back, is identical to its copy;
+- after `--apply`, each written note, with its block taken out and the `origin` value put back, is identical to its copy;
 - the notes without block are byte for byte identical to their copy, and no file was added or removed;
 - *Head Hunters* shows Bennie Maupin with `bass clarinet` as a link, and Rudy van Gelder is a link nowhere;
 - the notes that credit Richard D. James say his name, not `Rich`;

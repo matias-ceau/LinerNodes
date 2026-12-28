@@ -244,6 +244,14 @@ def test_a_qualifier_is_said_only_when_it_holds_for_the_whole_role(world):
     assert "- Singer: lead vocals" in world.block("Third").splitlines()
 
 
+def test_a_name_ending_with_a_full_stop_ends_the_sentence(world):
+    world.note("Third", album_note(3, "Third"))
+    world.musicbrainz(
+        answer(3, "Third", [], relations=[credit("producer", person("Friends, Inc."))])
+    )
+    assert world.block("Third") == "# credits\n\nProducer: Friends, Inc."
+
+
 # Which names are links
 
 
