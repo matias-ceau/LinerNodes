@@ -494,7 +494,17 @@ class KnowledgeGraphDB:
                         entity = self.get_entity(end)
                         if entity:
                             data.add_entity(entity)
+        self._export_names(origin, data)
         return data
+
+    def _export_names(self, origin: str, data: GraphData) -> None:
+        """Add to `data` the names `origin` gives to the entities it holds."""
+        for entity, name, rank, uses in self.conn.execute(
+            "SELECT entity_id, name, rank, uses FROM entity_names WHERE origin = ?",
+            (origin,),
+        ):
+            if entity in data.entities:
+                data.names[entity, name] = [rank, uses]
 
     def export_origins(self, excluded: Iterable[str]) -> dict[str, GraphData]:
         """Return the contribution of every origin not listed in `excluded`."""
@@ -520,4 +530,6 @@ class KnowledgeGraphDB:
                         entity = self.get_entity(end)
                         if entity:
                             data.add_entity(entity)
+        for origin, data in exported.items():
+            self._export_names(origin, data)
         return exported

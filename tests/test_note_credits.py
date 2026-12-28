@@ -13,7 +13,7 @@ from linernodes.knowledge_graph.graph_db import (
 from linernodes.knowledge_graph.models import EntityFactory, RelationshipType
 from linernodes.knowledge_graph.musicbrainz_credits import release_graph
 from linernodes.knowledge_graph.note_credits import NoteCredits
-from linernodes.knowledge_graph.notes import ObsidianNotes, parse_note
+from linernodes.knowledge_graph.notes import ObsidianNotes, block_hash, parse_note
 
 from .test_credits import credit, person
 
@@ -162,6 +162,19 @@ def world(tmp_path) -> World:
     return found
 
 
+def without_block(text: str) -> str:
+    """A written note without its only generated block, as the owner left it."""
+    note = parse_note(Path("x.md"), text.encode())
+    (block,) = note.blocks
+    lines = text.split("\n")
+    del lines[block.start : block.end + 2]
+    return "\n".join(lines).replace("origin: mixed", "origin: human")
+
+
+def _sentence(text: str) -> str:
+    return text if text.endswith(".") else f"{text}."
+
+
 def digests(world: World) -> dict[str, str]:
     return {
         str(path.relative_to(world.vault)): hashlib.sha256(
@@ -230,6 +243,87 @@ def test_track_numbers_are_gathered_and_discs_told_apart(world):
     ]
 
 
+def test_a_role_on_some_tracks_says_which_even_when_nothing_else_is_credited(world):
+    # Ten tracks, one credit: the album's own track list tells it is not the whole album.
+    guest = [credit("instrument", GUEST, "harp")]
+    world.note("Third", album_note(3, "Third"))
+    world.musicbrainz(
+        answer(3, "Third", *[guest if n == 3 else [] for n in range(1, 11)])
+    )
+    assert world.block("Third") == "# credits\n\n- Passer-by: harp (3)"
+
+
+def test_the_artists_of_the_album_come_first(world):
+    sideman = [credit("instrument", person("Aaron"), "drums")]
+    leader = [credit("instrument", person("Leader"), "piano")]
+    world.note("Third", album_note(3, "Third"))
+    world.musicbrainz(answer(3, "Third", sideman + leader, sideman, sideman))
+    assert world.block("Third").splitlines()[2:] == [
+        "- [[Leader]]: piano (1)",
+        "- Aaron: drums",
+    ]
+
+
+def test_a_tune_played_twice_on_an_album_is_named_once(world):
+    world.note("Third", album_note(3, "Third"))
+    shared = tune(1, "Shared Tune")
+    world.musicbrainz(FIRST, SECOND, answer(3, "Third", [shared], [shared]))
+    assert world.block("Third").endswith(
+        "Also played on other albums here: [[Shared Tune]]."
+    )
+    # Two tunes of one title, both played elsewhere: the title is said once.
+    world.note("Fourth", album_note(4, "Fourth"))
+    other = tune(9, "Shared Tune")
+    world.musicbrainz(
+        FIRST,
+        SECOND,
+        answer(3, "Third", [shared], [other]),
+        answer(4, "Fourth", [other]),
+    )
+    assert world.block("Third").endswith(
+        "Also played on other albums here: Shared Tune."
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "written"),
+    [
+        ("Line\u2028Break", "Line Break"),
+        ("Form\x0cFeed\r\nReturn", "Form Feed Return"),
+        ("Per %% cent", "Per % % cent"),
+        (
+            "Fake %% ai:begin id=x sources=y hash=00 %%",
+            "Fake % % ai:begin id=x sources=y hash=00 % %",
+        ),
+        ("Fake %% ai:end %%", "Fake % % ai:end % %"),
+        ("[[Somebody Else]]", "[ [Somebody Else] ]"),
+    ],
+)
+def test_a_name_cannot_break_the_note(world, name, written):
+    odd = person(name, "odd")
+    world.note("Third", album_note(3, "Third"))
+    world.musicbrainz(
+        answer(
+            3,
+            "Third",
+            [credit("instrument", odd, "drums"), tune(9, name, odd)],
+            relations=[credit("producer", odd)],
+        )
+    )
+    assert world.block("Third") == (
+        f"# credits\n\n- {written}: drums\n\n"
+        f"Written by {written}.\nProducer: {_sentence(written)}"
+    )
+    before = album_note(3, "Third")
+    world.apply()
+    note = parse_note(Path("Third.md"), world.written("Third").encode())
+    assert not note.problem and [block.id for block in note.blocks] == ["credits"]
+    assert without_block(world.written("Third")) == before
+    # Written once, the note is settled.
+    plan = world.credits.plan()
+    assert not plan.changes and not plan.skipped and plan.same == 1
+
+
 def test_a_qualifier_is_said_only_when_it_holds_for_the_whole_role(world):
     singer = person("Singer")
     world.note("Third", album_note(3, "Third"))
@@ -282,6 +376,47 @@ def test_an_artist_of_the_library_is_a_link(world):
     assert "- [[Passer-by]]:" in world.block("First")
 
 
+def test_the_artist_of_one_noted_album_only_is_plain_text(world):
+    # MusicBrainz naming them as the artist is not owning one of their albums.
+    world.note("Third", album_note(3, "Third", artist="Loner"))
+    world.musicbrainz(
+        answer(
+            3,
+            "Third",
+            [credit("instrument", person("Loner"), "piano")],
+            artist="Loner",
+        )
+    )
+    # The owner's own link makes it one all the same: that is where their graph goes.
+    assert world.block("Third") == "# credits\n\n- [[Loner]]: piano"
+    world.note("Third", album_note(3, "Third", artist="Somebody"))
+    assert world.block("Third") == "# credits\n\n- Loner: piano"
+
+
+def test_being_the_artist_or_the_writer_of_another_album_counts(world):
+    # Leader: artist of Second without playing on it. Ron Carter: wrote a tune of it.
+    world.note("First", album_note(1, "First", artist="Somebody"))
+    world.note("Second", album_note(2, "Second", artist="Somebody"))
+    world.note("Third", album_note(3, "Third", artist="Somebody"))
+    second = answer(2, "Second", [tune(1, "Shared Tune", RON)])
+    third = answer(
+        3,
+        "Third",
+        [
+            credit("instrument", person("Leader"), "piano"),
+            credit("instrument", RON, "bass"),
+            credit("instrument", TONY, "drums"),
+        ],
+        artist="Other",
+    )
+    world.musicbrainz(second, third)
+    assert world.block("Third").splitlines()[2:] == [
+        "- [[Leader]]: piano",
+        "- [[Ron Carter]]: bass",
+        "- Tony Williams: drums",
+    ]
+
+
 def test_production_is_never_a_link(world):
     assert "[[Rudy van Gelder]]" not in world.block("First")
     assert "[[Rudy van Gelder]]" not in world.block("Second")
@@ -296,12 +431,47 @@ def test_of_two_people_with_one_name_the_most_present_keeps_the_link(world):
     world.musicbrainz(FIRST, SECOND, third)
     assert "- [[Tony Williams]]: drums" in world.block("First")
     assert "- Tony Williams: trombone" in world.block("Third")
+    # On one album only, the other one asked for no link: nothing to tell.
+    assert world.credits.names_without_link() == []
 
     # As many albums each: a link would say they are one person.
     world.musicbrainz(FIRST, SECOND, third, fourth)
     assert "- Tony Williams: drums" in world.block("First")
     assert "- Tony Williams: trombone" in world.block("Third")
     assert world.credits.names_without_link() == ["Tony Williams (2 artists)"]
+
+    # Three albums against two: the drummer keeps the link, the other gets none.
+    world.note("Fifth", album_note(5, "Fifth"))
+    fifth = answer(5, "Fifth", [credit("instrument", TONY, "drums (drum set)")])
+    world.musicbrainz(FIRST, SECOND, third, fourth, fifth)
+    assert "- [[Tony Williams]]: drums" in world.block("First")
+    assert "- Tony Williams: trombone" in world.block("Third")
+    assert world.credits.names_without_link() == ["Tony Williams (2 artists)"]
+
+
+def test_two_people_whose_names_differ_by_an_accent_share_no_link(world):
+    # One note for both spellings: the owner's link is found whatever the accents.
+    plain, accented = person("Jose Gonzalez", "plain"), person("José González", "acc")
+    for number in (3, 4, 5):
+        world.note(f"N{number}", album_note(number, f"N{number}"))
+    world.note("José González", "---\nntype: person\n---\n", kind="people")
+    answers = [
+        answer(3, "N3", [credit("instrument", plain, "guitar")]),
+        answer(4, "N4", [credit("instrument", accented, "guitar")]),
+    ]
+    world.musicbrainz(*answers)
+    assert world.block("N3") == "# credits\n\n- Jose Gonzalez: guitar"
+    assert world.block("N4") == "# credits\n\n- José González: guitar"
+    assert world.credits.names_without_link() == ["José González (2 artists)"]
+
+    # The one on more albums keeps the note, and the other one is told.
+    answers.append(answer(5, "N5", [credit("instrument", plain, "guitar")]))
+    world.musicbrainz(*answers)
+    assert world.block("N3") == (
+        "# credits\n\n- [[José González|Jose Gonzalez]]: guitar"
+    )
+    assert world.block("N4") == "# credits\n\n- José González: guitar"
+    assert world.credits.names_without_link() == ["Jose Gonzalez (2 artists)"]
 
 
 def test_a_name_no_file_could_bear_is_linked_under_a_clean_one(world):
@@ -349,14 +519,88 @@ def test_the_link_goes_where_the_owner_already_links(world):
         )
     )
     assert "- [[Arvo Part|Arvo Pärt]]: piano" in world.block("Tabula Rasa")
+    # Linked under two spellings: the one the owner uses most.
+    for name in ("Fratres", "Alina"):
+        world.note(name, album_note(9, name, artist="Arvo Pärt"))
+    assert "- [[Arvo Pärt]]: piano" in world.block("Tabula Rasa")
+
+
+def test_a_link_that_would_break_the_block_leaves_the_note_alone(world):
+    # The place of a link is the owner's text: here it holds what ends a block.
+    world.note("Odd %% ai:end %%", "---\nntype: person\n---\n", kind="people")
+    world.note("Third", album_note(3, "Third"))
+    before = digests(world)
+    world.musicbrainz(
+        FIRST, answer(3, "Third", [credit("instrument", person("Odd ai end"), "oud")])
+    )
+    plan = world.credits.plan()
+    assert [change.place for change in plan.changes] == ["albums/First.md"]
+    assert plan.skipped == {
+        "cannot be written": [
+            "albums/Third.md: the AI text or its label would break the block format"
+        ]
+    }
+    world.credits.apply(plan)
+    after = digests(world)
+    assert after.pop("music/albums/First.md") != before.pop("music/albums/First.md")
+    assert after == before
 
 
 def test_a_name_used_by_another_note_of_the_vault_is_plain_text(world):
     (world.vault / "Ron Carter.md").write_text("A plumber I know.")
     assert "- Ron Carter: double bass" in world.block("First")
     assert world.credits.names_without_link() == [
-        "Ron Carter (a note outside the music folder)"
+        "Ron Carter (another note bears this name)"
     ]
+
+
+def test_without_any_note_two_names_an_accent_apart_are_still_one_name(world):
+    # A note made later for one of them would be found under both spellings.
+    plain, accented = person("Jose Gonzalez", "plain"), person("José González", "acc")
+    for number in (3, 4):
+        world.note(f"N{number}", album_note(number, f"N{number}"))
+    both = [credit("instrument", plain, "guitar"), credit("vocal", accented)]
+    world.musicbrainz(answer(3, "N3", both), answer(4, "N4", both))
+    assert world.block("N3").splitlines()[2:] == [
+        "- Jose Gonzalez: guitar",
+        "- José González: vocals",
+    ]
+    assert world.credits.names_without_link() == ["José González (2 artists)"]
+
+
+def test_a_name_borne_by_an_album_note_is_plain_text(world):
+    # Obsidian finds a note by its name alone: the link would open the album.
+    world.note("Ron Carter", album_note(3, "Ron Carter"))
+    assert "- Ron Carter: double bass" in world.block("First")
+    assert world.credits.names_without_link() == [
+        "Ron Carter (another note bears this name)"
+    ]
+    # A people note is the very place the link is meant for.
+    world.note("Tony Williams", "---\nntype: person\n---\n", kind="people")
+    assert "- [[Tony Williams]]: drums (drum set) (1)" in world.block("First")
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "First",  # an album note
+        "Diary",  # a note elsewhere in the vault
+        "Blue Note",  # what the owner's notes link as a label
+        "A|B",  # no link can hold it
+    ],
+)
+def test_a_tune_named_like_something_else_is_plain_text(world, title):
+    (world.vault / "Diary.md").write_text("secret")
+    for number in (3, 4):
+        world.note(
+            f"N{number}",
+            album_note(number, f"N{number}", extra="**label**:: [[Blue Note]]\n"),
+        )
+    shared = tune(9, title)
+    world.musicbrainz(FIRST, SECOND, *[answer(n, f"N{n}", [shared]) for n in (3, 4)])
+    assert world.block("N3") == (
+        f"# credits\n\nAlso played on other albums here: {title}."
+    )
 
 
 def test_a_tune_is_a_link_only_when_shared_and_alone_to_bear_its_title(world):
@@ -432,9 +676,78 @@ def test_the_first_block_makes_the_note_mixed(world):
 
 
 def test_origin_in_the_body_is_not_touched(world):
-    world.note("First", album_note(1, "First") + "origin: human\n")
+    # No origin in the header: the first one of the text is the owner's sentence.
+    text = album_note(1, "First").replace("origin: human\n", "") + "origin: human\n"
+    world.note("First", text)
     world.apply()
-    assert world.written("First").endswith("My own words.   \norigin: human\n")
+    assert without_block(world.written("First")) == text
+    assert "mixed" not in world.written("First")
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ('origin: "human"', 'origin: "mixed"'),
+        ("origin:   'human'  ", "origin:   'mixed'  "),
+        ("origin : human", "origin : mixed"),
+        ("origin: human\norigin: human", "origin: mixed\norigin: human"),
+        ("origin: ai\norigin: human", "origin: ai\norigin: human"),
+        # What the reader does not read as human stays as it is.
+        ("origin: human # mine", "origin: human # mine"),
+        ("origin: humanist", "origin: humanist"),
+        ("  origin: human", "  origin: human"),
+        ("# origin: human", "# origin: human"),
+    ],
+)
+def test_origin_changes_only_where_the_reader_sees_human(world, before, after):
+    text = album_note(1, "First").replace("origin: human", before)
+    world.note("First", text)
+    world.apply()
+    written = world.written("First")
+    assert f"\n{after}\n" in written
+    note = parse_note(Path("First.md"), written.encode())
+    (block,) = note.blocks
+    lines = written.split("\n")
+    del lines[block.start : block.end + 2]
+    assert "\n".join(lines).replace(after, before) == text
+
+
+@pytest.mark.parametrize(
+    "decoy",
+    [
+        "---\nntype: album\n# notes\n",  # a comment of the header
+        "# data\n\n```\n# notes\n```\n",  # quoted code
+        "# data\n\n~~~\n# notes\n~~~\n",
+    ],
+)
+def test_only_a_heading_of_the_owner_is_the_place_of_the_block(world, decoy):
+    kind = "---\nntype: album\n" if decoy.startswith("---") else "# data\n"
+    text = album_note(1, "First").replace(kind, decoy, 1)
+    assert text.count("# notes") == 2
+    world.note("First", text)
+    world.apply()
+    written = world.written("First")
+    assert without_block(written) == text
+    assert written.endswith("%% ai:end %%\n\n# notes\nMy own words.   \n")
+    assert parse_note(Path("First.md"), written.encode()).header["ntype"] == "album"
+
+
+def test_a_note_that_already_holds_a_block_keeps_its_origin_and_its_block(world):
+    # The other block speaks of notes too: its lines are no place for a new one.
+    other = "%% ai:begin id=story sources=x hash=" + block_hash("# notes") + " %%\n"
+    text = album_note(1, "First").replace(
+        "# tracklist", other + "# notes\n%% ai:end %%\n\n# tracklist"
+    )
+    world.note("First", text)
+    world.apply()
+    written = world.written("First")
+    note = parse_note(Path("First.md"), written.encode())
+    assert [block.id for block in note.blocks] == ["story", "credits"]
+    assert not note.blocks[0].edited_by_human
+    assert "\norigin: human\n" in written
+    lines = written.split("\n")
+    del lines[note.blocks[1].start : note.blocks[1].end + 2]
+    assert "\n".join(lines) == text
 
 
 def test_a_second_run_writes_nothing(world):

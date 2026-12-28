@@ -312,7 +312,9 @@ def test_the_library_says_how_it_most_often_calls_an_artist(library):
     conn.close()
     names = BeetsSource("beets_main", {"library": str(library)}).graph_data().names
     assert names["artist:hh", "Herbie Hancock"][0] == NameRank.LIBRARY
-    assert names["artist:hh", "Herbie"][0] == NameRank.ALSO
+    assert names["artist:hh", "Herbie"] == [NameRank.ALSO, 1]
+    # How often the library says a name is what chooses between two of them.
+    assert names["artist:hh", "Herbie Hancock"][1] > 1
     assert names["artist:rc", "Ron Carter"][0] == NameRank.LIBRARY
     # Somebody without an ID is their name: there is nothing to choose.
     assert not [key for key in names if key[0].startswith("artist:name:")]

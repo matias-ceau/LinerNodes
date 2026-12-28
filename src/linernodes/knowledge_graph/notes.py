@@ -17,7 +17,7 @@ from pathlib import Path
 
 from ..backend.database.database import LinerDatabase, default_db_path
 from ..text import normalize_name, normalize_title
-from .graph_db import GraphData, entity_id, make_relationship
+from .graph_db import GraphData, NameRank, entity_id, make_relationship
 from .models import Album, Artist, EntityType, Genre, Label, Person, RelationshipType
 
 ORIGIN = "note"
@@ -209,17 +209,7 @@ def with_ai_block(
     known = next((block for block in note.blocks if block.id == block_id), None)
     if known is None:
         lines = note.text.split("\n")
-        inside = {n for b in note.blocks for n in range(b.start, b.end + 1)}
-        place = next(
-            (
-                number
-                for number, line in enumerate(lines)
-                if before is not None
-                and number not in inside
-                and line.rstrip("\r") == before
-            ),
-            None,
-        )
+        place = None if before is None else _line_of_the_body(note, lines, before)
         if place is None:
             gap = "" if note.text.endswith("\n") else ending
             return f"{note.text}{gap}{ending}{ending.join(new)}{ending}"
@@ -234,6 +224,50 @@ def with_ai_block(
         _END + ("\r" if lines[known.end].endswith("\r") else "")
     ]
     return "\n".join(lines)
+
+
+def with_header_value(text: str, key: str, old: str, new: str) -> str:
+    """Return a note with the header field `key` changed to `new`, when it reads `old`.
+
+    The field is the one the reader sees: the first of that name, quoted or not.
+    """
+    match = _HEADER.match(text)
+    if not match:
+        return text
+    lines = match[1].splitlines(keepends=True)
+    for number, line in enumerate(lines):
+        entry = _KEY.match(line)
+        if entry and entry[1] == key:
+            value = entry[2] or ""
+            if _unquote(value) == old and value.count(old) == 1:
+                start = entry.start(2) + value.index(old)
+                lines[number] = line[:start] + new + line[start + len(old) :]
+                return text[: match.start(1)] + "".join(lines) + text[match.end(1) :]
+            break
+    return text
+
+
+def _line_of_the_body(note: Note, lines: list[str], wanted: str) -> int | None:
+    """The first line reading `wanted` that is the owner's and is not quoted code."""
+    header = _HEADER.match(note.text)
+    start = note.text.count("\n", 0, header.end()) if header else 0
+    inside = {n for b in note.blocks for n in range(b.start, b.end + 1)}
+    fence = None
+    for number, raw in enumerate(lines):
+        line = raw.rstrip("\r")
+        mark = line.lstrip()[:3]
+        if fence is None and mark in ("```", "~~~"):
+            fence = mark
+        elif fence is not None and mark == fence:
+            fence = None
+        elif (
+            fence is None
+            and number >= start
+            and number not in inside
+            and line == wanted
+        ):
+            return number
+    return None
 
 
 def write_note(path: Path, text: str, expected: bytes | None) -> None:
@@ -594,11 +628,13 @@ class _ArtistNames:
                 (ORIGIN,),
             ):
                 self._ids[normalize_name(row["name"])].add(row["mbid"])
-            # An artist is found under every name another origin gives them.
+            # An artist is found under each of their usual names. How one record credited
+            # them does not count: a wrong tag would make somebody else bear the name.
             for row in conn.execute(
                 "SELECT n.name, e.mbid FROM entity_names n JOIN entities e ON e.id = n.entity_id "
-                "WHERE n.origin != ? AND e.mbid IS NOT NULL AND e.entity_type IN ('artist', 'person')",
-                (ORIGIN,),
+                "WHERE n.origin != ? AND n.rank < ? AND e.mbid IS NOT NULL "
+                "AND e.entity_type IN ('artist', 'person')",
+                (ORIGIN, int(NameRank.ALSO)),
             ):
                 self._ids[normalize_name(row["name"])].add(row["mbid"])
 

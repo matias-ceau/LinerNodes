@@ -87,6 +87,45 @@ def test_exported_origins_can_be_restored(graph):
     ]
 
 
+def test_exported_origins_keep_the_names_they_gave(graph):
+    data = contribution("musicbrainz", "Wayne Shorter")
+    artist = "artist:name:wayneshorter"
+    data.name(artist, "Wayne Shorter", NameRank.REFERENCE)
+    data.name(artist, "Shorter, Wayne", NameRank.ALSO, uses=3)
+    graph.replace_origin("musicbrainz", data)
+    named_by_beets = contribution("beets", "Wayne Shorter")
+    named_by_beets.name(artist, "W. Shorter", NameRank.LIBRARY)
+    graph.replace_origin("beets", named_by_beets)
+
+    exported = graph.export_origins(excluded=("beets",))["musicbrainz"]
+    assert exported.names == {
+        (artist, "Wayne Shorter"): [int(NameRank.REFERENCE), 1],
+        (artist, "Shorter, Wayne"): [int(NameRank.ALSO), 3],
+    }
+
+
+def test_links_without_a_reference_keep_the_names_of_their_ends(graph):
+    data = GraphData()
+    album = data.add_entity(EntityFactory.create_album("Album", id="album:1"))
+    artist = data.add_entity(EntityFactory.create_artist("Rich", id="artist:x"))
+    data.link(
+        make_relationship(album, artist, RelationshipType.PERFORMED_BY, "manual", "")
+    )
+    data.name(artist, "Rich", NameRank.LIBRARY, uses=2)
+    graph.replace_origin("manual", data)
+    assert graph.unreferenced("manual").names == {
+        (artist, "Rich"): [int(NameRank.LIBRARY), 2]
+    }
+
+
+def test_a_name_said_twice_keeps_its_strongest_rank_and_counts_twice():
+    data = GraphData()
+    data.name("artist:x", "Rich", NameRank.ALSO)
+    data.name("artist:x", "Rich", NameRank.LIBRARY, uses=2)
+    data.name("artist:x", "Rich", NameRank.ALSO)
+    assert data.names == {("artist:x", "Rich"): [int(NameRank.LIBRARY), 4]}
+
+
 def test_exact_names_come_first_in_search(graph):
     graph.replace_origin(
         "beets", contribution("beets", "Ron Carter Quartet", "Ron Carter")
@@ -180,10 +219,11 @@ def test_the_strongest_name_is_the_name_of_the_artist(graph):
 
 
 def test_between_two_names_of_one_strength_the_most_used_wins(graph):
-    data = named("beets", "Bill Evans Trio", NameRank.LIBRARY)
-    data.name("artist:x", "Bill Evans", NameRank.LIBRARY, uses=3)
+    # The alphabet would choose the other one.
+    data = named("beets", "Bill Evans", NameRank.LIBRARY)
+    data.name("artist:x", "Bill Evans Trio", NameRank.LIBRARY, uses=3)
     graph.replace_origin("beets", data)
-    assert name_of(graph) == "Bill Evans"
+    assert name_of(graph) == "Bill Evans Trio"
 
 
 def test_a_name_from_one_record_only_stands_when_nothing_else_is_known(graph):

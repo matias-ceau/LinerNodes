@@ -905,4 +905,4 @@ def test_notes_check_tells_what_the_credits_leave_aside(service, home):  # noqa:
     run("sync", code=1)
     output = run("notes", "check")
     assert "names without a link (1)" in output
-    assert "Herbie Hancock (a note outside the music folder)" in output
+    assert "Herbie Hancock (another note bears this name)" in output

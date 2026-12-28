@@ -15,6 +15,7 @@ from typing import Any
 
 from ..backend.database.database import LinerDatabase
 from ..text import normalize_name
+from .graph_db import NameRank
 from .notes import (
     CONTRIBUTORS,
     Note,
@@ -23,6 +24,7 @@ from .notes import (
     album_identity,
     block_hash,
     with_ai_block,
+    with_header_value,
     write_note,
 )
 
@@ -80,8 +82,7 @@ LEFT_OUT = frozenset(
 WRITERS = frozenset({"composer", "writer", "lyricist", "librettist"})
 _REFUSED = re.compile(r'[\[\]|#^\\/:*"<>?]')  # what a file name or a link cannot hold
 _BREAKS_A_LINK = re.compile(r"[\[\]|]")
-_ORIGIN = re.compile(r"^(origin:[ \t]*)human([ \t]*\r?)$", re.MULTILINE)
-_HEADER_END = re.compile(r"^---[ \t]*\r?$", re.MULTILINE)
+_LINK = re.compile(r"\[\[([^\]|#]+)")
 
 
 @dataclass(frozen=True)
@@ -115,6 +116,7 @@ class _Graph:
     def __init__(self, library: LinerDatabase) -> None:
         self.names: dict[str, str] = {}
         self.known: dict[str, set[str]] = defaultdict(set)
+        self.listing: dict[str, set[str]] = defaultdict(set)  # album -> all its tracks
         self.credits: dict[str, list[_Credit]] = defaultdict(list)
         self.tunes: dict[str, dict[str, tuple[str, ...]]] = defaultdict(dict)
         self.writers: dict[str, set[str]] = defaultdict(set)
@@ -122,9 +124,13 @@ class _Graph:
         self.owned_artists: set[str] = set()
         with library.connection() as conn:
             for row in conn.execute("SELECT id, name FROM entities"):
-                self.names[row["id"]] = row["name"]
+                self.names[row["id"]] = _plain(row["name"])
                 self.known[row["id"]].add(row["name"])
-            for row in conn.execute("SELECT entity_id, name FROM entity_names"):
+            # Usual names only: how one record credited somebody may be a wrong tag.
+            for row in conn.execute(
+                "SELECT entity_id, name FROM entity_names WHERE rank < ?",
+                (int(NameRank.ALSO),),
+            ):
                 self.known[row["entity_id"]].add(row["name"])
             rows = conn.execute(
                 "SELECT source_id, target_id, relationship_type, role, origin, attributes "
@@ -137,6 +143,8 @@ class _Graph:
                 self.artists[source].add(target)
                 if row["origin"] == "beets":
                     self.owned_artists.add(target)
+                elif row["origin"] == ORIGIN:
+                    self.listing[source].update(_tracks(row["attributes"]))
             elif row["origin"] != ORIGIN:
                 continue
             elif kind == "includes_work":
@@ -174,7 +182,16 @@ def _credit(person: str, row: Any) -> _Credit:
     whole = tuple(
         name for name in sorted(qualifiers) if set(qualifiers[name]) >= set(tracks)
     )
-    return _Credit(person, row["role"], tracks, whole)
+    return _Credit(person, _plain(row["role"]), tracks, whole)
+
+
+def _plain(text: str) -> str:
+    """Text from outside, safe on one line of a note: no line break, no comment or link mark."""
+    text = " ".join(text.split())
+    for mark, harmless in (("%%", "% %"), ("[[", "[ ["), ("]]", "] ]")):
+        while mark in text:
+            text = text.replace(mark, harmless)
+    return text
 
 
 def _is_music(role: str) -> bool:
@@ -201,20 +218,21 @@ class _Links:
                 self.on[person].add(album)
             for tune in graph.tunes.get(album, ()):
                 self.shared[tune].add(album)
-        self.targets, self.refused = self._people(notes, reserved)
-        taken = {target.casefold() for target in self.targets.values()} | reserved
-        taken |= {note.path.stem.casefold() for note in notes}
-        titles = Counter(
-            _clean(graph.names[tune]).casefold()
-            for tune, found in self.shared.items()
-            if len(found) > 1
-        )
+        stems = {n.path.stem.casefold() for n in notes if n.kind != "person"}
+        self.targets, self.refused = self._people(notes, reserved | stems)
+        # A tune must not be mistaken for anything the owner's notes name or link.
+        taken = {normalize_name(target) for target in self.targets.values()}
+        taken |= {normalize_name(name) for name in reserved}
+        for note in notes:
+            taken.add(normalize_name(note.path.stem))
+            taken.update(normalize_name(text) for text in _LINK.findall(note.own_text))
+        shared = sorted(tune for tune, found in self.shared.items() if len(found) > 1)
+        titles = Counter(normalize_name(_clean(graph.names[tune])) for tune in shared)
         self.tunes = {
             tune: _clean(graph.names[tune])
-            for tune, found in self.shared.items()
-            if len(found) > 1
-            and titles[_clean(graph.names[tune]).casefold()] == 1
-            and _clean(graph.names[tune]).casefold() not in taken
+            for tune in shared
+            if titles[key := normalize_name(_clean(graph.names[tune]))] == 1
+            and key not in taken
         }
 
     def _people(
@@ -222,11 +240,7 @@ class _Links:
     ) -> tuple[dict[str, str], dict[str, str]]:
         """Where the link of each person goes, and why some names get none."""
         graph = self.graph
-        bearers: dict[str, set[str]] = defaultdict(set)
-        for person in self.on:
-            for name in graph.known[person]:
-                bearers[normalize_name(name)].add(person)
-        # A name the owner already links is where the link goes: one artist, one note.
+        # What the owner already links, under every spelling of it.
         written: dict[str, Counter[str]] = defaultdict(Counter)
         for note in notes:
             texts = (
@@ -235,33 +249,36 @@ class _Links:
                 else [n for key in ("artist", *CONTRIBUTORS) for n in note.links(key)]
             )
             for text in texts:
-                found = bearers.get(normalize_name(text), set())
-                if len(found) == 1:
-                    written[next(iter(found))][text] += 1
+                written[normalize_name(text)][text] += 1
         wanted: dict[str, list[tuple[str, str]]] = defaultdict(list)
-        for person, albums in self.on.items():
-            owners = written.get(person) or Counter()
-            if not (owners or person in graph.owned_artists or len(albums) > 1):
+        for person in sorted(self.on):
+            owners: Counter[str] = Counter()
+            for name in graph.known[person]:
+                owners.update(written.get(normalize_name(name), ()))
+            leads = person in graph.owned_artists or len(self.on[person]) > 1
+            if not (owners or leads):
                 continue
+            # A name the owner already links is where the link goes: one artist, one note.
             target = min(
                 owners or [_clean(graph.names[person])],
                 key=lambda text: (-owners[text], text),
             )
-            wanted[target.casefold()].append((person, target))
+            wanted[normalize_name(target)].append((person, target))
         targets: dict[str, str] = {}
         refused: dict[str, str] = {}
-        for key, found in wanted.items():
-            name = graph.names[found[0][0]]
-            if key in reserved:
-                refused[name] = "a note outside the music folder"
-                continue
+        for found in wanted.values():
             found.sort(key=lambda item: (-len(self.on[item[0]]), item[0]))
+            person, target = found[0]
+            name = graph.names[person]
+            if target.casefold() in reserved:
+                refused[name] = "another note bears this name"
+                continue
             if len(found) > 1:
                 refused[name] = f"{len(found)} artists"
                 # As many albums each: a link would say they are one person.
-                if len(self.on[found[0][0]]) == len(self.on[found[1][0]]):
+                if len(self.on[person]) == len(self.on[found[1][0]]):
                     continue
-            targets[found[0][0]] = found[0][1]
+            targets[person] = target
         return targets, refused
 
     def person(self, person: str) -> str:
@@ -288,9 +305,11 @@ def _clean(name: str) -> str:
 
 def credits_text(album: str, graph: _Graph, links: _Links) -> str | None:
     """The credits of an album as they are written in its note, or None without any."""
-    everything = {t for c in graph.credits.get(album, ()) for t in c.tracks}
-    everything |= {t for found in graph.tunes.get(album, {}).values() for t in found}
-    discs = {track.split(".")[0] for track in everything}
+    credited = {t for c in graph.credits.get(album, ()) for t in c.tracks}
+    credited |= {t for found in graph.tunes.get(album, {}).values() for t in found}
+    # The album's own track list, or what is credited when MusicBrainz named no artist.
+    everything = graph.listing.get(album) or credited
+    discs = {track.split(".")[0] for track in everything | credited}
 
     def where(tracks: tuple[str, ...]) -> str:
         if not tracks or set(tracks) >= everything:
@@ -420,7 +439,11 @@ class NoteCredits:
                 if known and known.hash == block_hash(block):
                     plan.same += 1
                 else:
-                    text = _with_credits(note, block)
+                    try:
+                        text = _with_credits(note, block)
+                    except NoteError as error:
+                        skipped["cannot be written"].append(f"{place}: {error}")
+                        continue
                     plan.changes.append(Change(note, place, block, text, known is None))
         plan.skipped = dict(skipped)
         return plan
@@ -457,9 +480,5 @@ class NoteCredits:
 
 def _with_credits(note: Note, block: str) -> str:
     text = with_ai_block(note, BLOCK, SOURCES, block, before=HEADING)
-    if note.blocks:
-        return text
-    # The first generated block: the note is no longer the owner's alone.
-    end = _HEADER_END.search(text, 3)
-    header = text[: end.start()] if end else ""
-    return _ORIGIN.sub(r"\1mixed\2", header, count=1) + text[len(header) :]
+    # With its first generated block, the note is no longer the owner's alone.
+    return text if note.blocks else with_header_value(text, "origin", "human", "mixed")

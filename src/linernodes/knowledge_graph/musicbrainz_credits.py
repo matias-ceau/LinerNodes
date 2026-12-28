@@ -258,18 +258,19 @@ def release_graph(asked: str, answer: dict[str, Any], data: GraphData) -> None:
             release_date=parse_date(answer.get("date")),
         )
     )
+    tracks = _tracks(answer)
     for found in credit:
         artist = _artist(found.get("artist"), data)
         if artist:
-            data.link(
-                make_relationship(
-                    album, artist, RelationshipType.PERFORMED_BY, ORIGIN, reference
-                )
+            link = make_relationship(
+                album, artist, RelationshipType.PERFORMED_BY, ORIGIN, reference
             )
+            # Every track of the release: a credit can then be told from a whole album.
+            link.attributes = {"tracks": [position for position, _ in tracks]}
+            data.link(link)
     _genres(answer.get("release-group") or {}, album, reference, data)
     _genres(answer, album, reference, data)
 
-    tracks = _tracks(answer)
     people, works = _Credits(), _Credits()
     performed: dict[tuple[str, str], set[str]] = defaultdict(set)
     for position, recording in tracks:

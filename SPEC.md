@@ -90,17 +90,18 @@ Also played on other albums here: [[Chameleon]].
 ```
 
 - The markers are the ones step 1 defined. Obsidian hides them in reading view.
-- **Musicians:** one line per person, the album's own artists first, then those on the most tracks. Roles are MusicBrainz's words. Track numbers follow a role only when it does not cover the whole album. `guest` or `additional` is said when it holds for the whole role.
+- **Musicians:** one line per person, the album's own artists first, then those on the most tracks. Roles are MusicBrainz's words. Track numbers follow a role only when it does not cover the whole album: every track of MusicBrainz's own track list, not only the tracks that carry a credit. `guest` or `additional` is said when it holds for the whole role.
 - **Written by:** the writers of the album's tunes.
 - **Production:** producers, engineers, mixing, mastering, remixers, programming. Always plain text, never links.
 - **Shared tunes:** only the tunes also played on another noted album.
 - Photography, design, liner notes and legal credits stay in the graph and out of the note.
 - A part with nothing to say is left out. A note whose album has no credit gets no block.
 - The same graph always gives the same text, whatever the order it was filled in.
+- A name or a role from MusicBrainz is written on one line: line breaks become a space, and `%%`, `[[` and `]]` are written apart (`% %`), so no name can end the block or make a link of its own.
 
 ### Where it goes
 
-Just before the `# notes` heading, so the owner's own text stays last. In the 8 notes without that heading, at the end. Once written, the block stays where it is, even if the owner moves it.
+Just before the `# notes` heading, so the owner's own text stays last. The heading is a line of the owner's text: not a comment of the header, not a line of another generated block, not quoted code. In the 8 notes without that heading, at the end. Once written, the block stays where it is, even if the owner moves it.
 
 ### When a name is a link
 
@@ -114,9 +115,9 @@ Otherwise the name is plain text.
 
 The link goes where the owner's links already go, and shows the artist's name: `[[Arvo Part|Arvo Pärt]]`. One artist stays one dot in Obsidian's graph.
 
-When several artists would share a link, the one on the most albums keeps it and the others are plain text. With as many albums each, nobody gets it. A name that is also a note elsewhere in the vault is plain text. `notes check` lists these names.
+When several artists would share a link, the one on the most albums keeps it and the others are plain text. With as many albums each, nobody gets it. Two names that differ only by case, accents or punctuation are one name here, as they are for the notes reader. A name borne by another note, an album note or a note elsewhere in the vault, is plain text. `notes check` lists these names.
 
-A tune is a link when it is on two noted albums or more, and its title is not also another shared tune, a person or a note.
+A tune is a link when it is on two noted albums or more, and its title is not also another shared tune, a person, a note or anything the owner's notes link.
 
 A name with characters a file name refuses is linked the way the owner already names such files, and shown as it is: `[[Richard _Pistol_ Allen|Richard "Pistol" Allen]]`.
 
@@ -129,7 +130,7 @@ The graph keeps every name an artist is known under, with where it comes from. T
 3. MusicBrainz's sort name turned around (`Takada, Midori` gives `Midori Takada`);
 4. any other name, the most used first.
 
-A name used on one record (`Rich`, `Mr. Lif on a MiniDisc mic`) is the artist's name only when nothing else is known. A link in a note finds its artist under any of these names. `knowledge related` and the notes show the same name.
+A name used on one record (`Rich`, `Mr. Lif on a MiniDisc mic`) is the artist's name only when nothing else is known. A link in a note finds its artist under any of the first three: how one record credited somebody finds nobody, a wrong tag would hand the link to somebody else. `knowledge related` and the notes show the same name.
 
 Tried on a copy of the graph: 339 artists change name. `Rich` becomes `Richard D. James`, `Ghostface` becomes `Ghostface Killah`, `Kanye West` becomes `Ye`.
 
@@ -148,8 +149,9 @@ The notes reader ignores generated blocks. What MusicBrainz said must not come b
 - When the credits of an album change, its block is replaced, as long as its hash still matches.
 - A block edited by a human becomes human text. It is never touched again, and `notes check` lists it.
 - When an album loses its credits or leaves the library, its block stays and is reported. The program never removes a block.
-- The first block in a note turns `origin: human` into `origin: mixed`. Any other value is left as it is.
-- A note that cannot be written (changed meanwhile, malformed, conflict) is skipped and reported. The others are written.
+- The first block in a note turns `origin: human` into `origin: mixed`, in the field the reader sees: the first `origin` of the header, quoted or not. Any other value is left as it is.
+- A note that cannot be written (changed meanwhile, malformed, conflict, or a link whose place would break the block) is skipped and reported. The others are written.
+- `database rebuild` gives back the same names, also without the kept MusicBrainz answers.
 
 ### Commands
 
@@ -172,6 +174,7 @@ linernodes notes check                      also: edited blocks, names without a
 - A name becomes a link in 30 notes because a new album arrives: 30 notes are updated at the next `--apply`, and the plan says so first.
 - Syncthing delivers a newer version of a note between reading and writing: the write is abandoned for that note.
 - Windows line ends in a note: the block uses them too.
+- The owner only adds or removes blank space at the very start or end of the block: this is not seen as an edit (the step 1 hash ignores it), and the next change of the credits replaces the block.
 
 ## Done when
 

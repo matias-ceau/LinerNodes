@@ -341,7 +341,7 @@ def test_the_notes_name_nobody(notes, library):
     assert not notes.graph_data(db).names
 
 
-def test_a_link_finds_its_artist_under_any_name(notes, library):
+def test_a_link_finds_its_artist_under_any_usual_name(notes, library):
     db = library(album="Other")
     imported(notes)
     graph = KnowledgeGraphDB(db.db_path)
@@ -350,7 +350,7 @@ def test_a_link_finds_its_artist_under_any_name(notes, library):
         EntityFactory.create_artist("Ronald Carter", id="artist:rc", mbid="rc")
     )
     known.name(carter, "Ronald Carter", NameRank.REFERENCE)
-    known.name(carter, "Ron Carter", NameRank.ALSO)
+    known.name(carter, "Ron Carter", NameRank.LIBRARY)
     graph.replace_origin("musicbrainz", known)
 
     graph.replace_origin("note", notes.graph_data(db))
@@ -364,3 +364,21 @@ def test_a_link_finds_its_artist_under_any_name(notes, library):
         "added": 0,
         "removed": 0,
     }
+
+
+def test_how_one_record_credited_somebody_finds_nobody(notes, library):
+    # A wrong tag on one track must not hand the owner's link to somebody else.
+    db = library(album="Other")
+    imported(notes)
+    graph = KnowledgeGraphDB(db.db_path)
+    known = GraphData()
+    other = known.add_entity(
+        EntityFactory.create_artist("Somebody Else", id="artist:se", mbid="se")
+    )
+    known.name(other, "Somebody Else", NameRank.REFERENCE)
+    known.name(other, "Ron Carter", NameRank.ALSO)
+    graph.replace_origin("musicbrainz", known)
+
+    graph.replace_origin("note", notes.graph_data(db))
+    assert graph.get_entity("artist:name:roncarter") is not None
+    assert not graph.get_relationships(other)
