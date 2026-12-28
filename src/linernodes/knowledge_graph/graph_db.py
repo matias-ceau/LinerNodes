@@ -100,7 +100,6 @@ _DATES = {
 class NameRank(IntEnum):
     """How much a name counts when an artist is known under several. The lowest wins."""
 
-    OWNER = 0  # written by the owner in their notes
     REFERENCE = 1  # MusicBrainz's own name for the artist
     LIBRARY = 2  # what the library most often calls them
     DERIVED = 3  # worked out from a sort name

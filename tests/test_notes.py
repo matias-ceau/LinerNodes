@@ -334,18 +334,14 @@ def test_record_keeps_the_original_state(notes, vault):
 # Names
 
 
-def test_the_owner_names_the_artists(notes, library):
+def test_the_notes_name_nobody(notes, library):
+    # A link is a file name, often without accents: it is not how an artist is called.
     db = library(album="Other")
     imported(notes)
-    names = notes.graph_data(db).names
-    assert names[f"artist:{ARTIST}", "Friends"][0] == NameRank.OWNER
-    # Nobody else knows Ron Carter here: he is his name, and there is nothing to choose.
-    assert [entity for entity, _ in names] == [f"artist:{ARTIST}"]
+    assert not notes.graph_data(db).names
 
 
-def test_an_artist_is_found_under_any_name_and_called_as_the_owner_writes(
-    notes, library
-):
+def test_a_link_finds_its_artist_under_any_name(notes, library):
     db = library(album="Other")
     imported(notes)
     graph = KnowledgeGraphDB(db.db_path)
@@ -356,14 +352,15 @@ def test_an_artist_is_found_under_any_name_and_called_as_the_owner_writes(
     known.name(carter, "Ronald Carter", NameRank.REFERENCE)
     known.name(carter, "Ron Carter", NameRank.ALSO)
     graph.replace_origin("musicbrainz", known)
-    assert graph.get_entity(carter).name == "Ronald Carter"
 
     graph.replace_origin("note", notes.graph_data(db))
-    assert graph.get_entity(carter).name == "Ron Carter"
     assert graph.get_entity("artist:name:roncarter") is None
+    assert graph.get_entity(carter).name == "Ronald Carter"
+    assert "contributor" in {
+        r.relationship_type.value for r in graph.get_relationships(carter)
+    }
     # Read again, the notes say the same.
     assert graph.replace_origin("note", notes.graph_data(db)) == {
         "added": 0,
         "removed": 0,
     }
-    assert graph.get_entity(carter).name == "Ron Carter"

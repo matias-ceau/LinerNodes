@@ -156,6 +156,17 @@ class SyncService:
         waiting = len(service.pending().releases)
         if waiting:
             parts.append(f"{waiting} albums wait for linernodes enrich")
+        # The notes were read before the credits: somebody they name may only be known now.
+        if self.notes.notes_dir.is_dir():
+            with closing(KnowledgeGraphDB(self.db_path)) as graph:
+                moved = graph.replace_origin(
+                    NOTE_ORIGIN, self.notes.graph_data(self.library.db)
+                )
+            if moved["added"] or moved["removed"]:
+                self.library.invalidate_graph_cache()
+                parts.append(
+                    f"notes read again: {moved['added']} links added, {moved['removed']} removed"
+                )
         return "; ".join(parts) or "nothing to add"
 
     # Rebuild

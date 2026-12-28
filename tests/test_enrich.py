@@ -799,3 +799,28 @@ def test_history_notes_and_beets_are_not_touched(
     with sqlite3.connect(default_lookups_path()) as conn:
         kept = conn.execute("SELECT COUNT(*) FROM answers WHERE found").fetchone()[0]
     assert kept == 3
+
+
+def test_one_sync_is_enough_for_a_note_to_find_a_credited_musician(service, home):  # noqa: F811
+    # Only MusicBrainz knows who George Coleman is, and the notes are read before it speaks.
+    note = home / "dump/music/albums/Maiden Voyage.md"
+    note.parent.mkdir(parents=True)
+    note.write_text(
+        "---\nntype: album\ntitle: Maiden Voyage\nalbumartist: Herbie Hancock\n---\n"
+        "**artist**:: [[Herbie Hancock]]\n**personnel**:: [[George Coleman]]\n"
+    )
+    service.run()
+
+    def named_in_the_note() -> set[str]:
+        with closing(KnowledgeGraphDB()) as graph:
+            rows = graph.conn.execute(
+                "SELECT target_id FROM relationships WHERE origin = 'note' AND relationship_type = 'contributor'"
+            )
+            return {row[0] for row in rows}
+
+    for build in (SyncService().rebuild, SyncService().sync_notes):
+        build()
+        assert SyncService().sync_credits().startswith("musicbrainz: 0 links added")
+        assert named_in_the_note() == {f"artist:{GC}"}
+    with closing(KnowledgeGraphDB()) as graph:
+        assert graph.get_entity("artist:name:georgecoleman") is None

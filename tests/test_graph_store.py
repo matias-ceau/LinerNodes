@@ -170,22 +170,19 @@ def test_the_strongest_name_is_the_name_of_the_artist(graph):
         "musicbrainz", named("musicbrainz", "Richard D. James", NameRank.REFERENCE)
     )
     assert name_of(graph) == "Richard D. James"
-    graph.replace_origin("note", named("note", "Aphex", NameRank.OWNER))
-    assert name_of(graph) == "Aphex"
 
     # The origins come again in any order: the name does not move.
     graph.replace_origin("beets", named("beets", "Rich", NameRank.LIBRARY))
-    assert name_of(graph) == "Aphex"
-
-    graph.replace_origin("note", GraphData())
     assert name_of(graph) == "Richard D. James"
+
+    graph.replace_origin("musicbrainz", GraphData())
+    assert name_of(graph) == "Rich"
 
 
 def test_between_two_names_of_one_strength_the_most_used_wins(graph):
-    data = named("note", "Bill Evans Trio", NameRank.OWNER)
-    for _ in range(3):
-        data.name("artist:x", "Bill Evans", NameRank.OWNER)
-    graph.replace_origin("note", data)
+    data = named("beets", "Bill Evans Trio", NameRank.LIBRARY)
+    data.name("artist:x", "Bill Evans", NameRank.LIBRARY, uses=3)
+    graph.replace_origin("beets", data)
     assert name_of(graph) == "Bill Evans"
 
 
