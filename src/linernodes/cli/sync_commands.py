@@ -14,6 +14,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from ..knowledge_graph.note_credits import NO_CREDITS
 from ..services.sync_service import SyncService
 
 
@@ -125,12 +126,57 @@ def notes_import(write: bool) -> None:
             click.echo("Nothing written. Add --apply to copy.")
 
 
+@notes.command("credits")
+@click.option("--apply", "write", is_flag=True, help="Write the blocks.")
+@click.option("--album", default="", help="Only the notes whose name contains this.")
+@click.option(
+    "--show",
+    default=None,
+    help="Print the block of the notes whose name contains this.",
+)
+def notes_credits(write: bool, album: str, show: str | None) -> None:
+    """Write who is on each record into its note, from what MusicBrainz says.
+
+    Without --apply, only says what would be written.
+    """
+    with _clear_errors():
+        credits = SyncService().note_credits
+        plan = credits.plan(album if show is None else show)
+        if show is not None:
+            for place, block in plan.blocks.items():
+                click.echo(f"{place}\n\n{block}\n")
+            return
+        new = sum(change.new for change in plan.changes)
+        click.echo(
+            f"To write: {len(plan.changes)} notes ({new} new, {len(plan.changes) - new} updated)"
+        )
+        click.echo(f"Up to date: {plan.same}")
+        written = credits.apply(plan) if write else None
+    for kind, found in plan.skipped.items():
+        click.echo(f"Skipped, {kind} ({len(found)})")
+        for item in found:
+            click.echo(f"  {item}")
+    if written is not None:
+        click.echo(f"Written: {written} notes")
+        if written != len(plan.changes):
+            raise click.exceptions.Exit(1)
+    elif plan.changes:
+        click.echo("Nothing written. Add --apply to write.")
+
+
 @notes.command("check")
 def notes_check() -> None:
     """List malformed notes, conflicts and albums missing from the library."""
     with _clear_errors():
         service = SyncService()
         problems = service.notes.check(service.library.db)
+        credits = service.note_credits
+        left = credits.plan().skipped.get(NO_CREDITS, [])
+        if left:
+            problems["blocks whose album has no credits any more"] = left
+        unlinked = credits.names_without_link()
+        if unlinked:
+            problems["names without a link"] = unlinked
     for kind, found in problems.items():
         click.echo(f"{kind} ({len(found)})")
         for item in found:

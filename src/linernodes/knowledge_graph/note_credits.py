@@ -30,6 +30,7 @@ BLOCK = "credits"
 SOURCES = "musicbrainz"
 ORIGIN = "musicbrainz"
 HEADING = "# notes"  # the owner's own words come after the credits
+NO_CREDITS = "no credits any more, block left as it is"
 
 # Roles as MusicBrainz words them. Whatever is in neither list is music: instruments,
 # voices, conducting, arranging.
@@ -404,7 +405,7 @@ class NoteCredits:
                 skipped["edited by a human, left alone"].append(place)
             elif block is None:
                 if known:
-                    skipped["no credits any more, block left as it is"].append(place)
+                    skipped[NO_CREDITS].append(place)
             else:
                 plan.blocks[place] = block
                 if known and known.hash == block_hash(block):

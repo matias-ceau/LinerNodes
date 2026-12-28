@@ -13,6 +13,7 @@ from linernodes.knowledge_graph.graph_db import (
 from linernodes.knowledge_graph.lookups import LookupStore, default_lookups_path
 from linernodes.knowledge_graph.models import EntityFactory, RelationshipType
 from linernodes.knowledge_graph.musicbrainz_integration import MusicBrainzIntegration
+from linernodes.knowledge_graph.note_credits import NoteCredits
 from linernodes.knowledge_graph.polite_client import ServiceError
 from linernodes.services.enrich_service import EnrichService
 from linernodes.services.sync_service import SyncService
@@ -824,3 +825,84 @@ def test_one_sync_is_enough_for_a_note_to_find_a_credited_musician(service, home
         assert named_in_the_note() == {f"artist:{GC}"}
     with closing(KnowledgeGraphDB()) as graph:
         assert graph.get_entity("artist:name:georgecoleman") is None
+
+
+def test_the_credits_commands(service, home):  # noqa: F811
+    note = home / "dump/music/albums/Maiden Voyage.md"
+    note.parent.mkdir(parents=True)
+    text = (
+        "---\nntype: album\ntitle: Maiden Voyage\nalbumartist: Herbie Hancock\n---\n"
+        "**artist**:: [[Herbie Hancock]]\n\n# notes\nMine.\n"
+    )
+    note.write_text(text)
+    service.run()
+    assert "1 notes wait for linernodes notes credits" in run("sync", code=1)
+
+    output = run("notes", "credits")
+    assert "To write: 1 notes (1 new, 0 updated)" in output
+    assert "Nothing written. Add --apply to write." in output
+    assert note.read_text() == text
+    assert "To write: 0 notes" in run("notes", "credits", "--album", "nothing like it")
+
+    output = run("notes", "credits", "--show", "maiden")
+    assert "albums/Maiden Voyage.md" in output
+    assert "- Ron Carter: bass" in output
+    assert "Written by [[Herbie Hancock]]." in output
+    assert note.read_text() == text
+
+    assert "Written: 1 notes" in run("notes", "credits", "--apply")
+    written = note.read_text()
+    assert "- Ron Carter: bass" in written and written.endswith("# notes\nMine.\n")
+    output = run("notes", "credits", "--apply")
+    assert "To write: 0 notes" in output and "Up to date: 1" in output
+    assert note.read_text() == written
+    output = run("sync", code=1)
+    assert "wait for linernodes notes credits" not in output
+    assert "notes: 0 links added, 0 removed" in output
+    assert note.read_text() == written
+
+
+def test_a_note_that_cannot_be_written_makes_the_command_fail(
+    service,
+    home,  # noqa: F811
+    monkeypatch,
+):
+    note = home / "dump/music/albums/Maiden Voyage.md"
+    note.parent.mkdir(parents=True)
+    note.write_text(
+        "---\nntype: album\ntitle: Maiden Voyage\nalbumartist: Herbie Hancock\n---\n"
+    )
+    service.run()
+    plan = NoteCredits.plan
+
+    def plan_then_edit(self, only=""):
+        found = plan(self, only)
+        note.write_text(note.read_text() + "Written meanwhile.\n")
+        return found
+
+    monkeypatch.setattr(NoteCredits, "plan", plan_then_edit)
+    output = run("notes", "credits", "--apply", code=1)
+    assert "Written: 0 notes" in output
+    assert "Maiden Voyage.md changed since it was read" in output
+    assert "ai:begin" not in note.read_text()
+
+
+def test_notes_check_tells_what_the_credits_leave_aside(service, home):  # noqa: F811
+    note = home / "dump/music/albums/Maiden Voyage.md"
+    note.parent.mkdir(parents=True)
+    note.write_text(
+        "---\nntype: album\ntitle: Maiden Voyage\nalbumartist: Herbie Hancock\n---\n"
+    )
+    (home / "dump/.obsidian").mkdir()
+    (home / "dump/Herbie Hancock.md").write_text("Somebody else.")
+    service.run()
+    run("notes", "credits", "--apply")
+    with closing(KnowledgeGraphDB()) as graph:
+        graph.replace_origin("musicbrainz", GraphData())
+    output = run("notes", "check")
+    assert "blocks whose album has no credits any more (1)" in output
+    assert "albums/Maiden Voyage.md" in output
+    run("sync", code=1)
+    output = run("notes", "check")
+    assert "names without a link (1)" in output
+    assert "Herbie Hancock (a note outside the music folder)" in output
