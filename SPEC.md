@@ -1,176 +1,192 @@
-# SPEC: Step 2a, credits and artist links
+# SPEC: Step 2b, credits in the album notes
 
-Status: APPROVED on 2026-12-27.
-Date: 2026-12-27
-Previous step: `docs/specs/step-1-foundations.md` (done, merged into `main`).
+Status: DRAFT, waiting for approval.
+Date: 2026-12-28
+Previous step: `docs/specs/step-2a-enrichment.md` (done, merged into `main`).
 
 ## Why
 
-The graph knows what the owner has, but little about who made it. Today an album links to its main artist, its label and its genres. It does not say that Bennie Maupin plays bass clarinet on *Head Hunters*, that Herbie Hancock was in the Miles Davis Quintet, or that two albums share a standard.
+Step 2a put the credits in the graph: who plays what on which album, who wrote which tune. They are only visible through `linernodes knowledge related`. The owner looks at their music in Obsidian, where an album note links to its main artist and little else.
 
-Those links are what the radio will walk along: same sideman, same band, same tune, teacher and student. Step 2a brings them in from MusicBrainz and Wikidata.
+Step 2b writes the credits into the album notes, as links. Obsidian's graph then joins two albums through the musicians and the tunes they share, and each note says who is on the record.
 
-Step 2 is split in three, each with its own spec:
-
-- **2a (this spec):** credits and artist links, stored in the graph.
-- **2b:** make them visible: a generated credits block in the album notes, so the Obsidian graph connects albums through their musicians, and a useful graph view.
-- **2c:** AI completion of notes, with sources.
+This is the first time the program writes inside the owner's notes.
 
 ## Goals
 
-1. Every album with a MusicBrainz ID gets its credits: who plays what, on which tracks, who composed, produced and recorded.
-2. Every main artist gets their links to other artists: bands, teachers, collaborations, family.
-3. Influences and teachers known to Wikidata are in the graph.
-4. Every answer from these services is kept as received. Rebuilding `music.db` needs no network.
-5. The services' rules are respected without the owner having to think about them.
+1. Each album note with credits in the graph gets one generated block: musicians and their instruments, writers, production, shared tunes.
+2. A name is a link only when it leads somewhere. The graph in Obsidian gains connections, not clutter.
+3. Human text stays byte for byte as it is.
+4. The block follows the data: it is updated when the credits change, and left alone for good once a human has edited it.
+5. Each artist is written under one name, the one the owner already uses.
 
 ## Non-goals
 
-- No change to any note. Step 2b writes the credits block.
-- No AI call.
-- No credits for music that is only listened to (Spotify). It needs the ListenBrainz export first, and ListenBrainz often attaches a listen to an arbitrary release. It gets its own decision before the radio.
-- No new node for each track. Track detail is kept on the links.
-- No correction of beets tags. Wrong tags are reported, not fixed.
+- No new note. Musicians without a note are links to notes that do not exist yet, which Obsidian shows in its graph.
+- No block in the people notes. Bands, teachers and influences of an artist come with step 2c, with text and sources. Measured: only 54 of the 105 people notes point to exactly one artist, and their links are mostly a list of line-ups.
+- No AI call. The block is built from the kept MusicBrainz answers, the same way at each run.
+- No change to LinerNodes' own graph explorer. The graph view of this step is Obsidian's.
+- No change to Obsidian's settings.
+- No correction of the fields a human wrote (`personnel::`, `composer::`).
 
 ## Must never happen
 
-- More than one request per second to MusicBrainz, or a retry loop that ignores its refusals.
-- A request without a contact in the `User-Agent`.
-- Two artists with different MusicBrainz IDs merged because of a name.
-- A kept answer deleted or replaced by a failed or partial one.
-- `database rebuild`, `sync` or a test making a network request.
-- A note, the beets library or `history.db` modified.
+- A byte changed outside the generated block, the blank line that separates it, and the value of the `origin` field.
+- A block edited by a human is overwritten or removed.
+- A note is written when it changed since it was read, when it has a malformed block, or when it is a Syncthing conflict file.
+- A link that points to someone else: two people with the same name behind one link.
+- A file created or deleted in the vault.
+- A network request.
+- The archive `~/PKM/notes`, the beets library, `history.db` or `lookups.db` modified.
+- Notes written without `--apply`.
 
 ## Approaches
 
 | Approach | Trade-off |
 |---|---|
-| **MusicBrainz and Wikidata web services, with every answer kept locally (recommended)** | About an hour for the first run, in the background, resumable. Later runs only ask for new albums. |
-| Download the MusicBrainz database dump | No rate limit, but tens of gigabytes to hold 850 albums. |
-| Credits written by an AI from general knowledge | Fast, but unsourced and wrong often enough to spoil the graph. |
+| **Links only for names that lead somewhere (recommended)** | Every link in the graph is a real connection: about 1,240 names, nearly all on two notes or more. A name can become a link in an older note when a new album arrives. |
+| A link for every credited person | Each note depends only on its own album. About 3,100 musicians credited once become isolated dots around their album. |
+| A note created for each musician | Lets Obsidian hide what has no note. Adds about 1,200 files to a vault that also holds unrelated notes. |
+
+A link to someone credited on one album carries nothing the plain name does not: it has one backlink, the note it is in.
 
 ## Findings that shape the design
 
-Measured on 2026-12-27.
+Measured on 2026-12-28, reading only.
 
-- 850 albums and 1,391 artists in the graph have a MusicBrainz ID.
-- One request per album returns everything needed. *Head Hunters*: 6 people with instruments for each track, the producer, the composers. *Una Mas*: 7 people, including Lerner and Loewe as writers of one tune.
-- One request per artist returns their links. Herbie Hancock: 15 bands, 1 teacher, 2 students, 2 collaborations, and his Wikidata ID.
-- MusicBrainz allows one request per second and requires a contact. It refused 9 times while answering 6 requests, because the whole service was busy. The import must wait and retry calmly.
-- Wikidata knows 1,038 of the 1,391 artists. It gives 291 influences for only 65 of them (70 point to an artist already in the library), and 105 teacher links for 49. All of it comes back in 4 requests.
-- Wikidata influences are too thin to carry the radio. The dense links are the MusicBrainz credits. Richer influences will come from sourced text in step 2c.
-- The existing `MusicBrainzIntegration` imports one release by hand and keeps no copy of the answer.
+- 842 album notes, 762 match an album of the library, 614 would get a block. 80 notes describe albums that are not in the library, 148 albums have no usable credit.
+- A block has 9 lines at the median, 97 at most (a compilation).
+- 3,860 people are credited on these albums. 753 of them on two albums or more.
+- The hubs are technical: Rudy van Gelder is on 48 albums, Alfred Lion on 25. As links they would tie half the jazz shelf together for no musical reason.
+- 267 tunes are played on two noted albums or more.
+- 17 names are borne by several artists (Bill Evans the pianist and the saxophonist, three Tony Williams).
+- 24 names hold characters a file name refuses (`?uestlove`, `Richard "Pistol" Allen`).
+- 104 artists do not have the name MusicBrainz gives them. Some are right for the owner (`Midori Takada`, where MusicBrainz says `高田みどり`). Others are how one record credited them: Richard D. James is called `Rich` on 35 albums, most of them by Aphex Twin, because one album is signed "Mike & Rich".
+- 834 of the 842 notes have a `# notes` heading, after `# data` and `# tracklist`.
+- No note has a generated block yet, none is malformed, all use Unix line ends.
+- Obsidian's graph is on its default settings in `brain-dump`: links to notes that do not exist are shown.
 
 ## Design
 
-### Kept answers
+### The block
 
-A third file, `~/.local/share/linernodes/lookups.db`, holds each answer from MusicBrainz and Wikidata as received, with the date and the address asked.
+Built from real data for *Head Hunters*:
 
-- It is never deleted or shortened by the program. There is no expiry.
-- An answer is replaced only when a newer complete answer has arrived.
-- "Not found" is kept too, so it is not asked again at every run, and it is reported.
-- `music.db` is built from it. At rebuild, links of origin `musicbrainz` and `wikidata` are read again from the kept answers. An origin with no kept answer at all is carried over as before, and so are the links written without a kept answer (they name no reference), so a database from before this step loses nothing.
+```markdown
+%% ai:begin id=credits sources=musicbrainz hash=0b95250972f7ab07 %%
+# credits
 
-### What is asked
+- [[Herbie Hancock]]: Rhodes piano, clavinet, synthesizer
+- [[Bill Summers]]: congas, shekere, balafon, agogô, cabasa, whistle, tambourine, percussion, surdo, gankogui
+- [[Bennie Maupin]]: soprano saxophone, tenor saxophone, bass clarinet, alto flute
+- [[Paul Jackson]]: marímbula, electric bass guitar, bass (1)
+- [[Harvey Mason]]: drums (drum set), arranger (2)
 
-| What | From | Requests |
-|---|---|---|
-| Each album with a release ID | MusicBrainz, one per album | about 850 |
-| Each main artist of an album or a track | MusicBrainz, one per artist | about 1,400 |
-| All artists with an ID, in batches | Wikidata | about 5 |
+Written by [[Herbie Hancock]], [[Paul Jackson]], [[Harvey Mason]], [[Bennie Maupin]].
+Producer: Herbie Hancock, David Rubinson.
+Also played on other albums here: [[Chameleon]].
+%% ai:end %%
+```
 
-With `--credited`, musicians found in the credits are asked too, most credited first. Without it they are in the graph with their name, ID and roles, but without their own bands and teachers.
+- The markers are the ones step 1 defined. Obsidian hides them in reading view.
+- **Musicians:** one line per person, the album's own artists first. Roles are MusicBrainz's words. Track numbers follow a role only when it does not cover the whole album.
+- **Written by:** the writers of the album's tunes.
+- **Production:** producers, engineers, mixing, mastering, remixers, programming. Always plain text, never links.
+- **Shared tunes:** only the tunes also played on another noted album.
+- Photography, design, liner notes and legal credits stay in the graph and out of the note.
+- A part with nothing to say is left out. A note whose album has no credit gets no block.
 
-An album whose ID MusicBrainz has merged into another is followed to the new one. The link to the owned copy stays.
+### Where it goes
 
-### Links added
+Just before the `# notes` heading, so the owner's own text stays last. In the 8 notes without that heading, at the end. Once written, the block stays where it is, even if the owner moves it.
 
-All with origin `musicbrainz` or `wikidata`, and the MusicBrainz or Wikidata ID as reference.
+### When a name is a link
 
-- **Album → person, `contributor`**, with a role (`piano`, `bass clarinet`, `producer`, `recording engineer`, …) and the tracks concerned. One link per person and role, not one per track.
-- **Album → work, `includes_work`**, with the tracks. A work is a tune: two albums playing *Stella by Starlight* share one node.
-- **Work → person, `contributor`**, with role `composer`, `lyricist` or `arranger`.
-- **Artist → artist:** `member_of` with dates, `taught_by`, `collaborated_with`. Other MusicBrainz links between artists (family, tribute, stage name) become `related_to` with MusicBrainz's own name as role.
-- **Artist → artist, `influenced_by` and `taught_by`** from Wikidata.
-- **Genres** MusicBrainz gives for the album and the artist, as `has_genre`.
+A musician or a writer is a link when one of these holds:
 
-Rules:
+- a people note bears their name;
+- they are an artist of an album of the library;
+- they play, arrange or write on at least two noted albums.
 
-- Identity follows step 1. People in credits come with their MusicBrainz ID, so they join the existing artist of the same ID.
-- An artist Wikidata names without a MusicBrainz ID is added by name, under the step 1 rule: attached to an existing artist only when exactly one bears that name.
-- "Various Artists" is never an artist node and never linked.
-- A recording engineer credited on 300 albums is a hub. Roles are kept exactly so that the radio and the views can ignore technical roles.
+Otherwise the name is plain text.
 
-### Reported, not fixed
+When several artists bear the same name, the one with a people note, or else the one on the most albums, keeps the link. The others are plain text. A tie gives no link to anybody. `notes check` lists these names.
 
-`linernodes enrich` ends with a short report:
+A tune is a link when it is on two noted albums or more, and its title is not also another tune, a person or a note.
 
-- albums without a MusicBrainz ID, IDs MusicBrainz does not know, and IDs that are not MusicBrainz IDs at all (never asked);
-- albums whose artist in beets is not the artist MusicBrainz gives for that release (4 known today);
-- albums with no credit at all in MusicBrainz, which the owner could add there;
-- kept answers that could not be read: they add no link, and stay kept.
+A name with characters a file name refuses is linked under a cleaned name and shown as it is: `[[Richard 'Pistol' Allen|Richard "Pistol" Allen]]`.
 
-### Contact
+### One name per artist
 
-One setting, `services.contact`, is sent to MusicBrainz, Wikidata and ListenBrainz. It is `https://github.com/matias-ceau/LinerNodes` today. `listenbrainz.contact` is still read when `services.contact` is empty. Without any contact, `enrich` refuses to start and says which setting to fill.
+The name written for an artist is, in this order:
 
-### Behaviour
+1. the name of their people note;
+2. the name the library gives them as the artist of an album;
+3. MusicBrainz's own name, or its sort name turned around when that name is not in Latin script.
 
-- `enrich` can be stopped at any time. What was answered is kept, and the next run continues.
-- A second run asks only for what is missing.
-- On a refusal (503 or 429) it waits as long as the service asks, or longer each time, and gives up on that item after a few tries. The item stays "to ask" and the run continues.
-- An answer that is not valid JSON is not kept.
-- `sync` applies the kept answers and says how many albums still wait for `enrich`. It makes no request to these two services.
-- `knowledge import-release` keeps working and stores its answer in `lookups.db`, so a rebuild keeps it.
+A name used for one track or one record (`Rich`, `Mr. Lif on a MiniDisc mic`) is never the name of the artist. The graph takes the same name, so `knowledge related` and the notes agree.
+
+### Reading
+
+The notes reader ignores generated blocks. What MusicBrainz said must not come back into the graph as if the owner had written it.
+
+### Updates
+
+- Writing happens only with `linernodes notes credits --apply`. `sync` writes no note and says how many notes wait.
+- A second run changes nothing.
+- When the credits of an album change, its block is replaced, as long as its hash still matches.
+- A block edited by a human becomes human text. It is never touched again, and `notes check` lists it.
+- When an album loses its credits or leaves the library, its block stays and is reported. The program never removes a block.
+- The first block in a note turns `origin: human` into `origin: mixed`. Any other value is left as it is.
+- A note that cannot be written (changed meanwhile, malformed, conflict) is skipped and reported. The others are written.
 
 ### Commands
 
 ```text
-linernodes enrich                    ask for what is missing, then update the graph
-linernodes enrich --credited         also ask about musicians found in the credits
-linernodes enrich --limit 100        stop after 100 requests
-linernodes enrich --refresh          ask again for what is already kept
-linernodes enrich --status           what is kept, missing, not found; no request
-linernodes knowledge related "Ron Carter" [--role bass]
+linernodes notes credits                    what would be written, and why some notes are skipped
+linernodes notes credits --apply            write the blocks
+linernodes notes credits --album "Head"     only the notes whose name contains this
+linernodes notes credits --show "Head"      print the block of one note
+linernodes notes check                      also: edited blocks, names without a link, blocks without credits
 ```
 
 ## Edge cases
 
-- The network drops in the middle of an answer: nothing is kept for that item.
-- The same person credited under two spellings on one album: one node, by ID.
-- A credit on the whole release and on each track: one link, tracks listed.
-- A credit with qualifiers (`guest`, `solo`, `additional`): kept beside the role.
-- An album present in beets twice (8 today): asked once.
-- An album that leaves beets and the notes: its answer stays in `lookups.db`, its links leave `music.db`.
-- A release with 200 tracks or a very large answer: accepted, no size limit below the service's own.
-- The clock moves backwards: pacing still leaves one second between requests.
+- Two notes for the same album (two pressings): each gets the block.
+- A note without header, or not valid UTF-8: skipped, reported.
+- A person credited under two names on one album: one line, by ID.
+- A person who is both musician and producer: linked in the musicians' line, plain in the production line.
+- The owner deletes the block: it is written again at the next `--apply`. To keep a note without block, the owner leaves the markers with their own text inside.
+- The owner renames a people note: the links of the blocks follow, Obsidian updates them, and each such block now counts as edited by a human. This is reported, not undone.
+- A name becomes a link in 30 notes because a new album arrives: 30 notes are updated at the next `--apply`, and the plan says so first.
+- Syncthing delivers a newer version of a note between reading and writing: the write is abandoned for that note.
+- Windows line ends in a note: the block uses them too.
 
 ## Done when
 
 On the owner's real data:
 
-- every album with an ID is answered or listed as not found (850 on 2026-12-27);
-- *Head Hunters* lists Bennie Maupin with `bass clarinet` and its tracks, origin `musicbrainz`;
-- `knowledge related "Ron Carter"` lists the albums he plays on, with his role;
-- two albums that share a standard are linked through its work;
-- at least 280 `influenced_by` links come from Wikidata (291 measured);
-- a second `enrich` makes no request;
-- `database rebuild` with the network cut gives the same number of links as before;
-- the four mis-tagged albums appear in the report;
-- `ruff`, `pyright` and `pytest` pass. Tests make no network request and prove the one-second pacing with a fake clock.
+- `notes credits` lists about 614 notes and changes no file (checksums of all notes identical);
+- a copy of `music/` is taken outside the vault before the first real write, and its place is told to the owner;
+- after `--apply`, each written note, with its block and the `origin` value put back, is identical to its copy;
+- the notes without block are byte for byte identical to their copy, and no file was added or removed;
+- *Head Hunters* shows Bennie Maupin with `bass clarinet` as a link, and Rudy van Gelder is a link nowhere;
+- the notes that credit Richard D. James say his name, not `Rich`;
+- a second `--apply` writes nothing;
+- `sync` and `database rebuild` give the same links as before, apart from the names corrected by this step;
+- `ruff`, `pyright` and `pytest` pass. Tests write only in temporary folders and make no network request.
 
 ## Order of work
 
-1. Kept answers (`lookups.db`) and the paced, polite client.
-2. Albums: credits, works, genres.
-3. Artists: bands, teachers, collaborations.
-4. Wikidata.
-5. `enrich`, `sync` and `rebuild` together, the report.
+1. One name per artist, in the graph.
+2. The block text for one album, from the graph.
+3. Which names are links.
+4. Placing, updating and skipping in a note, the reader ignoring blocks.
+5. Commands, `sync` and `notes check`.
 6. Real-data run and documentation.
 
-Work happens on `dev/enrichment`, with a commit at each green state.
+Work happens on `dev/note-credits`, with a commit at each green state.
 
 ## Left to the builder
 
-Table and column names, whether the existing `musicbrainzngs` dependency or the standard library makes the requests, how Wikidata is queried, retry timing, batch sizes, how track lists are written on a link.
+How roles are sorted between musicians, production and left out; the order of people and roles in a line; the wording of the plan and of the reports; module split.
