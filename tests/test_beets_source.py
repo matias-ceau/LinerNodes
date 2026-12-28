@@ -316,3 +316,15 @@ def test_the_library_says_how_it_most_often_calls_an_artist(library):
     assert names["artist:rc", "Ron Carter"][0] == NameRank.LIBRARY
     # Somebody without an ID is their name: there is nothing to choose.
     assert not [key for key in names if key[0].startswith("artist:name:")]
+
+
+def test_a_name_in_another_script_does_not_stand_before_a_readable_one(library):
+    conn = sqlite3.connect(library)
+    conn.execute("UPDATE albums SET albumartist = '吉村弘'")
+    conn.execute(
+        "UPDATE items SET artist = '吉村弘', artists = '吉村弘', mb_artistids = 'hh'"
+    )
+    conn.commit()
+    conn.close()
+    names = BeetsSource("beets_main", {"library": str(library)}).graph_data().names
+    assert names["artist:hh", "吉村弘"][0] == NameRank.ALSO

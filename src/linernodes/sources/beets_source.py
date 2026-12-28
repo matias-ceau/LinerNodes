@@ -22,7 +22,7 @@ from ..knowledge_graph.models import (
     Label,
     RelationshipType,
 )
-from ..text import normalize_name
+from ..text import is_latin, normalize_name
 from .base import LocalSource, SourceTrack, source_registry
 
 ORIGIN = "beets"
@@ -223,7 +223,9 @@ class BeetsSource(LocalSource):
             if identity in data.entities:
                 usual = artists.name(mbid)
                 for name, uses in names.items():
-                    rank = NameRank.LIBRARY if name == usual else NameRank.ALSO
+                    # A name in another script is kept, but a readable one comes first.
+                    chosen = name == usual and is_latin(name)
+                    rank = NameRank.LIBRARY if chosen else NameRank.ALSO
                     data.name(identity, name, rank, uses)
         return data
 

@@ -86,6 +86,11 @@ class Note:
     def kind(self) -> str:
         return self.header.get("ntype", "")
 
+    @property
+    def own_text(self) -> str:
+        """The note without its generated blocks: what a program wrote is not the owner's word."""
+        return _outside_blocks(self.text, self.blocks)
+
     def value(self, name: str) -> str:
         """Return a value from the header, else from the first `name:: value` line."""
         return self.header.get(name) or next(
@@ -117,15 +122,26 @@ def parse_note(path: Path, content: bytes) -> Note:
                 header.setdefault(entry[1], _unquote(entry[2] or ""))
     else:
         problem = "no header"
-    fields: dict[str, list[str]] = defaultdict(list)
-    for entry in _FIELD.finditer(text, match.end() if match else 0):
-        fields[entry[1]].append(entry[2])
     blocks: list[AiBlock] = []
     try:
         blocks = _parse_blocks(text)
     except NoteError as error:
         problem = problem or str(error)
+    own = _outside_blocks(text, blocks)
+    start = _HEADER.match(own)
+    fields: dict[str, list[str]] = defaultdict(list)
+    for entry in _FIELD.finditer(own, start.end() if start else 0):
+        fields[entry[1]].append(entry[2])
     return Note(path, content, text, header, dict(fields), blocks, problem)
+
+
+def _outside_blocks(text: str, blocks: list[AiBlock]) -> str:
+    if not blocks:
+        return text
+    inside = {n for block in blocks for n in range(block.start, block.end + 1)}
+    return "\n".join(
+        line for number, line in enumerate(text.split("\n")) if number not in inside
+    )
 
 
 def _unquote(value: str) -> str:
@@ -172,8 +188,14 @@ def _parse_blocks(text: str) -> list[AiBlock]:
     return blocks
 
 
-def with_ai_block(note: Note, block_id: str, sources: str, text: str) -> str:
-    """Return the note text with one AI block added or updated, and nothing else changed."""
+def with_ai_block(
+    note: Note, block_id: str, sources: str, text: str, before: str | None = None
+) -> str:
+    """Return the note text with one AI block added or updated, and nothing else changed.
+
+    A new block goes just before the first line that reads `before`, a blank line
+    after it, or else at the end. A block already there stays where it is.
+    """
     if note.problem:
         raise NoteError(f"{note.path.name}: {note.problem}")
     text = "\n".join(
@@ -186,8 +208,24 @@ def with_ai_block(note: Note, block_id: str, sources: str, text: str) -> str:
     new = [begin, *text.splitlines(), _END]
     known = next((block for block in note.blocks if block.id == block_id), None)
     if known is None:
-        gap = "" if note.text.endswith("\n") else ending
-        return f"{note.text}{gap}{ending}{ending.join(new)}{ending}"
+        lines = note.text.split("\n")
+        inside = {n for b in note.blocks for n in range(b.start, b.end + 1)}
+        place = next(
+            (
+                number
+                for number, line in enumerate(lines)
+                if before is not None
+                and number not in inside
+                and line.rstrip("\r") == before
+            ),
+            None,
+        )
+        if place is None:
+            gap = "" if note.text.endswith("\n") else ending
+            return f"{note.text}{gap}{ending}{ending.join(new)}{ending}"
+        mark = "\r" if ending == "\r\n" else ""
+        lines[place:place] = [line + mark for line in (*new, "")]
+        return "\n".join(lines)
     if known.edited_by_human:
         raise NoteError(f"{note.path.name}: block {block_id} was edited by a human")
     lines = note.text.split("\n")
@@ -270,7 +308,7 @@ class ObsidianNotes:
             for key in ("artist", *CONTRIBUTORS)
             for name in note.links(key)
         }
-        elsewhere = self._names_outside()
+        elsewhere = self.names_outside()
         plan = ImportPlan()
         targets: set[Path] = set()
         for note in notes:
@@ -324,7 +362,7 @@ class ObsidianNotes:
             else {}
         )
 
-    def _names_outside(self) -> dict[str, list[Path]]:
+    def names_outside(self) -> dict[str, list[Path]]:
         """Names used in the rest of the vault: `[[links]]` to them would be ambiguous."""
         vault = next(
             (p for p in self.notes_dir.parents if (p / ".obsidian").is_dir()), None
@@ -432,12 +470,8 @@ class ObsidianNotes:
         by_stem: dict[str, str] = {}
         for note in notes:
             known = matched.get(note.path)
-            title, artist, mbid = _title(note), _artist(note), note.mbid("mb_albumid")
-            identity = (
-                known.entity_id
-                if known
-                else entity_id(EntityType.ALBUM, f"{artist} {title}", mbid)
-            )
+            title, artist = _title(note), _artist(note)
+            identity = album_identity(note, known)
             year = note.value("year")
             data.add_entity(
                 Album(
@@ -515,7 +549,7 @@ class ObsidianNotes:
                         )
                     )
                 link(target, RelationshipType.RECOMMENDED_BY)
-            for tag in dict.fromkeys(_GENRE.findall(note.text)):
+            for tag in dict.fromkeys(_GENRE.findall(note.own_text)):
                 parent = None
                 for part in filter(None, tag.split("/")):
                     name = part.replace("_", " ").title()
@@ -537,6 +571,15 @@ class ObsidianNotes:
                 if parent:
                     link(parent, RelationshipType.HAS_GENRE)
         return data
+
+
+def album_identity(note: Note, known: LibraryAlbum | None) -> str:
+    """The album a note describes: the one of the library, else the one it names."""
+    if known:
+        return known.entity_id
+    return entity_id(
+        EntityType.ALBUM, f"{_artist(note)} {_title(note)}", note.mbid("mb_albumid")
+    )
 
 
 class _ArtistNames:
