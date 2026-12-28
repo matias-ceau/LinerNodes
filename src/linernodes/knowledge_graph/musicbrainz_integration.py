@@ -1,6 +1,4 @@
-import time
 from collections.abc import Iterable
-from datetime import datetime
 from typing import (
     Any,
     Protocol,
@@ -18,6 +16,7 @@ from .models import (
     Relationship,
     RelationshipType,
 )
+from .musicbrainz_credits import parse_date as _parse_date
 
 
 @runtime_checkable
@@ -28,16 +27,6 @@ class _KGDBProto(Protocol):
     def search_entities(self, query: str, entity_type: Any = None) -> Iterable[Any]: ...
 
     conn: Any
-
-
-def _parse_date(value: str | None) -> datetime | None:
-    """Read a MusicBrainz date, which may be only a year or a month."""
-    for pattern in ("%Y-%m-%d", "%Y-%m", "%Y"):
-        try:
-            return datetime.strptime(value or "", pattern)
-        except ValueError:
-            continue
-    return None
 
 
 def _link(source: Any, target: Any, kind: RelationshipType) -> Relationship:
@@ -77,26 +66,19 @@ class MusicBrainzIntegration:
         )
 
     def search_and_import_release(self, query: str, limit: int = 10) -> list[Album]:
-        """Search for releases and import them into the knowledge graph."""
-        try:
-            search_results = mb.search_releases(query=query, limit=limit)
+        """Search for releases and add them to the graph.
 
-            imported_albums: list[Album] = []
-            if "release-list" in search_results:
-                for release_data in search_results["release-list"]:
-                    album = self.import_release_by_mbid(release_data["id"])
-                    if album:
-                        imported_albums.append(album)
-                    time.sleep(1)
+        The answers are kept with the others, so that a rebuild gives them again.
+        """
+        from ..services.enrich_service import EnrichService
 
-            return imported_albums
-
-        except Exception as e:
-            print(f"Error searching MusicBrainz releases: {e}")
-            return []
+        return EnrichService().import_releases(query, limit)
 
     def import_release_by_mbid(self, mbid: str) -> Album | None:
-        """Import a specific release by MusicBrainz ID."""
+        """Import a specific release by MusicBrainz ID, straight into the graph.
+
+        Nothing is kept of the answer: `linernodes enrich` is the durable way.
+        """
         try:
             # An album known from beets still lacks what MusicBrainz says about it.
             existing = self._find_entity_by_mbid(mbid, origin="musicbrainz")

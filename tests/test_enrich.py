@@ -1,0 +1,801 @@
+import sqlite3
+from contextlib import closing
+
+import pytest
+
+from linernodes.config.config_manager import ConfigManager
+from linernodes.history.store import default_history_path
+from linernodes.knowledge_graph.graph_db import (
+    GraphData,
+    KnowledgeGraphDB,
+    make_relationship,
+)
+from linernodes.knowledge_graph.lookups import LookupStore, default_lookups_path
+from linernodes.knowledge_graph.models import EntityFactory, RelationshipType
+from linernodes.knowledge_graph.musicbrainz_integration import MusicBrainzIntegration
+from linernodes.knowledge_graph.polite_client import ServiceError
+from linernodes.services.enrich_service import EnrichService
+from linernodes.services.sync_service import SyncService
+
+from .fake_web import Reply, web  # noqa: F401
+from .test_beets_source import library  # noqa: F401
+from .test_sync import export, home, listens, run  # noqa: F401
+
+CONTACT = "https://example.org/linernodes"
+PARKER = "c7356af9-9ea6-4a78-a55b-c73775716312"
+ROLLINS = "3b47247e-5b57-49b6-a0ed-bad80243802a"
+
+
+def person(mbid: str, name: str) -> dict:
+    return {"id": mbid, "name": name, "sort-name": name, "type": "Person"}
+
+
+def credit(who: dict, kind: str = "instrument", *attributes: str) -> dict:
+    return {
+        "type": kind,
+        "direction": "backward",
+        "target-type": "artist",
+        "attributes": list(attributes),
+        "artist": who,
+    }
+
+
+def mbid(number: int) -> str:
+    return f"{number:08x}-0000-4000-8000-000000000000"
+
+
+REL, HH, RC, GC, MDQ, PICKED = map(mbid, range(1, 7))
+HANCOCK, CARTER, COLEMAN = (
+    person(HH, "Herbie Hancock"),
+    person(RC, "Ron Carter"),
+    person(GC, "George Coleman"),
+)
+MAIDEN_VOYAGE = {
+    "id": REL,
+    "title": "Maiden Voyage",
+    "artist-credit": [{"name": "Herbie Hancock", "artist": HANCOCK}],
+    "media": [
+        {
+            "position": 1,
+            "tracks": [
+                {
+                    "position": 1,
+                    "recording": {
+                        "id": "rec",
+                        "relations": [
+                            credit(CARTER, "instrument", "bass"),
+                            credit(COLEMAN, "instrument", "tenor saxophone"),
+                            {
+                                "type": "performance",
+                                "target-type": "work",
+                                "attributes": [],
+                                "work": {
+                                    "id": "w1",
+                                    "title": "Dolphin Dance",
+                                    "relations": [credit(HANCOCK, "composer")],
+                                },
+                            },
+                        ],
+                    },
+                }
+            ],
+        }
+    ],
+}
+QUINTET = {
+    "type": "member of band",
+    "direction": "forward",
+    "target-type": "artist",
+    "attributes": [],
+    "begin": "1963",
+    "end": "1968",
+    "artist": {"id": MDQ, "name": "Miles Davis Quintet", "type": "Group"},
+}
+
+
+class MusicBrainz:
+    """Answers like the real service, from what the test put in it."""
+
+    def __init__(self) -> None:
+        self.release = {REL: MAIDEN_VOYAGE}
+        self.artist = {
+            HH: {**HANCOCK, "relations": [QUINTET]},
+            RC: {**CARTER, "relations": [QUINTET]},
+            GC: {**COLEMAN, "relations": []},
+        }
+        self.wikidata: list[dict] = []
+        self.refuse = False
+
+    def __call__(self, host: str, path: str, body: bytes | None):
+        if self.refuse:
+            return Reply(503, {"error": "busy"})
+        if host == "query.wikidata.org":
+            return Reply(200, {"results": {"bindings": self.wikidata}})
+        _, _, _, kind, mbid = path.split("?")[0].split("/")
+        found = getattr(self, kind).get(mbid)
+        return Reply(200, found) if found else Reply(404, {"error": "Not Found"})
+
+
+class Clock:
+    """Time passes only while waiting, so that waits can be told exactly."""
+
+    def __init__(self, waits: list[float]) -> None:
+        self.now, self.waits = 0.0, waits
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.waits.append(seconds)
+        self.now += seconds
+
+
+@pytest.fixture(autouse=True)
+def real_ids(library):  # noqa: F811
+    """MusicBrainz is only asked about identifiers of its own: give the library some."""
+    columns = (
+        ("albums", "mb_albumid"),
+        ("albums", "mb_albumartistid"),
+        ("albums", "mb_albumartistids"),
+        ("items", "mb_artistids"),
+    )
+    with closing(sqlite3.connect(library)) as conn, conn:
+        for old, new in (("rel", REL), ("hh", HH), ("rc", RC)):
+            for table, column in columns:
+                conn.execute(
+                    f"UPDATE {table} SET {column} = REPLACE({column}, ?, ?)", (old, new)
+                )
+
+
+@pytest.fixture
+def service(home, web, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(
+        "linernodes.services.enrich_service.time.sleep", web.waits.append
+    )
+    config = ConfigManager()
+    config.set("services", "contact", CONTACT)
+    SyncService().sync_library()
+    web.route = MusicBrainz()
+    found = EnrichService()
+    clock = Clock(web.waits)
+    found.clock, found.sleep = clock, clock.sleep
+    return found
+
+
+def credits(origin: str = "musicbrainz") -> set[tuple[str, str, str, str]]:
+    with closing(KnowledgeGraphDB()) as graph:
+        rows = graph.conn.execute(
+            "SELECT s.name, r.relationship_type, r.role, t.name FROM relationships r "
+            "JOIN entities s ON s.id = r.source_id JOIN entities t ON t.id = r.target_id "
+            "WHERE r.origin = ?",
+            (origin,),
+        )
+        return {tuple(row) for row in rows}
+
+
+def asked(web) -> list[str]:  # noqa: F811
+    """What MusicBrainz was asked, in order."""
+    return [
+        path.split("?")[0].removeprefix("/ws/2/")
+        for host, _, path, _, _ in web.requests
+        if host == "musicbrainz.org"
+    ]
+
+
+ALL = [f"release/{REL}", f"artist/{HH}", f"artist/{RC}"]
+LINKS = 7  # album: artist, two musicians, a tune; the tune's writer; two band members
+
+
+def test_credits_and_bands_enter_the_graph(service, web):  # noqa: F811
+    assert service.pending().requests == 4
+    result = service.run()
+    assert asked(web) == ALL
+    assert web.requests[-1][0] == "query.wikidata.org"
+    # Wikidata knows none of the four artists: the two of the library, the two of the credits.
+    assert (result.requests, result.kept, result.not_found, result.gave_up) == (
+        4,
+        3,
+        4,
+        0,
+    )
+    assert not result.stopped
+    assert result.links == {"musicbrainz": {"added": LINKS, "removed": 0}}
+    found = credits()
+    assert ("Maiden Voyage", "contributor", "bass", "Ron Carter") in found
+    assert (
+        "Maiden Voyage",
+        "contributor",
+        "tenor saxophone",
+        "George Coleman",
+    ) in found
+    assert ("Maiden Voyage", "includes_work", "", "Dolphin Dance") in found
+    assert ("Dolphin Dance", "contributor", "composer", "Herbie Hancock") in found
+    assert ("Ron Carter", "member_of", "", "Miles Davis Quintet") in found
+    for _, _, _, _, headers in web.requests:
+        assert headers["User-Agent"] == f"LinerNodes/1.0 ( {CONTACT} )"
+    assert web.waits == [1.0, 1.0], "one second between requests to the same service"
+
+
+def test_a_second_run_asks_nothing(service, web):  # noqa: F811
+    service.run()
+    before, links = len(web.requests), credits()
+    result = EnrichService().run()
+    assert len(web.requests) == before and result.requests == 0
+    assert len(links) == LINKS and credits() == links
+    assert EnrichService().pending().requests == 0
+    assert result.links == {"musicbrainz": {"added": 0, "removed": 0}}
+
+
+def test_musicians_of_the_credits_are_asked_on_demand(service, web):  # noqa: F811
+    service.run(credited=True)
+    assert asked(web) == [*ALL, f"artist/{GC}"]
+
+
+def test_a_limit_ends_the_run_and_the_next_one_continues(service, web):  # noqa: F811
+    result = service.run(limit=2)
+    assert result.requests == 2 and "2 requests" in result.stopped
+    assert ("Maiden Voyage", "contributor", "bass", "Ron Carter") in credits()
+    EnrichService().run()
+    assert asked(web) == ALL
+
+
+def test_every_request_counts_toward_the_limit(service, web):  # noqa: F811
+    web.answers.append(Reply(503, {"error": "busy"}))
+    result = service.run(limit=2)
+    assert asked(web) == [f"release/{REL}"] * 2, "the refused attempt is a request too"
+    assert result.requests == 2 and "2 requests" in result.stopped
+    assert result.kept == 1 and result.gave_up == 0
+
+
+def test_the_end_of_a_limited_run_tells_what_was_really_sent(service, web):  # noqa: F811
+    web.route.refuse = True
+    result = service.run(limit=2)
+    assert result.requests == 5, "the attempts for the item under way are not cut short"
+    assert result.stopped == "stopped after 5 requests, the limit being 2"
+
+
+def test_the_steps_tell_how_much_is_left(service, web):  # noqa: F811
+    steps = []
+    service.run(credited=True, on_step=lambda *step: steps.append(step))
+    assert [(kind, outcome) for kind, _, outcome, _ in steps] == [
+        ("release", "kept"),
+        ("artist", "kept"),
+        ("artist", "kept"),
+        ("artist", "kept"),
+        ("wikidata", "kept"),
+    ]
+    # The credits of the release name a musician more to ask about.
+    assert [left for _, _, _, left in steps] == [3, 3, 2, 1, 0]
+
+
+def test_a_limited_refresh_moves_through_everything(service, web):  # noqa: F811
+    service.run()
+    with closing(sqlite3.connect(default_lookups_path())) as conn, conn:
+        for key, when in ((REL, 10), (RC, 20), (HH, 30)):
+            conn.execute(
+                "UPDATE answers SET fetched_at = ? WHERE service = 'musicbrainz' AND key = ?",
+                (when, key),
+            )
+        conn.execute("UPDATE answers SET fetched_at = 25 WHERE service = 'wikidata'")
+    for _ in range(4):
+        EnrichService().run(refresh=True, limit=1)
+    again = [
+        (host, path.split("?")[0].rsplit("/", 1)[-1])
+        for host, _, path, *_ in web.requests[-4:]
+    ]
+    assert again == [
+        ("musicbrainz.org", REL),
+        ("musicbrainz.org", RC),
+        ("query.wikidata.org", "sparql"),
+        ("musicbrainz.org", HH),
+    ], "what was just refreshed waits its turn, albums included"
+
+
+def test_a_damaged_kept_answer_is_reported_and_can_be_asked_again(service, web):  # noqa: F811
+    service.run()
+    with closing(sqlite3.connect(default_lookups_path())) as conn, conn:
+        conn.execute("UPDATE answers SET body = ? WHERE key = ?", (b"damaged", HH))
+    assert service.apply()["musicbrainz"]["removed"] == 1, "the band of that answer"
+    assert service.report()["answers that could not be read"] == [
+        f"musicbrainz artist {HH}"
+    ]
+    assert {r.name: r.ok for r in SyncService().sync()}["credits"]
+    EnrichService().run(refresh=True)
+    assert "answers that could not be read" not in service.report()
+    assert len(credits()) == LINKS
+
+
+@pytest.mark.parametrize(
+    "odd", [{"title": ["Maiden", "Voyage"]}, {"title": "Maiden \ud800 Voyage"}]
+)
+def test_an_answer_the_database_would_refuse_is_skipped(service, web, odd):  # noqa: F811
+    web.route.release[REL] = {**MAIDEN_VOYAGE, **odd}
+    result = service.run()
+    assert result.kept == 3 and not result.stopped
+    assert ("Ron Carter", "member_of", "", "Miles Davis Quintet") in credits()
+    assert service.report()["answers that could not be read"] == [
+        f"musicbrainz release {REL}"
+    ]
+    web.route = None
+    SyncService().rebuild()
+    assert ("Ron Carter", "member_of", "", "Miles Davis Quintet") in credits()
+
+
+def test_a_run_stopped_by_hand_keeps_its_answers(service, web):  # noqa: F811
+    answers = web.route
+
+    def interrupted(host, path, body):
+        if f"artist/{HH}" in path:
+            raise KeyboardInterrupt
+        return answers(host, path, body)
+
+    web.route = interrupted
+    result = service.run()
+    assert result.stopped == "stopped by hand" and result.kept == 1
+    assert ("Maiden Voyage", "contributor", "bass", "Ron Carter") in credits()
+    web.route = answers
+    EnrichService().run()
+    assert asked(web) == [ALL[0], ALL[1], ALL[1], ALL[2]]
+
+
+def test_refusals_end_the_run_and_lose_nothing(service, web):  # noqa: F811
+    service.run()
+    links, requests = credits(), len(web.requests)
+    web.route.refuse = True
+    result = EnrichService().run(refresh=True)
+    assert result.gave_up == 3 and result.kept == 0
+    assert "Try again later" in result.stopped
+    assert len(web.requests) == requests + 3 * 5, (
+        "five attempts for each of three items"
+    )
+    assert credits() == links
+    with LookupStore() as lookups:
+        assert lookups.keys("musicbrainz", "release", found=True) == {REL}
+
+
+def test_refreshing_something_that_vanished_keeps_the_answer(service, web):  # noqa: F811
+    service.run()
+    web.route.release.clear()
+    result = EnrichService().run(refresh=True)
+    assert result.not_found == 1 + 4, (
+        "the release, and four artists unknown to Wikidata"
+    )
+    assert ("Maiden Voyage", "contributor", "bass", "Ron Carter") in credits()
+
+
+def test_a_page_for_robots_is_not_kept(service, web):  # noqa: F811
+    web.answers.append(Reply(200, b"<html>Verifying...</html>"))
+    result = service.run()
+    assert result.gave_up == 1 and result.kept == 2
+    with LookupStore() as lookups:
+        assert lookups.get("musicbrainz", "release", REL) is None
+    assert EnrichService().pending().releases == [REL]
+
+
+@pytest.mark.parametrize("odd", [{"error": "Invalid mbid."}, [], None, "busy"])
+def test_an_answer_that_is_not_what_was_asked_is_not_kept(service, web, odd):  # noqa: F811
+    service.run()
+    links = credits()
+    web.route = lambda host, path, body: Reply(200, odd)
+    result = EnrichService().run(refresh=True)
+    assert result.kept == 0 and result.gave_up == 3
+    assert "Try again later" in result.stopped
+    assert credits() == links
+    with LookupStore() as lookups:
+        kept = lookups.get("musicbrainz", "release", REL)
+        assert kept is not None and kept.json()["title"] == "Maiden Voyage"
+
+
+def test_an_identifier_that_is_not_one_is_never_asked(service, web):  # noqa: F811
+    with closing(KnowledgeGraphDB()) as graph:
+        album = EntityFactory.create_album("Odd", id="album:odd", mbid="not-an-id")
+        artist = EntityFactory.create_artist("Typo", id="artist:typo", mbid="typo")
+        graph.add_entity(album, origin="manual")
+        graph.add_entity(artist, origin="manual")
+    result = service.run()
+    assert asked(web) == ALL and not result.gave_up
+    assert b"typo" not in web.requests[-1][3]
+    report = service.report()
+    assert report["albums whose ID is not a MusicBrainz ID"] == ["Odd (not-an-id)"]
+    assert report["artists whose ID is not a MusicBrainz ID"] == ["Typo (typo)"]
+    assert service.status()["albums"]["concerned"] == 1
+
+
+def test_an_answer_that_cannot_be_read_is_skipped_and_reported(service, web):  # noqa: F811
+    tracks = [{"position": 1, "recording": {"relations": "not a list"}}]
+    web.route.release[REL] = {**MAIDEN_VOYAGE, "media": [{"tracks": tracks}]}
+    result = service.run()
+    assert result.kept == 3, "what MusicBrainz said is kept all the same"
+    found = credits()
+    assert ("Ron Carter", "member_of", "", "Miles Davis Quintet") in found
+    assert not [link for link in found if link[0] == "Maiden Voyage"], "all or nothing"
+    assert service.report()["answers that could not be read"] == [
+        f"musicbrainz release {REL}"
+    ]
+    assert "could not be read (1)" in run("enrich", "--status")
+
+
+def test_links_written_without_a_kept_answer_survive(service, web):  # noqa: F811
+    album = EntityFactory.create_album("Speak Like a Child", id="album:slac", mbid="")
+    link = make_relationship(
+        "album:slac", f"artist:{HH}", RelationshipType.PERFORMED_BY, "musicbrainz"
+    )
+    with closing(KnowledgeGraphDB()) as graph:
+        graph.add_entity(album, origin="musicbrainz")
+        graph.add_relationship(link)
+    old = ("Speak Like a Child", "performed_by", "", "Herbie Hancock")
+    result = service.run()
+    assert result.links["musicbrainz"] == {"added": LINKS, "removed": 0}
+    assert old in credits() and len(credits()) == LINKS + 1
+    assert service.apply()["musicbrainz"] == {"added": 0, "removed": 0}
+    web.route = None
+    SyncService().rebuild()
+    assert old in credits() and len(credits()) == LINKS + 1
+
+
+def test_an_unknown_release_is_reported_and_not_asked_again(service, web):  # noqa: F811
+    web.route.release.clear()
+    result = service.run()
+    assert result.not_found == 1 + 3, (
+        "the release, and three artists unknown to Wikidata"
+    )
+    report = service.report()
+    assert report["albums MusicBrainz does not know"] == [
+        f"Herbie Hancock – Maiden Voyage ({REL})"
+    ]
+    before = len(web.requests)
+    EnrichService().run()
+    assert len(web.requests) == before
+
+
+def test_no_contact_no_request(home, web):  # noqa: F811
+    SyncService().sync_library()
+    with pytest.raises(ServiceError, match="services contact"):
+        EnrichService().run()
+    assert not web.requests
+    assert not default_lookups_path().exists()
+    assert "services contact" in run("enrich", code=1)
+
+
+def test_the_contact_given_for_listenbrainz_serves_too(home, web, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("linernodes.services.enrich_service.time.sleep", lambda _: None)
+    ConfigManager().set("listenbrainz", "contact", "someone@example.org")
+    SyncService().sync_library()
+    web.route = MusicBrainz()
+    EnrichService().run(limit=1)
+    assert web.requests[0][4]["User-Agent"] == "LinerNodes/1.0 ( someone@example.org )"
+
+
+def test_a_merged_release_stays_on_the_owned_album(service, web):  # noqa: F811
+    web.route.release[REL] = {**MAIDEN_VOYAGE, "id": "new-rel"}
+    service.run()
+    with closing(KnowledgeGraphDB()) as graph:
+        links = [
+            r
+            for r in graph.get_relationships(f"album:{REL}")
+            if r.origin == "musicbrainz"
+        ]
+        assert links and {r.reference for r in links} == {"new-rel"}
+        assert graph.get_entity("album:new-rel") is None
+
+
+def test_a_release_merged_into_another_is_followed(service, web):  # noqa: F811
+    new, answers = mbid(50), web.route
+    answers.release[new] = {**MAIDEN_VOYAGE, "id": new}
+
+    def merged(host, path, body):
+        if f"release/{REL}" in path:
+            return Reply(301, {}, Location=f"https://{host}{path.replace(REL, new)}")
+        return answers(host, path, body)
+
+    web.route = merged
+    result = service.run()
+    assert asked(web) == [f"release/{REL}", f"release/{new}", *ALL[1:]]
+    assert result.kept == 3 and not result.gave_up
+    with LookupStore() as lookups:
+        assert lookups.keys("musicbrainz", "release") == {REL}
+    with closing(KnowledgeGraphDB()) as graph:
+        links = [
+            r
+            for r in graph.get_relationships(f"album:{REL}")
+            if r.origin == "musicbrainz"
+        ]
+        assert links and {r.reference for r in links} == {new}
+        assert graph.get_entity(f"album:{new}") is None
+    assert EnrichService().pending().requests == 0
+
+
+def test_sync_and_rebuild_read_kept_answers_without_asking(service, web):  # noqa: F811
+    service.run()
+    links = credits()
+    web.route = None  # any request now fails the test
+    results = {r.name: r for r in SyncService().sync()}
+    assert results["credits"].ok
+    assert "0 links added, 0 removed" in results["credits"].message
+    assert "wait" not in results["credits"].message
+    SyncService().rebuild()
+    assert credits() == links
+    assert default_lookups_path().exists()
+
+
+def test_sync_tells_what_waits(home, web):  # noqa: F811
+    results = {r.name: r for r in SyncService().sync()}
+    assert results["credits"].ok
+    assert "1 albums wait for linernodes enrich" in results["credits"].message
+    assert not default_lookups_path().exists(), "reading creates nothing"
+
+
+def test_an_album_that_leaves_the_library_keeps_its_answer(service, web):  # noqa: F811
+    service.run()
+    with closing(KnowledgeGraphDB()) as graph:
+        graph.replace_origin("beets", GraphData())
+    assert service.apply()["musicbrainz"]["added"] == 0
+    assert not credits()
+    with LookupStore() as lookups:
+        assert lookups.keys("musicbrainz", "release", found=True) == {REL}
+
+
+def test_links_made_before_answers_were_kept_are_left_alone(service):
+    album = EntityFactory.create_album("Old", id="album:old", mbid="old")
+    with closing(KnowledgeGraphDB()) as graph:
+        graph.add_entity(album, origin="musicbrainz")
+    assert service.apply() == {}
+    with closing(KnowledgeGraphDB()) as graph:
+        assert graph.get_entity("album:old") is not None
+
+
+def test_report_names_what_differs_from_beets(service, web):  # noqa: F811
+    other = person(mbid(99), "Somebody Else")
+    web.route.release[REL] = {
+        **MAIDEN_VOYAGE,
+        "artist-credit": [{"name": "Somebody Else", "artist": other}],
+        "media": [],
+    }
+    service.run()
+    report = service.report()
+    assert report["albums whose artist differs from MusicBrainz"] == [
+        "Herbie Hancock – Maiden Voyage: beets gives another artist ID than MusicBrainz (Somebody Else)"
+    ]
+    assert report["albums without any credit in MusicBrainz"] == [
+        "Herbie Hancock – Maiden Voyage"
+    ]
+
+
+def test_report_names_an_artist_written_differently(service, web):  # noqa: F811
+    web.route.release[REL] = {
+        **MAIDEN_VOYAGE,
+        "artist-credit": [
+            {"name": "H. Hancock", "artist": person(HH, "Herbert Hancock")}
+        ],
+    }
+    service.run()
+    assert service.report()["albums whose artist differs from MusicBrainz"] == [
+        "Herbie Hancock – Maiden Voyage: beets says 'Herbie Hancock', MusicBrainz says 'H. Hancock'"
+    ]
+
+
+def written_as(name: str, copy: int | None = None) -> None:
+    """Change the artist beets wrote, on every copy of the album or on one."""
+    with closing(KnowledgeGraphDB()) as graph, graph.conn:
+        graph.conn.execute(
+            "UPDATE albums SET artist_credit = ? WHERE ? IS NULL OR copy_key = ?",
+            (name, copy, f"beets:{copy}"),
+        )
+
+
+DIFFERS = "albums whose artist differs from MusicBrainz"
+
+
+@pytest.mark.parametrize(
+    ("written", "credit"),
+    [
+        (
+            "Herbie Hancock",
+            [
+                {
+                    "name": "ハービー・ハンコック",
+                    "artist": {
+                        **person(HH, "ハービー・ハンコック"),
+                        "sort-name": "Hancock, Herbie",
+                    },
+                }
+            ],
+        ),
+        (
+            "Herbie Hancock & Ron Carter",
+            [
+                {"name": "Ron Carter", "joinphrase": " / ", "artist": CARTER},
+                {"name": "The Herbie Hancock", "artist": HANCOCK},
+            ],
+        ),
+        (
+            "Herbie Hancock; Somebody Else, An Orchestra",
+            [{"name": "Herbie Hancock", "artist": HANCOCK}],
+        ),
+        ("H.E.R.B.I.E.", [{"name": "Herbie", "artist": person(HH, "HERBIE")}]),
+    ],
+)
+def test_the_same_artist_written_another_way_is_not_reported(
+    service,
+    web,  # noqa: F811
+    written,
+    credit,
+):
+    web.route.release[REL] = {**MAIDEN_VOYAGE, "artist-credit": credit}
+    written_as(written)
+    service.run()
+    assert DIFFERS not in service.report()
+
+
+def test_a_name_that_belongs_to_another_artist_is_reported(service, web):  # noqa: F811
+    written_as("Ron Carter")
+    service.run()
+    problem = (
+        "beets says 'Ron Carter', another artist than MusicBrainz's 'Herbie Hancock'"
+    )
+    assert service.report()[DIFFERS] == [f"Herbie Hancock – Maiden Voyage: {problem}"]
+
+
+def test_a_band_is_not_its_leader(service, web):  # noqa: F811
+    with closing(KnowledgeGraphDB()) as graph:
+        trio = EntityFactory.create_artist(
+            "Herbie Hancock Trio", id=f"artist:{mbid(60)}", mbid=mbid(60)
+        )
+        graph.add_entity(trio, origin="manual")
+    written_as("Herbie Hancock Trio")
+    service.run()
+    problem = "beets says 'Herbie Hancock Trio', another artist than MusicBrainz's 'Herbie Hancock'"
+    assert service.report()[DIFFERS] == [f"Herbie Hancock – Maiden Voyage: {problem}"]
+
+
+def test_two_artists_credited_together_are_not_the_band_of_that_name(service, web):  # noqa: F811
+    with closing(KnowledgeGraphDB()) as graph:
+        duo = EntityFactory.create_artist(
+            "Herbie Hancock & Ron Carter", id=f"artist:{mbid(61)}", mbid=mbid(61)
+        )
+        graph.add_entity(duo, origin="manual")
+    web.route.release[REL] = {
+        **MAIDEN_VOYAGE,
+        "artist-credit": [
+            {"name": "Herbie Hancock", "joinphrase": " & ", "artist": HANCOCK},
+            {"name": "Ron Carter", "artist": CARTER},
+        ],
+    }
+    written_as("Herbie Hancock & Ron Carter")
+    service.run()
+    assert DIFFERS not in service.report()
+
+
+def test_a_short_name_inside_a_longer_word_does_not_count(service, web):  # noqa: F811
+    air = person(HH, "Air")
+    web.route.release[REL] = {
+        **MAIDEN_VOYAGE,
+        "artist-credit": [{"name": "Air", "artist": air}],
+    }
+    written_as("Fairport Convention")
+    service.run()
+    assert service.report()[DIFFERS] == [
+        "Herbie Hancock – Maiden Voyage: beets says 'Fairport Convention', MusicBrainz says 'Air'"
+    ]
+
+
+def test_every_copy_of_a_release_is_compared(service, web):  # noqa: F811
+    written_as("Ron Carter", copy=1)
+    service.run()
+    assert len(service.report()[DIFFERS]) == 1
+    written_as("Herbie Hancock", copy=1)
+    written_as("Ron Carter", copy=2)
+    assert len(service.report()[DIFFERS]) == 1
+
+
+def test_nothing_to_report_when_all_agrees(service):
+    service.run()
+    assert service.report() == {}
+
+
+def test_influences_from_wikidata(service, web):  # noqa: F811
+    with closing(KnowledgeGraphDB()) as graph:
+        rollins = EntityFactory.create_artist(
+            "Sonny Rollins", id=f"artist:{ROLLINS}", mbid=ROLLINS
+        )
+        graph.add_entity(rollins, origin="manual")
+        typo = EntityFactory.create_artist("Typo", id="artist:typo", mbid="typo")
+        graph.add_entity(typo, origin="manual")
+    web.route.wikidata = [
+        {
+            "mbid": {"value": ROLLINS},
+            "artist": {"value": "http://www.wikidata.org/entity/Q299208"},
+            "artistLabel": {"value": "Sonny Rollins"},
+            "link": {"value": "http://www.wikidata.org/prop/direct/P737"},
+            "other": {"value": "http://www.wikidata.org/entity/Q103767"},
+            "otherLabel": {"value": "Charlie Parker"},
+            "otherMbid": {"value": PARKER},
+            "person": {"value": "true"},
+        }
+    ]
+    result = service.run()
+    posted = [r for r in web.requests if r[0] == "query.wikidata.org"]
+    assert len(posted) == 1 and ROLLINS.encode() in posted[0][3]
+    assert b"typo" not in posted[0][3], "only real identifiers are asked"
+    assert credits("wikidata") == {
+        ("Sonny Rollins", "influenced_by", "", "Charlie Parker")
+    }
+    assert result.links["wikidata"] == {"added": 1, "removed": 0}
+    before = len(web.requests)
+    EnrichService().run()
+    assert len(web.requests) == before, "Charlie Parker is not asked about in turn"
+    status = service.status()["artists on Wikidata"]
+    assert status == {"concerned": 5, "kept": 1, "not found": 4, "to ask": 0}
+
+
+def test_an_artist_wikidata_does_not_know_is_not_asked_again(service, web):  # noqa: F811
+    with closing(KnowledgeGraphDB()) as graph:
+        graph.add_entity(
+            EntityFactory.create_artist("Nobody", id=f"artist:{ROLLINS}", mbid=ROLLINS),
+            origin="manual",
+        )
+    service.run()
+    before = len(web.requests)
+    EnrichService().run()
+    assert len(web.requests) == before
+    assert service.status()["artists on Wikidata"]["not found"] == 5
+
+
+def test_a_release_picked_by_hand_survives_a_rebuild(service, web):  # noqa: F811
+    picked = {**MAIDEN_VOYAGE, "id": PICKED, "title": "Empyrean Isles"}
+    web.route.release[PICKED] = picked
+    web.answers.append(Reply(200, {"releases": [{"id": PICKED}]}))
+    albums = MusicBrainzIntegration().search_and_import_release(
+        "empyrean isles", limit=1
+    )
+    assert [a.name for a in albums] == ["Empyrean Isles"]
+    assert web.paths[0].startswith("/ws/2/release?query=empyrean+isles&limit=1")
+    assert ("Empyrean Isles", "contributor", "bass", "Ron Carter") in credits()
+    web.route = None
+    SyncService().rebuild()
+    assert ("Empyrean Isles", "contributor", "bass", "Ron Carter") in credits()
+
+
+def test_the_commands(service, web):  # noqa: F811
+    output = run("enrich", "--status")
+    assert not web.requests
+    assert "albums" in output and "To ask" in output
+    output = run("enrich")
+    assert "4 requests: 3 answers kept, 4 not found, 0 without answer" in output
+    assert f"musicbrainz: {LINKS} links added, 0 removed" in output
+    assert "Maiden Voyage" in run(
+        "knowledge", "related", "Ron Carter", "--role", "bass"
+    )
+    assert "Maiden Voyage" not in run(
+        "knowledge", "related", "Ron Carter", "--role", "piano"
+    )
+    web.route.refuse = True
+    output = run("enrich", "--refresh", code=1)
+    assert "Stopped:" in output and "Try again later" in output
+    assert "Error" not in output
+
+
+def test_history_notes_and_beets_are_not_touched(
+    service,
+    home,  # noqa: F811
+    library,  # noqa: F811
+    export,  # noqa: F811
+    listens,  # noqa: F811
+):
+    run("notes", "import", "--apply")
+    run("history", "import", export)
+    note = home / "dump/music/albums/Maiden Voyage.md"
+    history = default_history_path()
+
+    def state() -> dict[str, tuple[bytes, int]]:
+        files = (note, library, *history.parent.glob(f"{history.name}*"))
+        return {str(f): (f.read_bytes(), f.stat().st_mtime_ns) for f in files}
+
+    before = state()
+    assert len(before) >= 3 and all(content for content, _ in before.values())
+    service.run()
+    run("enrich", "--status")
+    assert state() == before
+    with sqlite3.connect(default_lookups_path()) as conn:
+        kept = conn.execute("SELECT COUNT(*) FROM answers WHERE found").fetchone()[0]
+    assert kept == 3

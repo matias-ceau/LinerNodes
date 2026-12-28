@@ -1,205 +1,176 @@
-# SPEC: Step 1, foundations and data
+# SPEC: Step 2a, credits and artist links
 
 Status: APPROVED on 2026-12-27.
 Date: 2026-12-27
-Amended on 2026-12-27: the first history import uses the ListenBrainz export instead of the API, as ListenBrainz requires.
+Previous step: `docs/specs/step-1-foundations.md` (done, merged into `main`).
 
 ## Why
 
-LinerNodes should become a graph of links between artists, bands, genres and influences. That graph will drive a personal radio that knows what the owner likes, their mood, the classics they want and when to explore.
+The graph knows what the owner has, but little about who made it. Today an album links to its main artist, its label and its genres. It does not say that Bennie Maupin plays bass clarinet on *Head Hunters*, that Herbie Hancock was in the Miles Davis Quintet, or that two albums share a standard.
 
-Today the code holds no data and part of it does not load. The data exists elsewhere: a clean beets library, about 59,500 listens on ListenBrainz, and 842 album notes in Obsidian. Step 1 brings them together in one reliable place.
+Those links are what the radio will walk along: same sideman, same band, same tune, teacher and student. Step 2a brings them in from MusicBrainz and Wikidata.
 
-Later steps, each with its own spec:
+Step 2 is split in three, each with its own spec:
 
-- **Step 2:** credits from MusicBrainz, influences from Wikidata, a useful graph view, AI completion of notes.
-- **Step 3:** the radio, first with written facts, then with a voice.
+- **2a (this spec):** credits and artist links, stored in the graph.
+- **2b:** make them visible: a generated credits block in the album notes, so the Obsidian graph connects albums through their musicians, and a useful graph view.
+- **2c:** AI completion of notes, with sources.
 
 ## Goals
 
-1. Every module loads, and all tests pass.
-2. `linernodes sync` imports beets, ListenBrainz and the notes. Running it twice changes nothing the second time.
-3. Listening history is complete, including music the owner does not have as files.
-4. Every relation says where it came from.
-5. Album notes live in the synced `brain-dump` vault in a format humans and AI can share.
+1. Every album with a MusicBrainz ID gets its credits: who plays what, on which tracks, who composed, produced and recorded.
+2. Every main artist gets their links to other artists: bands, teachers, collaborations, family.
+3. Influences and teachers known to Wikidata are in the graph.
+4. Every answer from these services is kept as received. Rebuilding `music.db` needs no network.
+5. The services' rules are respected without the owner having to think about them.
 
 ## Non-goals
 
-- No radio, playback change, Navidrome or Spotify connection.
-- No AI call and no AI-written note text. Step 1 only defines and protects the format.
-- No MusicBrainz or Wikidata requests.
-- No redesign of the web, TUI or graph interfaces.
-- No backup feature. `brain-dump` is backed up outside this project.
+- No change to any note. Step 2b writes the credits block.
+- No AI call.
+- No credits for music that is only listened to (Spotify). It needs the ListenBrainz export first, and ListenBrainz often attaches a listen to an arbitrary release. It gets its own decision before the radio.
+- No new node for each track. Track detail is kept on the links.
+- No correction of beets tags. Wrong tags are reported, not fixed.
 
 ## Must never happen
 
-- Listens are deleted or lost because a track, album or index is removed.
-- Human text in a note is changed.
-- beets files, the beets database or the original vault (`~/PKM/notes`) are modified.
-- A broken module is hidden behind a silent fallback.
-- The project is rewritten from scratch. Existing packages and class names stay unless this spec says otherwise.
+- More than one request per second to MusicBrainz, or a retry loop that ignores its refusals.
+- A request without a contact in the `User-Agent`.
+- Two artists with different MusicBrainz IDs merged because of a name.
+- A kept answer deleted or replaced by a failed or partial one.
+- `database rebuild`, `sync` or a test making a network request.
+- A note, the beets library or `history.db` modified.
 
 ## Approaches
 
 | Approach | Trade-off |
 |---|---|
-| **Evolve the current modules (chosen by the owner)** | Keeps a familiar structure. Requires cleaning as we go. |
-| New small core beside the old code | Faster start, but loses the architecture the owner wants to keep. |
-| Build on an existing radio application | Fastest radio, rejected by the owner. |
+| **MusicBrainz and Wikidata web services, with every answer kept locally (recommended)** | About an hour for the first run, in the background, resumable. Later runs only ask for new albums. |
+| Download the MusicBrainz database dump | No rate limit, but tens of gigabytes to hold 850 albums. |
+| Credits written by an AI from general knowledge | Fast, but unsourced and wrong often enough to spoil the graph. |
 
 ## Findings that shape the design
 
 Measured on 2026-12-27.
 
-- 10,251 beets tracks, but only 9,343 distinct recording IDs: one recording can be on several albums. The current `tracks.mbid UNIQUE` rule would reject about 900 tracks.
-- beets separates multiple values with the literal text `\␀` (backslash, then U+2400).
-- Existing `playback_history` rows are deleted with their track.
-- Recent ListenBrainz listens arrive through its Last.fm importer, hours after they were played. Asking only for "newer than the last one" would miss some.
-- Most `personnel` links in the notes repeat the album artist. Only 219 links on 55 albums add another person. Real credits will come from MusicBrainz in step 2.
-- `beets_id` values in the notes predate the September 2026 beets rebuild and must not be used.
+- 850 albums and 1,391 artists in the graph have a MusicBrainz ID.
+- One request per album returns everything needed. *Head Hunters*: 6 people with instruments for each track, the producer, the composers. *Una Mas*: 7 people, including Lerner and Loewe as writers of one tune.
+- One request per artist returns their links. Herbie Hancock: 15 bands, 1 teacher, 2 students, 2 collaborations, and his Wikidata ID.
+- MusicBrainz allows one request per second and requires a contact. It refused 9 times while answering 6 requests, because the whole service was busy. The import must wait and retry calmly.
+- Wikidata knows 1,038 of the 1,391 artists. It gives 291 influences for only 65 of them (70 point to an artist already in the library), and 105 teacher links for 49. All of it comes back in 4 requests.
+- Wikidata influences are too thin to carry the radio. The dense links are the MusicBrainz credits. Richer influences will come from sourced text in step 2c.
+- The existing `MusicBrainzIntegration` imports one release by hand and keeps no copy of the answer.
 
 ## Design
 
-### Two databases
+### Kept answers
 
-| File | Content | Can be rebuilt? |
+A third file, `~/.local/share/linernodes/lookups.db`, holds each answer from MusicBrainz and Wikidata as received, with the date and the address asked.
+
+- It is never deleted or shortened by the program. There is no expiry.
+- An answer is replaced only when a newer complete answer has arrived.
+- "Not found" is kept too, so it is not asked again at every run, and it is reported.
+- `music.db` is built from it. At rebuild, links of origin `musicbrainz` and `wikidata` are read again from the kept answers. An origin with no kept answer at all is carried over as before, and so are the links written without a kept answer (they name no reference), so a database from before this step loses nothing.
+
+### What is asked
+
+| What | From | Requests |
 |---|---|---|
-| `~/.local/share/linernodes/history.db` | listens | **No.** Add only. |
-| `~/.local/share/linernodes/music.db` | artists, albums, tracks, sources, relations | Yes, from beets and notes |
+| Each album with a release ID | MusicBrainz, one per album | about 850 |
+| Each main artist of an album or a track | MusicBrainz, one per artist | about 1,400 |
+| All artists with an ID, in batches | Wikidata | about 5 |
 
-- `linernodes database rebuild` recreates `music.db` only. It builds a new file and swaps it in after success.
-- Neither database has a foreign key to the other.
-- `music.db` stores a schema version. A mismatch asks for a rebuild. `history.db` uses numbered migrations that only add.
-- `playback_history`, `track_ratings`, playlists and tags leave `music.db`. No populated copy is known: the only database found is empty. If a populated table is ever met, the program stops and says so.
-- Ratings, playlists and tags return with the radio, in a file that is never rebuilt.
-- `knowledge import-release` keeps working on request, with origin `musicbrainz`. A rebuild carries over relations and entities whose origin is neither `beets` nor `note`.
-- The DuckDB backend goes away. `KnowledgeGraphDB` keeps its name and public import path, and stores its data in `music.db`. An in-memory SQLite database serves tests.
+With `--credited`, musicians found in the credits are asked too, most credited first. Without it they are in the graph with their name, ID and roles, but without their own bands and teachers.
 
-### Relations
+An album whose ID MusicBrainz has merged into another is followed to the new one. The link to the owned copy stays.
 
-One table holds typed links between entities:
+### Links added
 
-- both ends, relation type, optional role (for example `bass`);
-- `origin`: `beets`, `note`, later `musicbrainz`, `wikidata` or `ai`;
-- `reference`: the beets album ID or note path that supports it.
+All with origin `musicbrainz` or `wikidata`, and the MusicBrainz or Wikidata ID as reference.
 
-The same link from two origins is two rows. Re-importing an origin replaces that origin's rows only.
+- **Album → person, `contributor`**, with a role (`piano`, `bass clarinet`, `producer`, `recording engineer`, …) and the tracks concerned. One link per person and role, not one per track.
+- **Album → work, `includes_work`**, with the tracks. A work is a tune: two albums playing *Stella by Starlight* share one node.
+- **Work → person, `contributor`**, with role `composer`, `lyricist` or `arranger`.
+- **Artist → artist:** `member_of` with dates, `taught_by`, `collaborated_with`. Other MusicBrainz links between artists (family, tribute, stage name) become `related_to` with MusicBrainz's own name as role.
+- **Artist → artist, `influenced_by` and `taught_by`** from Wikidata.
+- **Genres** MusicBrainz gives for the album and the artist, as `has_genre`.
 
-**Identity:**
+Rules:
 
-- Entities use a MusicBrainz ID when known, otherwise a normalized name within their type.
-- Artists and people share one identity space: Herbie Hancock is one node, whether bandleader or sideman.
-- A name without an ID attaches to an artist with an ID when exactly one matches. With several matches it stays separate and `notes check` reports it.
-- Two artists with different MusicBrainz IDs are never merged by name.
-- An album entity is a MusicBrainz release. Owned copies are separate rows: 8 releases exist twice in beets, so 856 beets albums give 848 album entities.
+- Identity follows step 1. People in credits come with their MusicBrainz ID, so they join the existing artist of the same ID.
+- An artist Wikidata names without a MusicBrainz ID is added by name, under the step 1 rule: attached to an existing artist only when exactly one bears that name.
+- "Various Artists" is never an artist node and never linked.
+- A recording engineer credited on 300 albums is a hub. Roles are kept exactly so that the radio and the views can ignore technical roles.
 
-### Sources
+### Reported, not fixed
 
-- **`BeetsSource`** (a `MusicSource`) opens the beets database read-only. Track identity is the beets release-track ID, or the file path when it is missing or not unique. It fails clearly if an expected column is missing. A track or album that left beets leaves `music.db` at the next sync.
-- **`ListenBrainzHistory`** implements a new `HistorySource` interface, because a listen is an event and not a playable track.
-- **`ObsidianNotes`** reads and writes notes. It evolves from `markdown_cards.py`.
+`linernodes enrich` ends with a short report:
 
-`sources/local_files.py` stays available but is off by default, since beets covers the same files.
+- albums without a MusicBrainz ID, IDs MusicBrainz does not know, and IDs that are not MusicBrainz IDs at all (never asked);
+- albums whose artist in beets is not the artist MusicBrainz gives for that release (4 known today);
+- albums with no credit at all in MusicBrainz, which the owner could add there;
+- kept answers that could not be read: they add no link, and stay kept.
 
-### Listening history
+### Contact
 
-- The past comes from the official ListenBrainz export (a ZIP the owner downloads from their settings page): `linernodes history import <zip>`. ListenBrainz asks clients not to page through a whole history.
-- Recent listens come from the public API, at most one request per second. The user name comes from configuration. No token is needed.
-- Identity: listen time plus ListenBrainz `recording_msid`. The full original record is kept.
-- Each sync re-reads the 30 days before the last one. Without a first export, or after 90 days without a sync, it asks for a new export instead.
-- `sync` compares its count with the one ListenBrainz gives and reports missing listens.
-- A listen deleted on ListenBrainz stays local.
-- An export is imported completely or not at all. An interrupted sync is done again.
-- Requests respect the rate-limit headers and retry on temporary errors.
-- Matching to owned tracks uses the recording ID, then normalized artist and title. The match is stored in `music.db`, so it can be recalculated. If several albums hold the recording, all are linked.
+One setting, `services.contact`, is sent to MusicBrainz, Wikidata and ListenBrainz. It is `https://github.com/matias-ceau/LinerNodes` today. `listenbrainz.contact` is still read when `services.contact` is empty. Without any contact, `enrich` refuses to start and says which setting to fill.
 
-### Notes
+### Behaviour
 
-Location: `~/Sync/brain-dump/music/albums/` and `music/people/`, configurable.
-
-**First import** (`linernodes notes import`):
-
-- Copies the 842 notes with `ntype: album`, wherever they are in `~/PKM/notes`.
-- Copies notes of `ntype: person` only when an album links to them as artist or contributor. People linked only by `recommended_by` are not copied: they are friends and family, and `brain-dump` is pushed to GitHub.
-- Does not copy covers (447 MB). Cover lines stay as they are, so covers will not display in `brain-dump` for now.
-- Keeps the body text exactly, including `recommended_by` names (kept on purpose: "recommended by" is a link worth having).
-- Changes only the header: adds the fields below, and drops the `latitude`, `longitude` and `altitude` values. An existing destination file is never overwritten.
-- After import, the `brain-dump` copy is the one in use. The original is an archive. `notes check` reports originals edited since the import, but does not merge them.
-- Shows the plan and writes only with `--apply`.
-
-**Added header fields:**
-
-```yaml
-origin: human        # human | ai | mixed
-mb_albumid: f5a10bd9-3080-42c8-a88b-967d785607e9   # only when known
-```
-
-**AI blocks**, defined now and written from step 2:
-
-```markdown
-%% ai:begin id=credits sources=musicbrainz hash=3f2a… %%
-Text the AI may update.
-%% ai:end %%
-```
-
-- AI may write only inside its own blocks.
-- `hash` covers the block text. If it no longer matches, a human edited the block: it is now human text and AI never touches it again.
-- A malformed or unclosed block makes the whole note read-only for the program, with a warning.
-- Writes are atomic. If the file changed since it was read, the write is abandoned.
-- Syncthing conflict files are ignored and reported.
-
-**Reading:** fields are accepted in the header and as `field:: value` lines, as in the current notes. Albums match beets by album ID, then release group, then artist and title. Unmatched albums stay in the graph as not owned.
-
-### Repairs
-
-- Fix the mutable defaults that stop `knowledge_graph/models.py` from loading.
-- Remove import fallbacks and stubs that hide errors in project modules. Streamlit loads only when an interface starts.
-- Register the existing MCP tools for real, and test that the server lists them. Since they control playback without a password, the server listens on `127.0.0.1` by default instead of `0.0.0.0`. One existing test expects the old address: approving this spec approves changing that test.
-- Graph reads from the relations table, so genres, labels and people appear in the current explorer.
-- Update outdated tests to the current command names (`player play` instead of `play`). No test is deleted or weakened. Tests of the DuckDB backend run on its replacement.
-- Remove unused dependencies, including `duckdb` and `vit`.
-- Correct README commands that do not exist.
+- `enrich` can be stopped at any time. What was answered is kept, and the next run continues.
+- A second run asks only for what is missing.
+- On a refusal (503 or 429) it waits as long as the service asks, or longer each time, and gives up on that item after a few tries. The item stays "to ask" and the run continues.
+- An answer that is not valid JSON is not kept.
+- `sync` applies the kept answers and says how many albums still wait for `enrich`. It makes no request to these two services.
+- `knowledge import-release` keeps working and stores its answer in `lookups.db`, so a rebuild keeps it.
 
 ### Commands
 
 ```text
-linernodes sync                 beets, ListenBrainz, then notes
-linernodes sources sync beets
-linernodes history import listenbrainz_<user>_<time>.zip
-linernodes history sync
-linernodes history stats
-linernodes notes import [--apply]
-linernodes notes check          malformed blocks, conflicts, unmatched albums
-linernodes database rebuild
-linernodes knowledge related "Herbie Hancock"
+linernodes enrich                    ask for what is missing, then update the graph
+linernodes enrich --credited         also ask about musicians found in the credits
+linernodes enrich --limit 100        stop after 100 requests
+linernodes enrich --refresh          ask again for what is already kept
+linernodes enrich --status           what is kept, missing, not found; no request
+linernodes knowledge related "Ron Carter" [--role bass]
 ```
 
-`sync` continues if one source is unavailable, reports it, and exits with an error code.
+## Edge cases
+
+- The network drops in the middle of an answer: nothing is kept for that item.
+- The same person credited under two spellings on one album: one node, by ID.
+- A credit on the whole release and on each track: one link, tracks listed.
+- A credit with qualifiers (`guest`, `solo`, `additional`): kept beside the role.
+- An album present in beets twice (8 today): asked once.
+- An album that leaves beets and the notes: its answer stays in `lookups.db`, its links leave `music.db`.
+- A release with 200 tracks or a very large answer: accepted, no size limit below the service's own.
+- The clock moves backwards: pacing still leaves one second between requests.
 
 ## Done when
 
 On the owner's real data:
 
-- all beets tracks and album copies are imported (10,251 and 856 on 2026-12-27);
-- local listens are at least the count ListenBrainz reports;
-- a second `sync` adds no row and changes no note;
-- `database rebuild` leaves `history.db` unchanged;
-- all 842 album notes are copied, and originals have identical checksums before and after;
-- about 760 album notes match a beets album;
-- `knowledge related "Herbie Hancock"` lists links with their origin;
-- `ruff`, `pyright` and `pytest` pass. Tests make no network request.
+- every album with an ID is answered or listed as not found (850 on 2026-12-27);
+- *Head Hunters* lists Bennie Maupin with `bass clarinet` and its tracks, origin `musicbrainz`;
+- `knowledge related "Ron Carter"` lists the albums he plays on, with his role;
+- two albums that share a standard are linked through its work;
+- at least 280 `influenced_by` links come from Wikidata (291 measured);
+- a second `enrich` makes no request;
+- `database rebuild` with the network cut gives the same number of links as before;
+- the four mis-tagged albums appear in the report;
+- `ruff`, `pyright` and `pytest` pass. Tests make no network request and prove the one-second pacing with a fake clock.
 
 ## Order of work
 
-1. Repairs and green tests.
-2. Databases and relations.
-3. beets.
-4. ListenBrainz.
-5. Notes.
-6. Documentation and real-data check.
+1. Kept answers (`lookups.db`) and the paced, polite client.
+2. Albums: credits, works, genres.
+3. Artists: bands, teachers, collaborations.
+4. Wikidata.
+5. `enrich`, `sync` and `rebuild` together, the report.
+6. Real-data run and documentation.
 
-Work happens on `dev/foundations`, with a commit at each green state.
+Work happens on `dev/enrichment`, with a commit at each green state.
 
 ## Left to the builder
 
-Table and column names, name normalization, hash format, retry timing, internal module split.
+Table and column names, whether the existing `musicbrainzngs` dependency or the standard library makes the requests, how Wikidata is queried, retry timing, batch sizes, how track lists are written on a link.

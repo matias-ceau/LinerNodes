@@ -36,6 +36,7 @@ class RelationshipType(Enum):
     RECOMMENDED_BY = "recommended_by"
     COLLABORATED_WITH = "collaborated_with"
     INFLUENCED_BY = "influenced_by"
+    TAUGHT_BY = "taught_by"  # student -> teacher
     SIMILAR_TO = "similar_to"
 
     # Genre relationships
@@ -46,6 +47,7 @@ class RelationshipType(Enum):
     COMPOSITION_OF = "composition_of"
     ARRANGEMENT_OF = "arrangement_of"
     COVER_OF = "cover_of"
+    INCLUDES_WORK = "includes_work"  # album -> tune played on it
 
 
 @dataclass

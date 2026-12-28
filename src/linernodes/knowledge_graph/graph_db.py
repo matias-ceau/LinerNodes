@@ -137,6 +137,44 @@ def _to_json(value: Any) -> str:
     raise TypeError(f"cannot store {type(value).__name__}")
 
 
+def _details(r: Relationship) -> tuple[str, str | None, str | None]:
+    """What a link says beyond its identity, as stored."""
+    return (
+        json.dumps(r.attributes, default=_to_json, ensure_ascii=False),
+        r.begin_date.isoformat() if r.begin_date else None,
+        r.end_date.isoformat() if r.end_date else None,
+    )
+
+
+def _differ(new: tuple[Any, ...], stored: tuple[Any, ...]) -> bool:
+    """Compare details by meaning: the order of keys in the stored text does not count."""
+    return (json.loads(new[0]), *new[1:]) != (json.loads(stored[0]), *stored[1:])
+
+
+def check_storable(data: GraphData) -> None:
+    """Raise `TypeError` or `ValueError` when something in `data` could not be written."""
+
+    def text(value: Any) -> None:
+        if not isinstance(value, str):
+            raise TypeError(f"{value!r} is not text")
+        value.encode("utf-8")  # half a character cannot be stored
+
+    for entity in data.entities.values():
+        extra = {
+            f.name: getattr(entity, f.name)
+            for f in fields(entity)
+            if f.name not in _COLUMNS
+        }
+        text(json.dumps(extra, default=_to_json, ensure_ascii=False))
+        for value in (entity.id, entity.name, entity.mbid or ""):
+            text(value)
+    for link in data.relationships.values():
+        for value in (link.id, link.source_id, link.target_id, link.role):
+            text(value)
+        text(link.reference or "")
+        text(_details(link)[0])
+
+
 def _to_datetime(value: Any) -> Any:
     return datetime.fromisoformat(value) if isinstance(value, str) else value
 
@@ -279,9 +317,7 @@ class KnowledgeGraphDB:
                     r.role,
                     r.origin,
                     r.reference,
-                    json.dumps(r.attributes, default=_to_json, ensure_ascii=False),
-                    r.begin_date.isoformat() if r.begin_date else None,
-                    r.end_date.isoformat() if r.end_date else None,
+                    *_details(r),
                     r.created_at.isoformat(),
                 )
                 for r in relationships
@@ -334,12 +370,13 @@ class KnowledgeGraphDB:
         """
         with self.conn:
             before = {
-                row[0]
+                row[0]: tuple(row[1:])
                 for row in self.conn.execute(
-                    "SELECT id FROM relationships WHERE origin = ?", (origin,)
+                    "SELECT id, attributes, begin_date, end_date FROM relationships WHERE origin = ?",
+                    (origin,),
                 )
             }
-            stale = before - data.relationships.keys()
+            stale = before.keys() - data.relationships.keys()
             self.conn.executemany(
                 "DELETE FROM relationships WHERE id = ?", ((i,) for i in stale)
             )
@@ -351,10 +388,22 @@ class KnowledgeGraphDB:
             self._write_relationships(
                 r for i, r in data.relationships.items() if i not in before
             )
+            # The same link may come back with other details: tracks, dates.
+            self.conn.executemany(
+                "UPDATE relationships SET attributes = ?, begin_date = ?, end_date = ? WHERE id = ?",
+                (
+                    (*details, i)
+                    for i, r in data.relationships.items()
+                    if i in before and _differ(details := _details(r), before[i])
+                ),
+            )
             self.conn.execute(
                 "DELETE FROM entities WHERE id NOT IN (SELECT entity_id FROM entity_origins)"
             )
-        return {"added": len(data.relationships.keys() - before), "removed": len(stale)}
+        return {
+            "added": len(data.relationships.keys() - before.keys()),
+            "removed": len(stale),
+        }
 
     def _only_from(self, entity_id: str | None, origin: str) -> bool:
         row = self.conn.execute(
@@ -362,6 +411,27 @@ class KnowledgeGraphDB:
             (entity_id, origin),
         ).fetchone()
         return row is None
+
+    def unreferenced(self, origin: str) -> GraphData:
+        """Links of `origin` that name no reference, with the entities they join.
+
+        They were written straight into the graph: nothing kept can give them again.
+        """
+        data = GraphData()
+        sources = self.conn.execute(
+            "SELECT DISTINCT source_id FROM relationships "
+            "WHERE origin = ? AND COALESCE(reference, '') = ''",
+            (origin,),
+        ).fetchall()
+        for (source_id,) in sources:
+            for rel in self.get_relationships(source_id):
+                if rel.origin == origin and not rel.reference:
+                    data.link(rel)
+                    for end in (rel.source_id, rel.target_id):
+                        entity = self.get_entity(end)
+                        if entity:
+                            data.add_entity(entity)
+        return data
 
     def export_origins(self, excluded: Iterable[str]) -> dict[str, GraphData]:
         """Return the contribution of every origin not listed in `excluded`."""

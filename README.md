@@ -126,10 +126,10 @@ uv tool install -e .
 ### Basic Setup
 
 ```bash
+# MusicBrainz, Wikidata and ListenBrainz ask clients for a contact address or URL
+linernodes config set services contact https://example.org
 # Name your ListenBrainz account (only its public listens are read)
 linernodes config set listenbrainz username your_name
-# ListenBrainz asks clients for a contact address or URL
-linernodes config set listenbrainz contact https://example.org
 
 # Import your past listens: download the export from
 # https://listenbrainz.org/settings/export/ first
@@ -141,6 +141,10 @@ linernodes notes import --apply
 
 # Bring beets, recent listens and notes together. Run it as often as you like.
 linernodes sync
+
+# Ask MusicBrainz and Wikidata who plays on each album, and who played with whom.
+# One request per second: about an hour the first time. It can be stopped and resumed.
+linernodes enrich
 
 # Setup and start MPD for playback
 linernodes mpd setup
@@ -189,6 +193,7 @@ uv run linernodes interface web
 |---|---|---|
 | `music.db` | albums, tracks, and the graph: artists, genres, labels and their links | Yes: `linernodes database rebuild` |
 | `history.db` | every listen, kept forever | **No.** Back it up. |
+| `lookups.db` | every answer from MusicBrainz and Wikidata, as received | Yes, by asking again for an hour: `linernodes enrich`. Never deleted by the program. |
 
 Every link in the graph records its origin (`beets`, `note`, `musicbrainz`...), so a new
 import of one source never touches what another one said.
@@ -212,9 +217,11 @@ sources:
       library: ~/.config/beets/library.db   # opened read-only
       directory: ~/music                    # `directory` in the beets configuration
 
+services:
+  contact: https://example.org              # sent with every request to MusicBrainz, Wikidata, ListenBrainz
+
 listenbrainz:
   username: your_name
-  contact: https://example.org
 
 notes:
   dir: ~/Sync/brain-dump/music              # shared by humans and AI
@@ -228,7 +235,12 @@ mpd:
 
 ### Synchronization
 ```bash
-linernodes sync                      # beets, ListenBrainz, then notes
+linernodes sync                      # beets, ListenBrainz, notes, then the kept credits
+linernodes enrich                    # ask MusicBrainz and Wikidata for what is missing
+linernodes enrich --credited         # also ask about the musicians found in the credits
+linernodes enrich --limit 100        # stop after 100 requests
+linernodes enrich --refresh          # ask again for what is already kept
+linernodes enrich --status           # what is kept, missing, to correct; no request
 linernodes sources sync beets        # one source only
 linernodes history import FILE.zip   # past listens, from a ListenBrainz export
 linernodes history sync              # recent listens
@@ -256,13 +268,14 @@ linernodes player albums
 
 ### Knowledge Graph
 ```bash
-# Import from MusicBrainz
+# Add releases you do not own, from a MusicBrainz search
 linernodes knowledge import-release "Radiohead OK Computer"
 
 # Explore relationships
 linernodes knowledge stats
 linernodes knowledge search "jazz fusion"
 linernodes knowledge related "Miles Davis"   # links, with the origin of each
+linernodes knowledge related "Ron Carter" --role bass   # where he plays bass
 ```
 
 ### Database Operations

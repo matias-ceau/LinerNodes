@@ -147,11 +147,93 @@ def rebuild() -> None:
 
 
 @click.command()
+@click.option(
+    "--credited",
+    is_flag=True,
+    help="Also ask about the musicians found in the credits.",
+)
+@click.option(
+    "--limit", type=click.IntRange(min=1), help="Stop after this many requests."
+)
+@click.option("--refresh", is_flag=True, help="Ask again for what is already kept.")
+@click.option(
+    "--status",
+    "only_status",
+    is_flag=True,
+    help="Show what is kept and what is missing, without any request.",
+)
+def enrich(credited: bool, limit: int | None, refresh: bool, only_status: bool) -> None:
+    """Ask MusicBrainz and Wikidata for credits and artist links, and keep their answers.
+
+    One request per second: the first run takes about an hour. It can be stopped
+    at any time and continues where it was.
+    """
+    from rich.progress import BarColumn, Progress, TextColumn, TimeRemainingColumn
+
+    console = Console()
+    failed = False
+    with _clear_errors():
+        service = SyncService().enrichment()
+        if not only_status:
+            waiting = service.pending(credited, refresh).requests
+            columns = (
+                TextColumn("{task.description}"),
+                BarColumn(),
+                TextColumn("{task.completed}/{task.total}"),
+                TimeRemainingColumn(),
+            )
+            with Progress(*columns, console=console, transient=True) as progress:
+                task = progress.add_task("Asking", total=min(waiting, limit or waiting))
+                done = 0
+
+                def step(kind: str, key: str, outcome: str, left: int) -> None:
+                    nonlocal done
+                    done += 1
+                    # Credits name more musicians to ask about: the end moves as the run learns.
+                    total = done + left if limit is None else max(done, limit)
+                    progress.update(
+                        task,
+                        completed=done,
+                        total=min(done + left, total),
+                        description=f"{kind}: {outcome}",
+                    )
+
+                result = service.run(limit, credited, refresh, step)
+            failed = bool(result.gave_up)
+            console.print(
+                f"{result.requests} requests: {result.kept} answers kept, "
+                f"{result.not_found} not found, {result.gave_up} without answer"
+            )
+            for origin, links in result.links.items():
+                console.print(
+                    f"{origin}: {links['added']} links added, {links['removed']} removed"
+                )
+            if result.stopped:
+                console.print(f"Stopped: {escape(result.stopped)}", soft_wrap=True)
+        table = Table("", "Concerned", "Kept", "Not found", "To ask")
+        for name, counts in service.status(credited).items():
+            table.add_row(name, *(f"{n:,}" for n in counts.values()))
+        console.print(table)
+        for title, items in service.report().items():
+            console.print(f"{title} ({len(items)})")
+            shown = items if only_status else items[:10]
+            for item in shown:
+                console.print(f"  {escape(item)}", soft_wrap=True)
+            if len(items) > len(shown):
+                console.print(
+                    f"  {len(items) - len(shown)} more: linernodes enrich --status"
+                )
+    if failed:
+        raise click.exceptions.Exit(1)
+
+
+@click.command()
 @click.argument("name")
 @click.option(
     "--limit", default=50, show_default=True, help="Links shown for each entity."
 )
-def related(name: str, limit: int) -> None:
+@click.option("--role", help="Only links whose role contains this word, as in 'bass'.")
+def related(name: str, limit: int, role: str | None) -> None:
     """Show what NAME is linked to, and where each link comes from."""
     from ..knowledge_graph.graph_db import KnowledgeGraphDB
     from ..text import normalize_name
@@ -171,6 +253,8 @@ def related(name: str, limit: int) -> None:
             assert entity.id is not None
             origins: dict[tuple[str, str, str, str], set[str]] = defaultdict(set)
             for link in graph.get_relationships(entity.id):
+                if role and role.casefold() not in link.role.casefold():
+                    continue
                 outgoing = link.source_id == entity.id
                 other = graph.get_entity(link.target_id if outgoing else link.source_id)
                 if other:
