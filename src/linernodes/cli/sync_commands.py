@@ -15,6 +15,7 @@ from rich.markup import escape
 from rich.table import Table
 
 from ..knowledge_graph.note_credits import NO_CREDITS
+from ..knowledge_graph.note_people import SEVERAL_ARTISTS
 from ..services.sync_service import SyncService
 
 
@@ -152,16 +153,75 @@ def notes_credits(write: bool, album: str, show: str | None) -> None:
         )
         click.echo(f"Up to date: {plan.same}")
         written = credits.apply(plan) if write else None
-    for kind, found in plan.skipped.items():
-        click.echo(f"Skipped, {kind} ({len(found)})")
-        for item in found:
-            click.echo(f"  {item}")
+    _tell_skipped(plan.skipped)
     if written is not None:
         click.echo(f"Written: {written} notes")
         if written != len(plan.changes):
             raise click.exceptions.Exit(1)
     elif plan.changes:
         click.echo("Nothing written. Add --apply to write.")
+
+
+@notes.command("people")
+@click.option(
+    "--apply", "write", is_flag=True, help="Write the blocks, and the notes to create."
+)
+@click.option(
+    "--create", is_flag=True, help="Also add a note for the artists who have none."
+)
+@click.option(
+    "--least",
+    type=click.IntRange(min=1),
+    default=5,
+    show_default=True,
+    help="The number of noted albums that earns a note.",
+)
+@click.option("--name", default="", help="Only the notes whose name contains this.")
+@click.option(
+    "--show",
+    default=None,
+    help="Print the block of the notes whose name contains this.",
+)
+def notes_people(
+    write: bool, create: bool, least: int, name: str, show: str | None
+) -> None:
+    """Write into each people note its albums here, bands, teachers and influences.
+
+    Without --apply, only says what would be written.
+    """
+    with _clear_errors():
+        people = SyncService().note_people
+        plan = people.plan(name if show is None else show, create, least)
+        if show is not None:
+            for place, block in plan.blocks.items():
+                click.echo(f"{place}\n\n{block}\n")
+            return
+        updates = [change for change in plan.changes if not change.created]
+        new = sum(change.new for change in updates)
+        click.echo(
+            f"To write: {len(updates)} notes ({new} new, {len(updates) - new} updated)"
+        )
+        if create:
+            click.echo(f"To create: {len(plan.changes) - len(updates)} notes")
+        click.echo(f"Up to date: {plan.same}")
+        written = people.apply(plan) if write else None
+    _tell_skipped(plan.skipped)
+    if written is not None:
+        created = sum(change.created for change in plan.done)
+        click.echo(f"Written: {written - created} notes")
+        if create:
+            click.echo(f"Created: {created} notes")
+        if written != len(plan.changes):
+            raise click.exceptions.Exit(1)
+    elif plan.changes:
+        click.echo("Nothing written. Add --apply to write.")
+
+
+def _tell_skipped(skipped: dict[str, list[str]]) -> None:
+    for kind, found in skipped.items():
+        click.echo(f"Skipped, {kind} ({len(found)})")
+        for item in found:
+            click.echo(f"  {item}")
 
 
 @notes.command("check")
@@ -177,6 +237,9 @@ def notes_check() -> None:
         unlinked = credits.names_without_link()
         if unlinked:
             problems["names without a link"] = unlinked
+        several = service.note_people.plan().skipped.get(SEVERAL_ARTISTS, [])
+        if several:
+            problems[SEVERAL_ARTISTS] = several
     for kind, found in problems.items():
         click.echo(f"{kind} ({len(found)})")
         for item in found:

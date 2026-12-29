@@ -150,6 +150,11 @@ linernodes enrich
 linernodes notes credits
 linernodes notes credits --apply
 
+# Write into each people note its albums here, bands, teachers and influences.
+# With --create, artists on at least 5 noted albums get a note when they have none.
+linernodes notes people
+linernodes notes people --create --apply
+
 # Setup and start MPD for playback
 linernodes mpd setup
 ```
@@ -254,6 +259,12 @@ linernodes notes check               # malformed notes, conflicts, albums not in
 linernodes notes credits             # which notes would get or update their credits block
 linernodes notes credits --apply     # write the blocks; human text is never changed
 linernodes notes credits --show Head # print the block of the notes whose name contains this
+linernodes notes people              # which people notes would get or update their block
+linernodes notes people --apply      # write the blocks; human text is never changed
+linernodes notes people --create     # also the notes to add; --apply writes them
+linernodes notes people --least 3    # the number of noted albums that earns a note (default 5)
+linernodes notes people --name Hanc  # only the notes whose name contains this
+linernodes notes people --show Hanc  # print the block of the notes whose name contains this
 ```
 
 ### Music Player
