@@ -72,6 +72,11 @@ def block_hash(text: str) -> str:
     return hashlib.sha256(text.replace("\r\n", "\n").strip().encode()).hexdigest()[:16]
 
 
+def well_formed_mbid(text: str) -> str | None:
+    found = _MBID.fullmatch(text.lower())
+    return found[0] if found else None
+
+
 @dataclass
 class Note:
     path: Path
@@ -98,8 +103,7 @@ class Note:
         )
 
     def mbid(self, name: str) -> str | None:
-        found = _MBID.fullmatch(self.value(name).lower())
-        return found[0] if found else None
+        return well_formed_mbid(self.value(name))
 
     def links(self, name: str) -> list[str]:
         """Return the names linked by a field, without repeats."""
