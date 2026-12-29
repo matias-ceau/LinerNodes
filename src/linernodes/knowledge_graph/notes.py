@@ -10,13 +10,13 @@ import hashlib
 import json
 import os
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..backend.database.database import LinerDatabase, default_db_path
-from ..text import normalize_name, normalize_title
+from ..text import normalize_name, normalize_title, same_name_key
 from .graph_db import GraphData, NameRank, entity_id, make_relationship
 from .models import Album, Artist, EntityType, Genre, Label, Person, RelationshipType
 
@@ -39,6 +39,7 @@ _HEADER = re.compile(
     r"\A\ufeff?---[ \t]*\r?\n(.*?)^---[ \t]*(?:\r?\n|\Z)", re.DOTALL | re.MULTILINE
 )
 _KEY = re.compile(r"([A-Za-z_][\w-]*)[ \t]*:(?:[ \t]+(.*?))?[ \t]*\r?\n?\Z")
+_NEXT_FIELD = re.compile(r"[^\s-].*?:(?:\s|\Z)")
 _FIELD = re.compile(
     r"^[ \t]*(?:[-+*] )?\**([A-Za-z_]\w*)\**[ \t]*::[ \t]*(.*?)[ \t]*\r?$", re.MULTILINE
 )
@@ -72,6 +73,20 @@ def block_hash(text: str) -> str:
     return hashlib.sha256(text.replace("\r\n", "\n").strip().encode()).hexdigest()[:16]
 
 
+def well_formed_mbid(text: str) -> str | None:
+    found = _MBID.fullmatch(text.lower())
+    return found[0] if found else None
+
+
+def is_utf8(name: str) -> bool:
+    """Whether the name of a file is text. Python keeps the bytes that are not as surrogates."""
+    try:
+        name.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 @dataclass
 class Note:
     path: Path
@@ -98,8 +113,34 @@ class Note:
         )
 
     def mbid(self, name: str) -> str | None:
-        found = _MBID.fullmatch(self.value(name).lower())
-        return found[0] if found else None
+        return well_formed_mbid(self.value(name))
+
+    def header_mbid(self, name: str) -> str | None:
+        """The ID a header field holds, or None when the field is absent or empty.
+
+        The case of the field name does not count. Raises NoteError when something else
+        than one ID is there: the owner meant somebody, and nobody knows whom.
+        """
+        match = _HEADER.match(self.text)
+        lines = match[1].splitlines() if match else []
+        field_line = re.compile(rf"\s*[\"']?{re.escape(name)}[\"']?\s*:", re.IGNORECASE)
+        found: set[str | None] = set()
+        for number, line in enumerate(lines):
+            if not field_line.match(line):
+                continue
+            entry = _KEY.match(line)
+            # Written in a way the notes reader does not see, it still says something.
+            value = _unquote(entry[2] or "") if entry else line.split(":", 1)[1].strip()
+            following = next(
+                (x for x in lines[number + 1 :] if x.strip() and x[0] != "#"), ""
+            )
+            if following and not _NEXT_FIELD.match(following):
+                value += following  # a list, or a value on several lines
+            if value:
+                found.add(well_formed_mbid(value) if entry else None)
+        if None in found or len(found) > 1:
+            raise NoteError(f"unclear {name}")
+        return next(iter(found), None)
 
     def links(self, name: str) -> list[str]:
         """Return the names linked by a field, without repeats."""
@@ -290,6 +331,8 @@ def write_note(path: Path, text: str, expected: bytes | None) -> None:
             except FileExistsError:
                 raise NoteError(f"{path.name} already exists") from None
             return
+        if path.is_symlink():  # it would be replaced by a file
+            raise NoteError(f"{path.name}: symbolic link")
         if not path.is_file() or path.read_bytes() != expected:
             raise NoteError(f"{path.name} changed since it was read")
         temporary.chmod(path.stat().st_mode)
@@ -398,22 +441,48 @@ class ObsidianNotes:
 
     def names_outside(self) -> dict[str, list[Path]]:
         """Names used in the rest of the vault: `[[links]]` to them would be ambiguous."""
-        vault = next(
-            (p for p in self.notes_dir.parents if (p / ".obsidian").is_dir()), None
-        )
+        vault = self._vault()
         names: dict[str, list[Path]] = defaultdict(list)
         for path in _markdown_files(vault) if vault else ():
             if self.notes_dir not in path.parents:
                 names[path.name.casefold()].append(path)
         return names
 
+    def names_taken(self) -> Counter[str]:
+        """How many notes of the whole vault bear each name, by `same_name_key`.
+
+        Unlike the notes reader, this also counts the files that end in ".MD".
+        """
+        names: Counter[str] = Counter()
+        for folder, folders, files in os.walk(self._vault() or self.notes_dir):
+            folders[:] = [name for name in folders if not name.startswith(".")]
+            names.update(
+                same_name_key(name[:-3])
+                for name in files
+                if name[-3:].casefold() == ".md" and not name.startswith(".")
+            )
+        return names
+
+    def _vault(self) -> Path | None:
+        return next(
+            (p for p in self.notes_dir.parents if (p / ".obsidian").is_dir()), None
+        )
+
     # Reading
 
     def read_all(self) -> list[Note]:
-        return [
-            parse_note(path, path.read_bytes())
-            for path in _markdown_files(self.notes_dir)
-        ]
+        notes = []
+        for path in _markdown_files(self.notes_dir):
+            note = parse_note(path, path.read_bytes())
+            if not is_utf8(str(path.relative_to(self.notes_dir))):
+                note.problem = note.problem or "its name is not valid UTF-8"
+            notes.append(note)
+        return notes
+
+    def place(self, path: Path) -> str:
+        """A note, from the notes folder, as it can be printed."""
+        relative = os.fsencode(path.relative_to(self.notes_dir))
+        return relative.decode("utf-8", "backslashreplace")
 
     def match_albums(
         self, notes: Iterable[Note], library: LinerDatabase
@@ -460,7 +529,7 @@ class ObsidianNotes:
         names = _ArtistNames(library)
         problems: dict[str, list[str]] = defaultdict(list)
         for note in notes:
-            place = str(note.path.relative_to(self.notes_dir))
+            place = self.place(note.path)
             if note.problem:
                 problems["unreadable"].append(f"{place}: {note.problem}")
             for block in note.blocks:
@@ -477,7 +546,7 @@ class ObsidianNotes:
                     if names.is_ambiguous(name)
                 ]
         problems["sync conflicts"] = [
-            str(path.relative_to(self.notes_dir))
+            self.place(path)
             for path in sorted(self.notes_dir.rglob("*.sync-conflict-*"))
         ]
         if self.archive:

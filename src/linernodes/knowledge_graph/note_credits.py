@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter, defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -16,16 +17,24 @@ from typing import Any
 from ..backend.database.database import LinerDatabase
 from ..text import normalize_name
 from .graph_db import NameRank
+from .note_writing import (
+    CANNOT_BE_WRITTEN,
+    EDITED,
+    UNREADABLE,
+    can_be_shown,
+    file_name,
+    known_block,
+    link_to,
+    updated_note,
+    write_notes,
+)
 from .notes import (
     CONTRIBUTORS,
     Note,
     NoteError,
     ObsidianNotes,
     album_identity,
-    block_hash,
-    with_ai_block,
-    with_header_value,
-    write_note,
+    is_utf8,
 )
 
 BLOCK = "credits"
@@ -79,9 +88,8 @@ LEFT_OUT = frozenset(
         "video director",
     }
 )
+TIES = ("member_of", "taught_by", "influenced_by")  # whatever says so
 WRITERS = frozenset({"composer", "writer", "lyricist", "librettist"})
-_REFUSED = re.compile(r'[\[\]|#^\\/:*"<>?]')  # what a file name or a link cannot hold
-_BREAKS_A_LINK = re.compile(r"[\[\]|]")
 _LINK = re.compile(r"\[\[([^\]|#]+)")
 
 
@@ -103,29 +111,39 @@ class CreditsPlan:
 
 
 @dataclass(frozen=True)
-class _Credit:
+class Credit:
     person: str
     role: str
     tracks: tuple[str, ...]
     qualifiers: tuple[str, ...]  # those that hold for every track of the role
 
 
-class _Graph:
+class CreditsGraph:
     """What the graph says about the credits, read once."""
 
     def __init__(self, library: LinerDatabase) -> None:
         self.names: dict[str, str] = {}
         self.known: dict[str, set[str]] = defaultdict(set)
         self.listing: dict[str, set[str]] = defaultdict(set)  # album -> all its tracks
-        self.credits: dict[str, list[_Credit]] = defaultdict(list)
+        self.credits: dict[str, list[Credit]] = defaultdict(list)
         self.tunes: dict[str, dict[str, tuple[str, ...]]] = defaultdict(dict)
         self.writers: dict[str, set[str]] = defaultdict(set)
         self.artists: dict[str, set[str]] = defaultdict(set)
         self.owned_artists: set[str] = set()
+        self.people: set[str] = set()  # every artist, bands included
+        self.mbids: dict[str, str] = {}
+        # (kind, read backwards) -> artist -> artists
+        self.ties: dict[tuple[str, bool], dict[str, set[str]]] = {
+            (kind, back): defaultdict(set) for kind in TIES for back in (False, True)
+        }
         with library.connection() as conn:
-            for row in conn.execute("SELECT id, name FROM entities"):
-                self.names[row["id"]] = _plain(row["name"])
+            for row in conn.execute("SELECT id, entity_type, name, mbid FROM entities"):
+                self.names[row["id"]] = plain(row["name"])
                 self.known[row["id"]].add(row["name"])
+                if row["entity_type"] in ("artist", "person"):
+                    self.people.add(row["id"])
+                    if row["mbid"]:
+                        self.mbids[row["id"]] = row["mbid"].lower()
             # Usual names only: how one record credited somebody may be a wrong tag.
             for row in conn.execute(
                 "SELECT entity_id, name FROM entity_names WHERE rank < ?",
@@ -135,7 +153,8 @@ class _Graph:
             rows = conn.execute(
                 "SELECT source_id, target_id, relationship_type, role, origin, attributes "
                 "FROM relationships WHERE relationship_type IN "
-                "('contributor', 'includes_work', 'performed_by')"
+                "('contributor', 'includes_work', 'performed_by', "
+                "'member_of', 'taught_by', 'influenced_by')"
             ).fetchall()
         for row in rows:
             source, target, kind = row["source_id"], row["target_id"], row[2]
@@ -145,6 +164,9 @@ class _Graph:
                     self.owned_artists.add(target)
                 elif row["origin"] == ORIGIN:
                     self.listing[source].update(_tracks(row["attributes"]))
+            elif kind in TIES:
+                self.ties[kind, False][source].add(target)
+                self.ties[kind, True][target].add(source)
             elif row["origin"] != ORIGIN:
                 continue
             elif kind == "includes_work":
@@ -155,7 +177,7 @@ class _Graph:
             else:
                 self.credits[source].append(_credit(target, row))
 
-    def played(self, album: str) -> list[_Credit]:
+    def played(self, album: str) -> list[Credit]:
         return [c for c in self.credits.get(album, ()) if _is_music(c.role)]
 
     def written_by(self, album: str) -> Counter[str]:
@@ -175,17 +197,17 @@ def _tracks(attributes: str) -> tuple[str, ...]:
     return tuple(str(track) for track in found)
 
 
-def _credit(person: str, row: Any) -> _Credit:
+def _credit(person: str, row: Any) -> Credit:
     attributes = json.loads(row["attributes"])
     tracks = tuple(str(track) for track in attributes.get("tracks") or [])
     qualifiers = attributes.get("qualifiers") or {}
     whole = tuple(
         name for name in sorted(qualifiers) if set(qualifiers[name]) >= set(tracks)
     )
-    return _Credit(person, _plain(row["role"]), tracks, whole)
+    return Credit(person, plain(row["role"]), tracks, whole)
 
 
-def _plain(text: str) -> str:
+def plain(text: str) -> str:
     """Text from outside, safe on one line of a note: no line break, no comment or link mark."""
     text = " ".join(text.split())
     for mark, harmless in (("%%", "% %"), ("[[", "[ ["), ("]]", "] ]")):
@@ -202,11 +224,15 @@ def _position(track: str) -> tuple[int, ...]:
     return tuple(int(part) if part.isdigit() else 0 for part in track.split("."))
 
 
-class _Links:
+class Links:
     """Which names are links, and where each one goes."""
 
     def __init__(
-        self, graph: _Graph, albums: set[str], notes: list[Note], reserved: set[str]
+        self,
+        graph: CreditsGraph,
+        albums: set[str],
+        notes: list[Note],
+        reserved: set[str],
     ) -> None:
         self.graph = graph
         self.on: dict[str, set[str]] = defaultdict(set)  # person -> noted albums
@@ -227,11 +253,13 @@ class _Links:
             taken.add(normalize_name(note.path.stem))
             taken.update(normalize_name(text) for text in _LINK.findall(note.own_text))
         shared = sorted(tune for tune, found in self.shared.items() if len(found) > 1)
-        titles = Counter(normalize_name(_clean(graph.names[tune])) for tune in shared)
+        titles = Counter(
+            normalize_name(file_name(graph.names[tune])) for tune in shared
+        )
         self.tunes = {
-            tune: _clean(graph.names[tune])
+            tune: file_name(graph.names[tune])
             for tune in shared
-            if titles[key := normalize_name(_clean(graph.names[tune]))] == 1
+            if titles[key := normalize_name(file_name(graph.names[tune]))] == 1
             and key not in taken
         }
 
@@ -244,7 +272,7 @@ class _Links:
         written: dict[str, Counter[str]] = defaultdict(Counter)
         for note in notes:
             texts = (
-                [note.path.stem]
+                [name for name in (note.path.stem,) if is_utf8(name)]
                 if note.kind == "person"
                 else [n for key in ("artist", *CONTRIBUTORS) for n in note.links(key)]
             )
@@ -260,7 +288,7 @@ class _Links:
                 continue
             # A name the owner already links is where the link goes: one artist, one note.
             target = min(
-                owners or [_clean(graph.names[person])],
+                owners or [file_name(graph.names[person])],
                 key=lambda text: (-owners[text], text),
             )
             wanted[normalize_name(target)].append((person, target))
@@ -281,29 +309,39 @@ class _Links:
             targets[person] = target
         return targets, refused
 
+    def place(self, person: str) -> str | None:
+        """Where the credits link a person, or None when they write a plain name."""
+        if not can_be_shown(self.graph.names[person]):
+            return None
+        return self.targets.get(person)
+
     def person(self, person: str) -> str:
-        name = self.graph.names[person]
-        target = self.targets.get(person)
-        if target is None or _BREAKS_A_LINK.search(name):
-            return name
-        return f"[[{target}]]" if target == name else f"[[{target}|{name}]]"
+        name, target = self.graph.names[person], self.place(person)
+        return name if target is None else link_to(target, name)
 
     def tune(self, tune: str) -> str | None:
         """How a tune played on several albums is written, or None when it is on one only."""
         if len(self.shared.get(tune, ())) < 2:
             return None
         name, target = self.graph.names[tune], self.tunes.get(tune)
-        if target is None or _BREAKS_A_LINK.search(name):
+        if target is None or not can_be_shown(name):
             return name
-        return f"[[{target}]]" if target == name else f"[[{target}|{name}]]"
+        return link_to(target, name)
 
 
-def _clean(name: str) -> str:
-    """A name a file could bear, the way the owner already writes them."""
-    return _REFUSED.sub("_", name).strip()
+def label(credit: Credit) -> str:
+    role = credit.role
+    for qualifier in reversed(credit.qualifiers):
+        role = f"co-{role}" if qualifier == "co" else f"{qualifier} {role}"
+    return role
 
 
-def credits_text(album: str, graph: _Graph, links: _Links) -> str | None:
+def by_weight(credits: Iterable[Credit]) -> list[Credit]:
+    """The roles of one person on an album, the one on the most tracks first."""
+    return sorted(credits, key=lambda c: (-len(c.tracks), c.role))
+
+
+def credits_text(album: str, graph: CreditsGraph, links: Links) -> str | None:
     """The credits of an album as they are written in its note, or None without any."""
     credited = {t for c in graph.credits.get(album, ()) for t in c.tracks}
     credited |= {t for found in graph.tunes.get(album, {}).values() for t in found}
@@ -316,14 +354,8 @@ def credits_text(album: str, graph: _Graph, links: _Links) -> str | None:
             return ""
         return f" ({_ranges(tracks, len(discs) > 1)})"
 
-    def label(credit: _Credit) -> str:
-        role = credit.role
-        for qualifier in reversed(credit.qualifiers):
-            role = f"co-{role}" if qualifier == "co" else f"{qualifier} {role}"
-        return role
-
     main = graph.artists.get(album, set())
-    players: dict[str, list[_Credit]] = defaultdict(list)
+    players: dict[str, list[Credit]] = defaultdict(list)
     for credit in graph.played(album):
         players[credit.person].append(credit)
 
@@ -333,7 +365,7 @@ def credits_text(album: str, graph: _Graph, links: _Links) -> str | None:
 
     lines = []
     for person in sorted(players, key=presence):
-        roles = sorted(players[person], key=lambda c: (-len(c.tracks), c.role))
+        roles = by_weight(players[person])
         said = ", ".join(f"{label(c)}{where(c.tracks)}" for c in roles)
         lines.append(f"- {links.person(person)}: {said}")
 
@@ -341,7 +373,7 @@ def credits_text(album: str, graph: _Graph, links: _Links) -> str | None:
     writers = graph.written_by(album)
     if writers:
         order = sorted(writers, key=lambda p: (-writers[p], graph.names[p], p))
-        sentences.append(_sentence(f"Written by {', '.join(map(links.person, order))}"))
+        sentences.append(sentence(f"Written by {', '.join(map(links.person, order))}"))
     made: dict[tuple[int, bool, str], set[str]] = defaultdict(set)
     for credit in graph.credits.get(album, ()):
         if credit.role in PRODUCTION:
@@ -354,7 +386,7 @@ def credits_text(album: str, graph: _Graph, links: _Links) -> str | None:
     if made:
         sentences.append(
             " ".join(
-                _sentence(
+                sentence(
                     f"{key[2][0].upper()}{key[2][1:]}: {', '.join(sorted(made[key]))}"
                 )
                 for key in sorted(made)
@@ -370,7 +402,7 @@ def credits_text(album: str, graph: _Graph, links: _Links) -> str | None:
     ]
     if shared:
         sentences.append(
-            _sentence(
+            sentence(
                 f"Also played on other albums here: {', '.join(dict.fromkeys(shared))}"
             )
         )
@@ -381,9 +413,9 @@ def credits_text(album: str, graph: _Graph, links: _Links) -> str | None:
     )
 
 
-def _sentence(text: str) -> str:
-    """End with one full stop, also after a name that ends with its own."""
-    return text if text.endswith(".") else f"{text}."
+def sentence(text: str) -> str:
+    """End with one full stop, also after a name, linked or not, that ends with its own."""
+    return text if text.endswith((".", ".]]")) else f"{text}."
 
 
 def _ranges(tracks: tuple[str, ...], several_discs: bool) -> str:
@@ -405,6 +437,27 @@ def _ranges(tracks: tuple[str, ...], several_discs: bool) -> str:
     )
 
 
+@dataclass(frozen=True)
+class Collection:
+    """The notes and the graph, read together."""
+
+    notes: list[Note]
+    albums: dict[Path, str]  # readable album note -> the album it stands for
+    graph: CreditsGraph
+    links: Links
+
+
+def read_collection(vault: ObsidianNotes, library: LinerDatabase) -> Collection:
+    notes = vault.read_all()
+    readable = [n for n in notes if n.kind == "album" and not n.problem]
+    matched = vault.match_albums(readable, library)
+    albums = {n.path: album_identity(n, matched.get(n.path)) for n in readable}
+    graph = CreditsGraph(library)
+    reserved = {name.casefold().removesuffix(".md") for name in vault.names_outside()}
+    links = Links(graph, set(albums.values()), notes, reserved)
+    return Collection(notes, albums, graph, links)
+
+
 class NoteCredits:
     """Plans and writes the credits block of the album notes."""
 
@@ -414,71 +467,47 @@ class NoteCredits:
 
     def plan(self, only: str = "") -> CreditsPlan:
         """What would be written, in the notes whose name contains `only`. Nothing is written."""
-        notes, albums, graph, links = self._read()
+        found = read_collection(self.notes, self.library)
+        albums = found.albums
         plan = CreditsPlan()
         skipped: dict[str, list[str]] = defaultdict(list)
-        for note in notes:
-            place = str(note.path.relative_to(self.notes.notes_dir))
+        for note in found.notes:
+            place = self.notes.place(note.path)
             if only.casefold() not in note.path.stem.casefold():
                 continue
             if note.problem:
                 if note.kind in ("album", ""):
-                    skipped["unreadable"].append(f"{place}: {note.problem}")
+                    skipped[UNREADABLE].append(f"{place}: {note.problem}")
                 continue
             if note.path not in albums:
                 continue
-            block = credits_text(albums[note.path], graph, links)
-            known = next((b for b in note.blocks if b.id == BLOCK), None)
+            block = credits_text(albums[note.path], found.graph, found.links)
+            known = known_block(note, BLOCK)
             if known and known.edited_by_human:
-                skipped["edited by a human, left alone"].append(place)
+                skipped[EDITED].append(place)
             elif block is None:
                 if known:
                     skipped[NO_CREDITS].append(place)
             else:
                 plan.blocks[place] = block
-                if known and known.hash == block_hash(block):
+                try:
+                    text = updated_note(note, BLOCK, SOURCES, block, before=HEADING)
+                except NoteError as error:
+                    skipped[CANNOT_BE_WRITTEN].append(f"{place}: {error}")
+                    continue
+                if text is None:
                     plan.same += 1
                 else:
-                    try:
-                        text = _with_credits(note, block)
-                    except NoteError as error:
-                        skipped["cannot be written"].append(f"{place}: {error}")
-                        continue
                     plan.changes.append(Change(note, place, block, text, known is None))
         plan.skipped = dict(skipped)
         return plan
 
     def apply(self, plan: CreditsPlan) -> int:
         """Write the planned notes, each only if it is still as it was read."""
-        written = 0
-        for change in plan.changes:
-            try:
-                write_note(change.note.path, change.text, expected=change.note.content)
-            except NoteError as error:
-                plan.skipped.setdefault("not written", []).append(str(error))
-            else:
-                written += 1
-        return written
+        planned = ((c, c.note.path, c.text, c.note.content) for c in plan.changes)
+        return len(write_notes(planned, plan.skipped))
 
     def names_without_link(self) -> list[str]:
         """Names that are no link, or a link for one artist only, because several things bear them."""
-        links = self._read()[3]
+        links = read_collection(self.notes, self.library).links
         return sorted(f"{name} ({why})" for name, why in links.refused.items())
-
-    def _read(self) -> tuple[list[Note], dict[Path, str], _Graph, _Links]:
-        notes = self.notes.read_all()
-        readable = [n for n in notes if n.kind == "album" and not n.problem]
-        matched = self.notes.match_albums(readable, self.library)
-        albums = {n.path: album_identity(n, matched.get(n.path)) for n in readable}
-        graph = _Graph(self.library)
-        reserved = {
-            name.casefold().removesuffix(".md") for name in self.notes.names_outside()
-        }
-        links = _Links(graph, set(albums.values()), notes, reserved)
-        return notes, albums, graph, links
-
-
-def _with_credits(note: Note, block: str) -> str:
-    text = with_ai_block(note, BLOCK, SOURCES, block, before=HEADING)
-    # With its first generated block, the note is no longer the owner's alone.
-    return text if note.blocks else with_header_value(text, "origin", "human", "mixed")

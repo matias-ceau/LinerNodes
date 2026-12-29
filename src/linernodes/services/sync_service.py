@@ -17,6 +17,7 @@ from ..history import HistoryError, HistoryStore, ListenBrainzHistory, match_lis
 from ..knowledge_graph.graph_db import GraphData, KnowledgeGraphDB
 from ..knowledge_graph.lookups import default_lookups_path
 from ..knowledge_graph.note_credits import NoteCredits
+from ..knowledge_graph.note_people import NotePeople
 from ..knowledge_graph.notes import ORIGIN as NOTE_ORIGIN
 from ..knowledge_graph.notes import ObsidianNotes
 from ..sources.source_manager import SourceManager
@@ -68,6 +69,10 @@ class SyncService:
     @property
     def note_credits(self) -> NoteCredits:
         return NoteCredits(self.notes, self.library.db)
+
+    @property
+    def note_people(self) -> NotePeople:
+        return NotePeople(self.notes, self.library.db)
 
     def listenbrainz(self) -> ListenBrainzHistory:
         user = self.config.get("listenbrainz", "username")
@@ -175,6 +180,9 @@ class SyncService:
             waiting = len(self.note_credits.plan().changes)
             if waiting:
                 parts.append(f"{waiting} notes wait for linernodes notes credits")
+            waiting = len(self.note_people.plan().changes)
+            if waiting:
+                parts.append(f"{waiting} people notes wait for linernodes notes people")
         return "; ".join(parts) or "nothing to add"
 
     # Rebuild
