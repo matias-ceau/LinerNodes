@@ -336,3 +336,46 @@ def test_attributes_written_another_way_still_say_the_same(graph):
     )
     graph.replace_origin("beets", contribution("beets", "Ron Carter"))
     assert graph.get_entity("album:1") == before
+
+
+def album_of_group(*groups: str) -> GraphData:
+    """One album, linked to each group as MusicBrainz's answers do."""
+    data = contribution("musicbrainz")
+    for name in groups:
+        group = data.add_entity(
+            BaseEntity(
+                id=f"release_group:{name}",
+                entity_type=EntityType.RELEASE_GROUP,
+                name=name,
+            )
+        )
+        data.link(
+            make_relationship(
+                "album:1", group, RelationshipType.EDITION_OF, "musicbrainz", "ref"
+            )
+        )
+    return data
+
+
+def test_the_listens_of_the_groups_follow_every_write(graph):
+    def rows() -> dict[str, tuple]:
+        found = graph.conn.execute("SELECT * FROM entity_listens")
+        return {row[0]: tuple(row)[1:] for row in found}
+
+    graph.replace_origin("musicbrainz", album_of_group("a"))
+    assert rows() == {}
+    graph.replace_listens({"album:1": (5, 1, 9)})
+    assert rows() == {"album:1": (5, 1, 9), "release_group:a": (5, 1, 9)}
+    written = graph.conn.total_changes
+    graph.replace_listens({"album:1": (5, 1, 9)})
+    graph.replace_origin("musicbrainz", album_of_group("a"))
+    assert graph.conn.total_changes == written, "nothing changed"
+    graph.replace_origin("musicbrainz", album_of_group("b"))
+    assert rows() == {"album:1": (5, 1, 9), "release_group:b": (5, 1, 9)}
+    graph.replace_listens({"album:1": (6, 1, 10)})
+    assert rows() == {"album:1": (6, 1, 10), "release_group:b": (6, 1, 10)}
+    graph.replace_origin("musicbrainz", contribution("musicbrainz"))
+    assert rows() == {"album:1": (6, 1, 10)}
+    graph.replace_origin("musicbrainz", album_of_group("a"))
+    graph.replace_listens({})
+    assert rows() == {}

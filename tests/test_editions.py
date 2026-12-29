@@ -1,8 +1,5 @@
 # ruff: noqa: F811
-"""Step 2e, the editions of one album: written from SPEC.md alone.
-
-A comment `SPEC?` marks a point the spec leaves open, with the reading taken here.
-"""
+"""Step 2e, the editions of one album: written from SPEC.md alone."""
 
 import json
 import re
@@ -159,17 +156,11 @@ def groups() -> dict[str, str]:
 
 
 def details(identifier: str) -> dict[str, Any]:
-    """What the graph says of a release group besides its name.
-
-    SPEC? the spec names the attributes, not where they are stored: fields of the entity
-    or entries of its `metadata` both do here, and None counts as absent.
-    """
+    """What the graph says of a release group besides its name, where an album has its year."""
     with closing(KnowledgeGraphDB()) as graph:
         entity = graph.get_entity(f"release_group:{identifier}")
     assert entity is not None
-    said = {**vars(entity), **entity.metadata}
-    names = ("first_release_date", "primary_type", "secondary_types")
-    return {name: said[name] for name in names if said.get(name) is not None}
+    return entity.metadata
 
 
 def links() -> set[tuple[str, str, str, str, str]]:
@@ -336,16 +327,23 @@ def test_what_musicbrainz_does_not_give_is_absent(world, date, primary, secondar
     assert details(G_VOYAGE) == {"secondary_types": []}
 
 
-# SPEC? only a bad ID or title is said to cost the group: a bad date or type is left out,
-# as one MusicBrainz does not give, and the group enters.
+# Only a bad ID or title costs the group: a bad date or type is left out, as one
+# MusicBrainz does not give, and the group enters.
 @pytest.mark.parametrize(
     "odd",
     [
         {"first-release-date": 1997},
+        {"first-release-date": "19\ud800"},
         {"primary-type": ["Album"]},
+        {"primary-type": ""},
+        {"primary-type": "\ud800"},
         {"secondary-types": None},
         {"secondary-types": 5},
         {"secondary-types": [5, None]},
+        {"secondary-types": ["Live", 5]},
+        {"secondary-types": ["Live", "\ud800"]},
+        {"secondary-types": "Live"},
+        {"secondary-types": {"Live": 1}},
     ],
 )
 def test_a_detail_that_is_not_what_it_should_be_is_left_out(world, odd):
@@ -369,8 +367,8 @@ def test_enrich_brings_the_groups_with_the_questions_it_already_asked(service, w
     assert EnrichService().pending().requests == 0
 
 
-# SPEC? "reference the release ID", when MusicBrainz merged the release asked about into
-# another: the album is the one the owner has, the reference the one of its credits.
+# When MusicBrainz merged the release asked about into another, the album is the one the
+# owner has, the reference the one of its credits.
 def test_a_merged_release_keeps_its_own_node_and_the_reference_of_its_credits(world):
     keep(voyage(release=VOYAGE_2), asked_as=REL)
     settle()
@@ -492,16 +490,60 @@ def test_an_answer_without_a_usable_title_describes_nothing(world, library):
     assert editions() == {(REL, G_VOYAGE)}
 
 
-# SPEC? "the answer fetched last" is taken to the letter, also when only `--heard` asked
-# for it: a group's title reaches no note and no report, so the collection is unchanged.
-@pytest.mark.parametrize("heard_at, title", [(200, "Heard"), (50, "Owned")])
-def test_an_answer_about_a_heard_edition_may_describe_the_group(world, heard_at, title):
-    keep(voyage(group(G_VOYAGE, "Owned")), at=100)
-    keep(voyage(group(G_VOYAGE, "Heard"), VOYAGE_2), at=heard_at)
+# What is only heard does not describe the collection.
+@pytest.mark.parametrize("heard_at", [50, 100, 200])
+def test_an_answer_about_a_heard_edition_does_not_describe_the_collection(
+    world, heard_at
+):
+    keep(voyage(group(G_VOYAGE, "Owned", "1965")), at=100)
+    heard = group(G_VOYAGE, "Heard", "1966", "EP", ["Live"])
+    keep(voyage(heard, VOYAGE_2), at=heard_at)
     remember(*hear_voyage(3, IN_2020, VOYAGE_2))
     settle()
     assert editions() == {(REL, G_VOYAGE), (VOYAGE_2, G_VOYAGE)}
-    assert groups() == {f"release_group:{G_VOYAGE}": title}
+    assert groups() == {f"release_group:{G_VOYAGE}": "Owned"}
+    assert details(G_VOYAGE) == {
+        "first_release_date": "1965",
+        "primary_type": "Album",
+        "secondary_types": [],
+    }
+
+
+def test_the_last_answer_about_the_collection_describes_it(world, library):
+    own_second_voyage(library)
+    third = mbid(103)
+    keep(voyage(group(G_VOYAGE, "Last owned")), at=200)
+    keep(voyage(group(G_VOYAGE, "First owned"), VOYAGE_2), at=100)
+    keep(voyage(group(G_VOYAGE, "Heard"), third), at=300)
+    remember(*hear_voyage(3, IN_2020, third))
+    settle()
+    assert len(editions()) == 3
+    assert groups() == {f"release_group:{G_VOYAGE}": "Last owned"}
+
+
+@pytest.mark.parametrize("latest", [SAFARI, SAFARI_2])
+def test_a_group_only_heard_is_described_by_the_last_answer(world, latest):
+    for release in (SAFARI, SAFARI_2):
+        last = release == latest
+        said = group(title="New" if last else "Old")
+        keep(safari(said, release), at=200 if last else 100)
+    remember(*hear_safari(3, IN_2020), *hear_safari(3, IN_2023, SAFARI_2))
+    settle()
+    assert groups() == {f"release_group:{G_SAFARI}": "New"}
+
+
+def test_a_group_is_described_anew_when_an_edition_is_bought(world, library):
+    keep(safari(group(title="Heard")), at=200)
+    keep(safari(group(title="Bought"), SAFARI_2), at=100)
+    remember(*hear_safari(3, IN_2020))
+    settle()
+    assert groups() == {f"release_group:{G_SAFARI}": "Heard"}
+    # Some tune of the edition heard is still of none of the owned tracks.
+    remember(*plays(3, IN_2023, match(SAFARI, (AIR, "Air")), "Moon Safari", title="B"))
+    buy_safari(library)
+    settle()
+    assert editions() == {(SAFARI, G_SAFARI), (SAFARI_2, G_SAFARI)}
+    assert groups() == {f"release_group:{G_SAFARI}": "Bought"}
 
 
 def test_a_group_described_anew_is_described_as_in_a_new_database(world):
@@ -542,7 +584,7 @@ def short(said: Any) -> str:
         *(group(odd) for odd in (MISSING, None, "", 5, [G_OTHER], "not-an-id")),
         group(f"{G_OTHER}\n"),
         *(group(title=odd) for odd in (MISSING, None, 5, ["X"], "", " \t\n")),
-        # SPEC? half a character cannot be stored: no text, hence no group.
+        # Half a character cannot be stored.
         group(title="Moon \ud800 Safari"),
     ],
     ids=short,
@@ -710,8 +752,7 @@ def test_a_listen_of_two_owned_editions_counts_once(world, library):
     assert group_rows() == {G_VOYAGE: (5, IN_2020, IN_2023 + 1)}
 
 
-# SPEC? an edition heard too rarely to be in the graph is no edition of the group there,
-# although Goal 2 speaks of "all its editions": it has no row, so it adds nothing.
+# Nothing in the graph says that it is an edition of the group: it has no row.
 def test_an_edition_too_rarely_heard_for_the_graph_adds_nothing(world):
     keep(safari())
     keep(safari(release=SAFARI_2))
@@ -840,16 +881,34 @@ def test_history_import_counts_the_new_listens_of_a_group(world, tmp_path):
     assert group_rows() == {G_SAFARI: (4, IN_2020, IN_2023)}
 
 
-def test_enrich_does_not_count_the_groups_it_brings(service, web, hear):
+def test_enrich_counts_the_groups_it_brings_and_nothing_else(service, web, hear):
     run("notes", "import", "--apply")
     hear(*hear_safari(3, IN_2020))
     before = heard_rows()
     web.route.release[SAFARI] = safari()
     service.run(heard=True)
     assert editions() == {(SAFARI, G_SAFARI)}
-    assert heard_rows() == before
+    row = (3, IN_2020, IN_2020 + 2)
+    assert heard_rows() == before | {f"release_group:{G_SAFARI}": row}
     settle()
-    assert group_rows() == {G_SAFARI: (3, IN_2020, IN_2020 + 2)}
+    assert group_rows() == {G_SAFARI: row}
+
+
+def test_the_rows_of_the_groups_follow_from_the_links_alone(world):
+    keep(safari())
+    remember(*hear_safari(3, IN_2020), *hear_safari(4, IN_2023, SAFARI_2))
+    settle()
+    remember(*hear_safari(5, IN_2019))  # not counted before the next sync
+    before = heard_rows()
+    keep(safari(release=SAFARI_2))
+    EnrichService().apply()
+    row = (7, IN_2020, IN_2023 + 3)
+    assert heard_rows() == before | {f"release_group:{G_SAFARI}": row}
+    keep(safari(None))
+    keep(safari(None, SAFARI_2))
+    EnrichService().apply()
+    del before[f"release_group:{G_SAFARI}"]
+    assert heard_rows() == before
 
 
 # history top
@@ -1002,8 +1061,7 @@ def test_ties_are_broken_by_the_name_then_the_id_of_the_group(world):
     ]
 
 
-# SPEC? "then ID", between a group and an album of the same name: the graph's own IDs, as
-# `history top` compares already, so `album:…` comes before `release_group:…`.
+# The graph's own IDs are compared: `album:…` comes before `release_group:…`.
 def test_an_album_comes_before_a_group_of_the_same_name_and_listens(world):
     keep(safari())
     late = match(mbid(9000), (AIR, "Air"))
@@ -1016,32 +1074,38 @@ def test_an_album_comes_before_a_group_of_the_same_name_and_listens(world):
     ]
 
 
-# SPEC? between `enrich` and the next `sync` a group has editions with listens and no row
-# of its own. No listen may disappear from the list meanwhile, whatever shows it.
-def test_no_listen_disappears_between_enrich_and_the_next_sync(service, web, hear):
+def total_heard(*options: str) -> int:
+    return sum(line[2] for line in top("--albums", *options))
+
+
+# Right after `enrich --heard`, without a `sync`.
+def test_the_groups_enrich_brings_show_at_once(service, web, hear):
     hear(*hear_safari(3, IN_2020), *hear_safari(4, IN_2020 + 10, SAFARI_2))
-    before = top("--albums")
+    assert total_heard() == 7
     web.route.release[SAFARI] = safari()
     web.route.release[SAFARI_2] = safari(release=SAFARI_2)
     service.run(heard=True)
-    assert len(editions()) == 2 and not group_rows()
-    shown = top("--albums")
-    assert sum(line[2] for line in shown) == sum(line[2] for line in before) == 7
-    assert {line[1] for line in shown} == {"Moon Safari"}
+    assert len(editions()) == 2
+    assert group_rows() == {G_SAFARI: (7, IN_2020, IN_2020 + 13)}
+    assert top("--albums") == [(1, "Moon Safari", 7, 2020, 2020, "not owned")]
+    assert total_heard("--editions") == 7
 
 
-# SPEC? the same when the group has a row already, which does not count the edition
-# `enrich` has just joined to it.
-def test_no_listen_disappears_when_enrich_joins_an_edition(service, web, hear):
+def test_an_edition_enrich_joins_to_a_known_group_is_counted_at_once(
+    service, web, hear
+):
     run("notes", "import", "--apply")
     keep(safari())
     remember(*hear_safari(3, IN_2020), *hear_safari(4, IN_2020 + 10, SAFARI_2))
     settle()
     assert group_rows()[G_SAFARI][0] == 3
+    assert total_heard() == total_heard("--editions") == 7
     web.route.release[SAFARI_2] = safari(release=SAFARI_2)
     service.run(heard=True)
-    assert len(editions()) == 2 and group_rows()[G_SAFARI][0] == 3
-    assert sum(line[2] for line in top("--albums")) == 7
+    assert len(editions()) == 2
+    assert group_rows() == {G_SAFARI: (7, IN_2020, IN_2020 + 13)}
+    assert top("--albums") == [(1, "Moon Safari", 7, 2020, 2020, "not owned")]
+    assert total_heard("--editions") == 7
 
 
 @pytest.mark.parametrize("more", [(), ("--not-owned",), ("--limit", "3")])
@@ -1115,6 +1179,37 @@ def test_the_commands_that_count_albums_and_artists_count_no_group(world):
     assert len(groups()) == 2, "after a rebuild too"
     with closing(KnowledgeGraphDB()) as graph:
         assert all(a.entity_type is EntityType.ALBUM for a in graph.get_albums())
+
+
+def test_the_numbers_of_links_rise_by_the_links_to_the_groups(world):
+    keep(voyage(None))
+    keep(safari(None))
+    remember(*everything_heard())
+    settle()
+
+    def rebuilt() -> int:
+        found = re.search(r"(\d+) links", run("database", "rebuild"))
+        assert found
+        return int(found.group(1))
+
+    before = rebuilt()
+    give_groups({REL: "Voyage", SAFARI: "Moon Safari"})
+    assert "musicbrainz: 2 links added, 0 removed" in run("sync")
+    assert "musicbrainz: 0 links added, 0 removed" in run("sync")
+    assert rebuilt() == before + 2
+
+
+@pytest.mark.parametrize("odd", ["a group", 5, [group()], True])
+def test_an_answer_whose_group_is_no_object_can_be_read(world, odd):
+    keep(voyage(odd))
+    settle()
+    assert "answers that could not be read" not in EnrichService().report()
+    assert "could not be read" not in run("enrich", "--status")
+    with closing(KnowledgeGraphDB()) as graph:
+        credited = graph.get_connected_entities(
+            f"album:{REL}", RelationshipType.CONTRIBUTOR
+        )
+    assert "Ron Carter" in {artist.name for artist in credited}
 
 
 def test_groups_change_no_note_and_no_question(small_world, service, hear):
