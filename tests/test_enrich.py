@@ -1,3 +1,4 @@
+import gc
 import json
 import os
 import re
@@ -2100,3 +2101,29 @@ def test_a_file_made_before_heard_music_was_told_apart_is_completed(service, hea
     with closing(sqlite3.connect(SyncService().db_path)) as conn, conn:
         conn.execute("DROP TABLE only_heard")
     assert questions() == before
+
+
+def test_the_garbage_collector_is_left_as_it_was(service, monkeypatch):
+    service.run()
+    seen = []
+
+    def failing(self, *_):
+        seen.append(gc.isenabled())
+        raise ValueError("no graph")
+
+    monkeypatch.setattr(EnrichService, "_gather", failing)
+    for was_on in (True, False):
+        (gc.enable if was_on else gc.disable)()
+        try:
+            with pytest.raises(ValueError, match="no graph"):
+                service.apply()
+            assert gc.isenabled() is was_on
+        finally:
+            gc.enable()
+    assert seen == [False, False]
+
+
+def test_waiting_releases_are_those_a_run_would_ask_about(service):
+    assert service.waiting_releases() == len(service.pending().releases) > 0
+    service.run()
+    assert service.waiting_releases() == len(service.pending().releases) == 0

@@ -130,15 +130,18 @@ class NameRank(IntEnum):
     ALSO = 4  # how one record credited them
 
 
+_KINDS = {kind: kind.value for kind in EntityType} | {
+    EntityType.PERSON: EntityType.ARTIST.value
+}
+
+
 def entity_id(entity_type: EntityType, name: str, mbid: str | None = None) -> str:
     """Stable identity: MusicBrainz ID when known, else the normalized name.
 
     Artists and people share one space: a musician is one node, leader or sideman.
     """
-    kind = EntityType.ARTIST if entity_type is EntityType.PERSON else entity_type
-    return (
-        f"{kind.value}:{mbid}" if mbid else f"{kind.value}:name:{normalize_name(name)}"
-    )
+    kind = _KINDS[entity_type]
+    return f"{kind}:{mbid}" if mbid else f"{kind}:name:{normalize_name(name)}"
 
 
 def make_relationship(
@@ -337,6 +340,8 @@ def _differ(new: tuple[Any, ...], stored: tuple[Any, ...]) -> bool:
 def check_storable(data: GraphData) -> None:
     """Raise `TypeError` or `ValueError` when something in `data` could not be written."""
     entities, links = data.entities.values(), data.relationships.values()
+    if not (entities or links or data.names):
+        return
     try:
         # All in one go, as nearly every answer passes.
         said: list[Any] = [_dumps([_lasting(e) for e in entities])]

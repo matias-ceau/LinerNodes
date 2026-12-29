@@ -10,7 +10,15 @@ import pytest
 from linernodes.backend.database.models import DatabaseManager
 from linernodes.config.config_manager import ConfigManager
 from linernodes.history import HistoryStore, Listen, match_listens
-from linernodes.history.heard import MIN_LISTENS, ORIGIN, Heard, heard, owned_ids
+from linernodes.history.heard import (
+    MIN_LISTENS,
+    ORIGIN,
+    Heard,
+    heard,
+    owned_ids,
+    read_plays,
+    weigh,
+)
 from linernodes.knowledge_graph.graph_db import (
     GraphData,
     KnowledgeGraphDB,
@@ -978,3 +986,37 @@ def test_the_definition_of_the_collection(world):
     assert "artist:name:credited" in credited and "artist:name:heard" not in credited
     assert plain.heard_links == {link, listened[0][0]}
     assert plain.heard_names == {("artist:name:plain", "Ye", "musicbrainz")}
+
+
+def test_what_was_weighed_stands_until_the_library_or_the_graph_says_otherwise(world):
+    heard_as = match(SAFARI, (AIR, "Air"), recording=mbid(24))
+    tune = {"title": "La femme d'argent", "artist": "Air"}
+    last = world.hear(*plays(3, 10, heard_as, "Moon Safari", **tune))
+    counted = read_plays(world.store)
+
+    def weighed_again() -> bool:
+        """Whether the last weighing is given up. It must say the same as a new one."""
+        nonlocal last
+        found, new = (weigh(counted, world.manager.db, 3, x) for x in (last, None))
+        assert found.listens == new.listens
+        assert (albums(found), artists(found)) == (albums(new), artists(new))
+        again, last = found is not last, found
+        return again
+
+    assert not weighed_again()
+    # Another origin names the artist.
+    with closing(world.graph()) as graph:
+        air = EntityFactory.create_artist("Air (FR)", id=f"artist:{AIR}", mbid=AIR)
+        graph.add_entity(air, "note")
+    assert weighed_again()
+    assert not weighed_again()
+    # The album is bought, then one of its tracks, which is then linked to the listens.
+    world.own_album(5, "Moon Safari", "Air", AIR, mbid(33))
+    world.sync_library()
+    assert weighed_again()
+    world.own_track(6, 5, tune["title"], "Air", AIR, mbid(24))
+    world.sync_library()
+    match_listens(world.store, world.manager.db)
+    assert weighed_again()
+    assert f"album:{mbid(33)}" in last.listens
+    assert not weighed_again()

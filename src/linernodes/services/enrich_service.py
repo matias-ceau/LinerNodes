@@ -6,6 +6,7 @@ answers into `music.db` is quick and needs no network, so `sync` and `rebuild` d
 
 from __future__ import annotations
 
+import gc
 import json
 import logging
 import re
@@ -15,8 +16,9 @@ import unicodedata
 import zlib
 from collections import Counter
 from collections.abc import Callable, Iterator
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
+from functools import cached_property
 from itertools import chain
 from pathlib import Path
 from typing import Any
@@ -492,6 +494,7 @@ class EnrichService:
         if not services:
             return results
         with (
+            _uncollected(),
             closing(KnowledgeGraphDB(self.db_path)) as graph,
             LookupStore(self.lookups_path, create=False) as lookups,
         ):
@@ -510,11 +513,13 @@ class EnrichService:
         self, service: str, conn: sqlite3.Connection, lookups: LookupStore
     ) -> GraphData:
         """All a service says, with a mark on what only the answers about heard music say."""
-        data = GraphData()
-        answers = self._library_answers(service, conn, lookups, data)
+        data, known = GraphData(), _Known(conn)
+        answers = self._library_answers(service, conn, lookups, data, known)
         for answer, build in answers:
             _read(answer, build, data)
-        for credited, answers in self._heard_answers(service, conn, lookups, data):
+        for credited, answers in self._heard_answers(
+            service, conn, lookups, data, known
+        ):
             first = next(answers, None)
             if first is None:
                 continue
@@ -534,6 +539,7 @@ class EnrichService:
         conn: sqlite3.Connection,
         lookups: LookupStore,
         data: GraphData,
+        known: _Known,
     ) -> Iterator[tuple[Answer, _Build]]:
         """The kept answers of a service, leaving out those only `--heard` asks for.
 
@@ -547,8 +553,7 @@ class EnrichService:
                 if answer.kind != "artist" or answer.key not in left_out:
                     yield answer, build
         elif service == WIKIDATA:
-            known = _known_artists(conn)
-            yield from _wikidata_answers(known, lookups, _askable(known))
+            yield from _wikidata_answers(known, lookups, known.askable)
 
     def _heard_answers(
         self,
@@ -556,6 +561,7 @@ class EnrichService:
         conn: sqlite3.Connection,
         lookups: LookupStore,
         data: GraphData,
+        known: _Known,
     ) -> Iterator[tuple[bool, Iterator[tuple[Answer, _Build]]]]:
         """The other answers: first those `--credited` would ask for too, then the rest.
 
@@ -572,8 +578,7 @@ class EnrichService:
                 _music_heard(lookups, data, albums, heard, marked - credited),
             )
         elif service == WIKIDATA:
-            known = _known_artists(conn)
-            others = set(self._everybody(conn)) - _askable(known)
+            others = set(self._everybody(conn)) - known.askable
             yield False, _wikidata_answers(known, lookups, others)
 
     def report(self) -> dict[str, list[str]]:
@@ -618,16 +623,17 @@ class EnrichService:
                 for mbid in wanted & lookups.keys(MUSICBRAINZ, "release", found=False)
             )
             unreadable = set()
+            known = _Known(conn)
             for service in SERVICES:
                 data = GraphData()
                 for answer, build in self._library_answers(
-                    service, conn, lookups, data
+                    service, conn, lookups, data, known
                 ):
                     if not _read(answer, build, data):
                         unreadable.add((answer.service, answer.kind, answer.key))
             found["answers that could not be read"] = sorted(map(" ".join, unreadable))
             written = _artists_in_beets(conn)
-            names = _Names(_known_artists(conn))
+            names = known.names
             different, bare = set(), []
             for answer in lookups.answers(MUSICBRAINZ, "release"):
                 if (
@@ -727,6 +733,40 @@ class _Names:
         return mbid in self._known
 
 
+@contextmanager
+def _uncollected() -> Iterator[None]:
+    """Hold off the cyclic garbage collector while large graphs are built.
+
+    They hold no cycle, but it would go through all of them again and again.
+    """
+    was_on = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was_on:
+            gc.enable()
+
+
+class _Known:
+    """The artists of the collection known without Wikidata, read when first asked for."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    @cached_property
+    def _artists(self) -> list[tuple[str, str]]:
+        return _known_artists(self._conn)
+
+    @cached_property
+    def askable(self) -> set[str]:
+        return _askable(self._artists)
+
+    @cached_property
+    def names(self) -> _Names:
+        return _Names(self._artists)
+
+
 def _is_entity(body: bytes) -> bool:
     """Whether MusicBrainz answered with a release or an artist, and not with something else."""
     try:
@@ -824,12 +864,12 @@ def _music_heard(
 
 
 def _wikidata_answers(
-    known: list[tuple[str, str]], lookups: LookupStore, artists: set[str]
+    known: _Known, lookups: LookupStore, artists: set[str]
 ) -> Iterator[tuple[Answer, _Build]]:
     if not artists:
         return
     # Somebody only heard does not make a name ambiguous for the others.
-    names = _Names(known)
+    names = known.names
 
     def influences(key: str, rows: Any, into: GraphData) -> None:
         wikidata.wikidata_graph(key, rows, names, into)
