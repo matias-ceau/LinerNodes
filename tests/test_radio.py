@@ -1,4 +1,5 @@
 import random
+import signal
 import sqlite3
 import time
 from collections.abc import Callable
@@ -293,11 +294,14 @@ class FakeMPD:
         self.queue = [(str(n), path) for n, path in enumerate(queue)]
         self.missing, self.modes = missing, {}
         self.current: str | None = None
+        self.stopped = False
         self.elapsed, self.last, self.closed = 0.0, len(queue), False
 
     def status(self) -> dict[str, str]:
         if self.current is None:
             return {"state": "stop", **self.modes}
+        if self.stopped:
+            return {"state": "stop", "songid": self.current}
         elapsed = str(self.elapsed)
         return {"state": "play", "songid": self.current, "elapsed": elapsed}
 
@@ -314,6 +318,9 @@ class FakeMPD:
             raise CommandError("[50@0] {deleteid} No such song")
         assert song != self.current
         self.queue = [(s, p) for s, p in self.queue if s != song]
+
+    def playlistid(self) -> list[dict[str, str]]:
+        return [{"id": song, "file": path} for song, path in self.queue]
 
     def playid(self, song: str) -> None:
         self.current, self.elapsed = song, 0.0
@@ -415,6 +422,24 @@ def test_the_owner_stops_or_empties_the_queue(evening):
 
     e.acts = [clear]
     assert e.radio.run() == "the player was stopped"
+
+
+def test_the_owner_presses_stop(evening):
+    mpd = FakeMPD()
+    e = evening(mpd)
+    e.acts = [lambda: setattr(mpd, "stopped", True)]
+    assert e.radio.run() == "the player was stopped"
+
+
+def test_two_skips_between_two_looks(evening):
+    mpd = FakeMPD("mine.flac")
+    e = evening(mpd)
+    e.acts = [lambda: (mpd.next(), mpd.next()), lambda: e.listen(9), interrupt]
+    with pytest.raises(KeyboardInterrupt):
+        e.radio.run()
+    assert [skipped for _, _, skipped in e.plays()] == [1, 1, 0]
+    assert (len(e.said), mpd.elapsed) == (2, 9)
+    assert mpd.paths[0] == "mine.flac"
 
 
 def test_going_back_does_not_queue_twice(evening):
@@ -574,11 +599,24 @@ def test_like_ban_forget(home, monkeypatch):
     assert "does not know mine.flac" in run("like", code=1)
 
 
-def test_play_until_ctrl_c(home, monkeypatch):
+@pytest.fixture
+def signals():
+    """The radio changes what these signals do: put it back."""
+    kept = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP)}
+    yield
+    for number, handler in kept.items():
+        signal.signal(number, handler)
+
+
+@pytest.mark.parametrize("ending", ["SIGINT", "SIGTERM", "SIGHUP"])
+def test_play_until_ctrl_c_or_a_closed_terminal(home, monkeypatch, signals, ending):
+    def end(_: float) -> None:
+        signal.raise_signal(signal.Signals[ending])
+
     mpd = FakeMPD()
     monkeypatch.setattr(radio_commands, "_player", lambda: mpd)
     monkeypatch.setattr(Radio.__init__, "__kwdefaults__", {
-        "clock": time.time, "sleep": lambda _: interrupt(),
+        "clock": time.time, "sleep": end,
     })  # fmt: skip
     said = run("play", "--from", "First 1")
     assert "First 1 – Leader" in said

@@ -84,8 +84,7 @@ class Radio:
         status = self.client.status()
         song = status.get("songid")
         if status.get("state") == "stop":
-            ahead = any(not on_air.started_at for on_air in self.queued.values())
-            return "the player was stopped" if ahead else "nothing is left to play"
+            return self._stopped(at_the_end=song is None)
         if song == self.now.song:
             self.now.elapsed = max(self.now.elapsed, float(status.get("elapsed") or 0))
             return ""
@@ -94,6 +93,29 @@ class Radio:
         now = self.now
         self._close(skipped=now.elapsed < now.choice.track.seconds / 2)
         self._begin(self.queued[song])
+        return ""
+
+    def _stopped(self, at_the_end: bool) -> str:
+        """Go on when the owner skipped faster than the radio looks. Else say why it ends."""
+        ahead = next((o for o in self.queued.values() if not o.started_at), None)
+        if ahead is None:
+            return "nothing is left to play"
+        # A player that is stopped keeps its current song. One that ran out has none.
+        there = {song.get("id") for song in self.client.playlistid()}
+        if not at_the_end or ahead.song not in there:
+            return "the player was stopped"
+        now = self.now
+        assert now is not None
+        self._close(skipped=now.elapsed < now.choice.track.seconds / 2)
+        # The track queued ahead came and went between two looks.
+        self.now, ahead.started_at = ahead, int(self.clock())
+        self._close(skipped=True)
+        try:  # from the last one heard, so that the reason makes sense
+            following = self._queue(lambda: self.chooser.after(now.choice.track))
+        except NothingToPlay:
+            return "nothing is left to play"
+        self.client.playid(following.song)
+        self._begin(following)
         return ""
 
     def _begin(self, on_air: _OnAir) -> None:

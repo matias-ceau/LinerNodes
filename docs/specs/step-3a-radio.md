@@ -1,6 +1,6 @@
 # SPEC: Step 3a, a radio that walks the graph
 
-Status: IN PROGRESS, 2026-12-29. Written under the owner's go-ahead for step 3 and their standing one to work on where their input is not needed. Nothing here spends money, opens an account or sends anything outside.
+Status: DONE, 2026-12-29. Written under the owner's go-ahead for step 3 and their standing one to work on where their input is not needed. Nothing here spends money, opens an account or sends anything outside.
 
 ## Why
 
@@ -66,7 +66,7 @@ The first track is a favourite, or with `--from NAME` a track of the artist, alb
 Through the MPD that `mpd.host` and `mpd.port` name (the owner's own, `localhost:6600`): the radio does not start one. Its first track is added after the owner's queue; the next one is always queued ahead, right after the current one, so that nothing is cut. Tracks it played leave the queue, but for the last one. MPD's own `next` works: any client, a phone included, can skip. The radio removes only tracks it added.
 
 - A track left before its half was skipped, unless leaving it ended the radio.
-- When something else is played or the player is stopped, the radio ends. Ctrl-C ends it too: the current track plays on, the one queued ahead is removed.
+- When something else is played or the player is stopped, the radio ends. Ctrl-C or closing the terminal ends it too: the current track plays on, the one queued ahead is removed.
 - `random` or `single` on in MPD: the radio says so and does not start, as these are the owner's settings.
 - A file MPD does not have is passed over; after 20 in a row the radio stops and advises `mpc update`.
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+import signal
 import time
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager, nullcontext
@@ -136,6 +137,9 @@ def radio() -> None:
 def radio_play(**options: Any) -> None:
     """Play through MPD until you stop it (Ctrl-C) or play something else."""
     console = Console(highlight=False)
+    # A closed terminal ends the radio as Ctrl-C does.
+    for ending in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(ending, signal.default_int_handler)
     with (
         _chooser(**options) as (shelf, chooser, store, start),
         closing(_player()) as mpd,
