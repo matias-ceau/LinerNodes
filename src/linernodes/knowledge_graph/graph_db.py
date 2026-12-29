@@ -394,32 +394,44 @@ def check_storable(data: GraphData) -> None:
 _BY_NAME = ("beets", "note", *SERVICES, LISTENS_ORIGIN)
 # Beets and the notes only name an artist: MusicBrainz has dates and a country.
 _ARTIST = ("musicbrainz", "beets", "note", "wikidata", LISTENS_ORIGIN)
+# The title a player gives is the one the owner sees: it comes before the services.
+_ALBUM = ("beets", "note", LISTENS_ORIGIN, *SERVICES)
 
 
 def _may_describe(
-    entity: BaseEntity, origin: str, heard: bool, others: dict[str, bool]
+    entity: BaseEntity,
+    origin: str,
+    heard: bool,
+    others: dict[str, bool],
+    answered: AbstractSet[str],
 ) -> bool:
     """Whether what `origin` says of an entity replaces what is stored.
 
     `heard` tells whether `origin` says it as something only heard, `others` the same of
-    each other origin that holds the entity. The answer never depends on who came first,
-    so that a graph brought up to date and one built again describe an entity alike; only
-    between an album of the library and a service does the first stay.
+    each other origin that holds the entity. It never depends on who came first, so that
+    a graph brought up to date and one built again describe an entity alike.
+
+    `answered` are the entities a service has links for that name an answer. Beets and the
+    notes leave alone an album a service holds without one: it cannot be told again.
     """
-    if entity.entity_type is EntityType.ALBUM:
-        # What beets knows of an album includes what a note says.
-        rest = others.keys() - {"note"} if origin == "beets" else others.keys()
-        if LISTENS_ORIGIN in {origin, *others}:
-            # Beets or else the notes, else the listens, and never the services.
-            return origin not in SERVICES and rest <= set(OUTSIDE)
-        if heard:
-            return not others
-        return all(others[other] for other in rest)
-    order = _ARTIST if entity.entity_type in _PEOPLE else _BY_NAME
+    is_album = entity.entity_type is EntityType.ALBUM
+    if (
+        is_album
+        and origin in ("beets", "note")
+        and LISTENS_ORIGIN not in others
+        and entity.id not in answered
+        and others.keys() & set(SERVICES)
+    ):
+        return False
+    order = _BY_NAME
+    if is_album:
+        order = _ALBUM
+    elif entity.entity_type in _PEOPLE:
+        order = _ARTIST
 
     def strength(speaker: str, only_heard: bool) -> tuple[bool, int, str]:
         rank = order.index(speaker) if speaker in order else -1
-        return only_heard, rank, speaker
+        return only_heard and not is_album, rank, speaker
 
     mine = strength(origin, heard)
     return all(mine < strength(*other) for other in others.items())
@@ -652,6 +664,15 @@ class KnowledgeGraphDB:
                 if not heard:
                     collection.add(identity)
             stored = {row[0] for row in _tuples(self.conn, "SELECT id FROM entities")}
+            answered = {
+                row[0]
+                for row in _tuples(
+                    self.conn,
+                    "SELECT DISTINCT source_id FROM relationships "
+                    "WHERE origin IN (?, ?) AND reference != ''",
+                    SERVICES,
+                )
+            }
             rows = []
             now_ours = []
             for identity, entity in data.entities.items():
@@ -661,7 +682,7 @@ class KnowledgeGraphDB:
                 known = None
                 if identity in stored:
                     if not _may_describe(
-                        entity, origin, heard, others.get(identity, {})
+                        entity, origin, heard, others.get(identity, {}), answered
                     ):
                         continue
                     known = self._stored_row(identity)

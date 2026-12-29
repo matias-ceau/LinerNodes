@@ -958,6 +958,33 @@ def test_an_owned_album_is_described_by_beets_whoever_came_first(
     assert world.name_of(f"album:{SAFARI}") == "Moon Safari (beets)"
 
 
+ALBUM_SAY = ("beets", "note", "listenbrainz", "musicbrainz")
+
+
+@pytest.mark.parametrize("strongest", range(len(ALBUM_SAY)))
+def test_the_same_origin_describes_an_album_whatever_the_order(world, strongest):
+    def says(origin: str, title: str) -> GraphData:
+        data = GraphData()
+        album, artist = f"album:{SAFARI}", f"artist:{AIR}"
+        data.add_entity(EntityFactory.create_album(title, id=album, mbid=SAFARI))
+        data.add_entity(EntityFactory.create_artist("Air", id=artist, mbid=AIR))
+        kind = RelationshipType.PERFORMED_BY
+        data.link(make_relationship(album, artist, kind, origin, "answer"))
+        return data
+
+    speaking = ALBUM_SAY[strongest:]
+    with closing(world.graph()) as graph:
+        for order in itertools.permutations(speaking):
+            for origin in order:
+                graph.replace_origin(origin, says(origin, f"by {origin}"))
+            assert graph.get_entity(f"album:{SAFARI}").name == f"by {speaking[0]}"
+            # A title corrected where it comes from is corrected here.
+            graph.replace_origin(speaking[0], says(speaking[0], "Corrected"))
+            assert graph.get_entity(f"album:{SAFARI}").name == "Corrected"
+            for origin in order:
+                graph.replace_origin(origin, GraphData())
+
+
 # Who describes an artist
 
 
