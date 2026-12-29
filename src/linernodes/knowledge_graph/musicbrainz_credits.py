@@ -162,16 +162,18 @@ def _artist(
     mbid, name = known_as or found.get("id"), found.get("name")
     if not mbid or not name or _nobody(found):
         return None
-    identity = data.add_entity(
-        EntityFactory.create_artist(
-            name,
-            id=entity_id(EntityType.ARTIST, name, mbid),
-            mbid=mbid,
-            sort_name=found.get("sort-name") or "",
-            disambiguation=found.get("disambiguation") or "",
-            artist_type=found.get("type") or "Person",
+    identity = entity_id(EntityType.ARTIST, name, mbid)
+    if identity not in data.entities:
+        data.add_entity(
+            EntityFactory.create_artist(
+                name,
+                id=identity,
+                mbid=mbid,
+                sort_name=found.get("sort-name") or "",
+                disambiguation=found.get("disambiguation") or "",
+                artist_type=found.get("type") or "Person",
+            )
         )
-    )
     if is_latin(name):
         data.name(identity, name, NameRank.REFERENCE)
     else:
@@ -367,6 +369,7 @@ def artist_graph(asked: str, answer: dict[str, Any], data: GraphData) -> None:
     )
     known = data.entities[me]
     # What was asked about the artist replaces what a credit said in passing.
+    data.described.add(me)
     data.entities[me] = EntityFactory.create_artist(
         known.name,
         id=me,

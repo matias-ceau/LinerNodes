@@ -170,6 +170,8 @@ class GraphData:
     # What only the answers about heard music say: (entity or link, "") or (entity, name)
     # -> whether `enrich --credited` would have asked for such an answer too
     heard: dict[tuple[str, str], bool] = field(default_factory=dict)
+    # Entities described on purpose, not only named in passing. See `absorb`.
+    described: set[str] = field(default_factory=set)
 
     def name(self, entity_id: str, name: str, rank: NameRank, uses: int = 1) -> None:
         """Record that an entity is called `name`. It will bear its strongest name."""
@@ -185,6 +187,25 @@ class GraphData:
     def link(self, relationship: Relationship) -> None:
         assert relationship.id is not None
         self.relationships.setdefault(relationship.id, relationship)
+
+    def absorb(self, other: GraphData) -> None:
+        """Add all that `other` holds, as if it had been written here in the first place.
+
+        What is already here stays, but for the entities `other` describes on purpose:
+        of those, only the name stays. `other` must not be used afterwards.
+        """
+        for identity, entity in other.entities.items():
+            known = self.entities.setdefault(identity, entity)
+            if known is not entity and identity in other.described:
+                entity.name = known.name
+                self.entities[identity] = entity
+        self.described |= other.described
+        for called, (rank, uses) in other.names.items():
+            known_name = self.names.setdefault(called, [rank, 0])
+            known_name[0] = min(known_name[0], rank)
+            known_name[1] += uses
+        for link in other.relationships.values():
+            self.link(link)
 
 
 @dataclass(frozen=True)

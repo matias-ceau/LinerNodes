@@ -739,7 +739,7 @@ def _read(answer: Answer, build: _Build, data: GraphData) -> bool:
             error,
         )
         return False
-    build(answer.key, found, data)
+    data.absorb(trial)
     return True
 
 
