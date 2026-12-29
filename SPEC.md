@@ -41,16 +41,18 @@ MusicBrainz already says which releases are editions of one album: each release 
 
 Under the origin `musicbrainz`, read from the kept release answers by `sync` as the credits are:
 
-- **A release group** for each kept answer about a release whose `release-group` has a well-formed ID and a title. Entity type `release_group`, identity the group's MusicBrainz ID (the ID the graph's own `entity_id` gives for that type and that ID), name the group's title. Attributes: `first_release_date` as MusicBrainz gives it (`"1997"`, `"1997-02-25"`; absent when MusicBrainz gives none or an empty one), `primary_type` (`"Album"`, `"EP"`, …; absent when none), `secondary_types` (a list of texts, possibly empty).
-- **A link** from the album to its group: a new relationship type `edition_of` (`RelationshipType.EDITION_OF = "edition_of"`), origin `musicbrainz`, reference the release ID, empty role.
-- An album has at most one group. When the answers about several editions describe their group differently (a title edited between two requests), the group is described by the answer fetched last; among answers fetched at the same second, by the one about the release with the greatest ID.
+- **A release group** for each kept answer about a release whose `release-group` has a well-formed ID and a title. Entity type `release_group`, identity the group's MusicBrainz ID (the ID the graph's own `entity_id` gives for that type and that ID), name the group's title. In the entity's metadata, where an album has its year: `first_release_date` as MusicBrainz gives it (`"1997"`, `"1997-02-25"`; no such key when MusicBrainz gives none, an empty one, or something that is no text), `primary_type` (`"Album"`, `"EP"`, …; no such key when none or no text), `secondary_types` (a list of texts, possibly empty; anything else in the answer gives an empty list). A date or a type that is not what it should be never keeps the group out.
+- **A link** from the album to its group: a new relationship type `edition_of` (`RelationshipType.EDITION_OF = "edition_of"`), origin `musicbrainz`, empty role. It starts from the album the question was about and bears the reference the credits of that answer bear (the release ID the answer gives, which differs from the one asked about when MusicBrainz merged two releases).
+- An album has at most one group. When the answers about several editions describe their group differently (a title edited between two requests), the group is described, wholly, by one answer: the one fetched last; among answers fetched at the same second, the one about the release with the greatest ID. What is only heard does not describe the collection (step 2d): a group that an answer read without `--heard` names is described by the last of those answers, however recent the answers `--heard` brought.
 - The group enters with the answer, whether the album itself is in the graph or not is decided as for the credits of that answer: where the credits of a release are read, its group is read; where they are not, it is not.
 
 A group is **of the collection** when an answer read without `--heard` names it, **only heard** otherwise: the definition of step 2d, unchanged (`in_collection` in `knowledge_graph/graph_db.py`). A group with one owned edition and one heard edition is of the collection.
 
 ### How much was heard
 
-`entity_listens` gains one row for each release group of which at least one edition has a row: `listens` is the sum over its editions, `first_at` the earliest, `last_at` the latest. Computed where and when the rows of albums and artists are, so that one `sync` is enough and `database rebuild` gives the same rows. `enrich` does not count again (step 2d): the groups it has just brought have their row from the next `sync` on.
+`entity_listens` gains one row for each release group of which at least one edition has a row: `listens` is the sum over the editions that have a row, `first_at` the earliest, `last_at` the latest. An edition heard too rarely to be in the graph has no row and adds nothing: nothing in the graph says it is an edition of the group.
+
+The rows of the groups need no listen to be read again: they follow from the rows of the albums and from the links. They are computed again, by one function of the graph database, each time either is written: by `sync`, `history sync`, `history import`, `database rebuild`, and by `enrich` when it writes the links of the answers it has just kept. So the rows of the groups are never out of date: right after `enrich --heard`, without a `sync`, each group has the sum of its editions' rows, and the lines of `history top --albums` add up to the same listens as those of `history top --albums --editions`. (The rows of albums and artists are still counted by `sync` alone, as in step 2d.)
 
 ### Commands
 
@@ -61,7 +63,7 @@ linernodes history top --albums --editions   one line per release, as before thi
 
 - Without `--editions`, an album that has a release group is shown through it: one line for the group, named by the group's title, with the group's listens and years. It is "owned" when the library holds one of its editions at least. An album without a group (MusicBrainz was not asked about it, or it has no release ID) keeps its own line, as before.
 - `--not-owned` leaves out a group with an owned edition, and its heard editions with it.
-- Order, rank, numbers, `--limit` and the empty message are as in step 2d. Ties are broken by name, then ID: the group's when the line is a group.
+- Order, rank, numbers, `--limit` and the empty message are as in step 2d. Ties are broken by name, then by the graph's ID of what the line shows, the group's when the line is a group (so an album comes before a group of the same name and listens).
 - `--limit` counts lines, after grouping.
 - With `--editions`, the lines are exactly those of before this step, also for albums that have a group.
 - `--editions` without `--albums` is refused with a message naming both options, exit code 2.
@@ -71,11 +73,12 @@ linernodes history top --albums --editions   one line per release, as before thi
 
 - Evolve the existing modules: the reading of release answers (`knowledge_graph/musicbrainz_credits.py`, `services/enrich_service.py`), the counting (`history/heard.py`, `services/sync_service.py`), the command (`cli/sync_commands.py`). No new module is needed, no new dependency.
 - `NoteCredits`, `NotePeople`, the reading of notes, and `enrich`'s `pending`, `status` and `report` must give what they gave before, with groups in the graph: test it on a small world, before and after.
-- Release groups must not appear where albums or artists are listed today: `history top` for artists, `history stats`, the album counts `sync` and `database rebuild` print, the lists of `enrich --status`.
+- Release groups must not appear where albums or artists are listed today: `history top` for artists, `history stats`, the album counts `sync` and `database rebuild` print, the numbers of albums and artists heard but not owned, the lists of `enrich --status`. The numbers of links that `sync` and `database rebuild` print do rise, by the new links: that is meant.
+- The groups belong to the origin `musicbrainz`, not to `listenbrainz`: what the listens say (`history/heard.py`) does not change. Mind that the listens are not weighed again when neither the library nor the names changed: the rows of the groups must not depend on that.
 
 ## Edge cases
 
-- An answer without `release-group`, with one that is no object, whose ID is not a well-formed MusicBrainz ID or no text, or whose title is no text, empty or made of spaces: no group for that album; nothing else of the answer is lost, and no command stops.
+- An answer without `release-group`, with one that is no object, whose ID is not a well-formed MusicBrainz ID or no text, or whose title is no text, empty, made of spaces or impossible to store (half a Unicode character): no group for that album; nothing else of the answer is lost, and no command stops. Today a `release-group` that is no object makes the whole answer unreadable, and `enrich --status` lists it as such: from this step on the answer is read and that line goes. This is the one change in what `enrich` reports; for answers that are what they should be, nothing changes.
 - An album MusicBrainz does not know (the kept answer is "not found"): no group.
 - Two owned editions of one album: one group, both editions linked; `history top --albums` shows one line, owned, with the listens of both.
 - An edition owned and another heard: one line, owned, with the listens of both. With `--not-owned` neither is shown.
