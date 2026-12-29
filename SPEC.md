@@ -49,8 +49,9 @@ Measured on 2026-12-29, reading only.
 
 For each listen:
 
-- **Album.** When its recording is linked to an owned track (the link `sync` already computes), the listen counts for the album of that track. When it is linked to several owned tracks (two copies of one album), it counts once, for the album of the track with the smallest ID. Otherwise, when the listen carries a match with a release ID, it counts for that release. Otherwise it counts for no album.
-- **Artists.** When the listen carries a match, it counts once for each artist of the match that has an ID. Otherwise, when its recording is linked to an owned track, it counts for the artists the library gives that track in the graph. Otherwise it counts for no artist.
+- **Album.** When its recording is linked to an owned track (the link `sync` already computes), the listen counts for the album of that track. When it is linked to several owned tracks (two copies of one album), it counts once, for the album of the track with the smallest ID. Otherwise, when the listen carries a match with a release ID, it counts for that release: for the owned album when the library holds that very release, even though no owned track was matched. Otherwise it counts for no album.
+- **Artists.** When the listen carries a match with at least one well-formed artist ID, it counts once for each such artist. Otherwise, when its recording is linked to an owned track, it counts for the artist the library credits that track to: the artist of the track's artist ID when the library has one, else the artist of the graph that bears the credit exactly as written. A joint credit that is no artist of the graph (`Herbie Hancock & Ron Carter`) counts for no artist. Otherwise the listen counts for no artist.
+- A match gives artists by `artists` (ID and credited name) and by `artist_mbids` (IDs alone). Both are read; an ID found only in `artist_mbids` counts, and brings no name.
 
 A listen that counts for neither is "not placed".
 
@@ -58,8 +59,8 @@ A listen that counts for neither is "not placed".
 
 Under the origin `listenbrainz`, rebuilt at each `sync` from the history alone, like every origin that can be computed again:
 
-- **An album** for each release that is not owned, has a title, and was heard at least 3 times in all (every listen that counts for it). Its identity is the release ID, the same identity MusicBrainz's answers use, so that `enrich` completes the same node. Its title is the `release_name` its listens give most often; among equals, the first in alphabetical order. A release whose listens give no title is not an album of the graph; its listens still count for their artists.
-- **An artist** for each artist of the matches heard at least 3 times in all, and for each artist on an album that enters, owned or not by other origins. Identity: the MusicBrainz ID. The credited names the listens give are recorded as names of the weakest kind (step 2b: how one record credited somebody), each with the number of listens that give it. An artist known only from listens bears the credited name given most often; an artist the library or MusicBrainz also knows keeps their name.
+- **An album** for each release that is not owned, has a title, and was heard at least 3 times in all (every listen that counts for it). Its identity is the release ID, the same identity MusicBrainz's answers use, so that the credits `enrich` brings are links of the same node. The node keeps the title the listens gave: an entity several origins hold is described by the first that named it, as everywhere in the graph. "Not owned" means that the library holds no such release; an album only a note knows can enter. Its title is the `release_name` its listens give most often; among equals, the first in alphabetical order. A release whose listens give no title is not an album of the graph; its listens still count for their artists.
+- **An artist** for each artist of the matches heard at least 3 times in all, and for each artist on an album that enters, owned or not by other origins. Identity: the MusicBrainz ID. The credited names the listens give are recorded as names of the weakest kind (step 2b: how one record credited somebody), each with the number of listens that give it. An artist known only from listens bears the credited name given most often; an artist another origin also knows keeps the name they had without the listens, however often the listens give another one, and also when that name is itself of the weakest kind (a library name in another script). An artist of whom the listens give no name and no other origin knows does not enter the graph.
 - **A link** from each album that enters to each artist of the listens that count for it: the graph's `contributor` relationship, with an empty role, the release ID as reference. It says the artist is on the album, nothing more. MusicBrainz's answer says who the album is by.
 
 The threshold is the setting `listenbrainz.min_listens` (default 3; 1 takes everything).
@@ -81,13 +82,16 @@ CREATE TABLE entity_listens (
 
 - One row for each album and each artist of the graph that at least one listen counts for, owned or not, whatever the threshold decided for the graph: an album or artist heard once and not in the graph has no entity, hence no row.
 - The table can always be computed again: `database rebuild` gives the same rows.
+- One `sync` is enough: the table is computed after the last step that can add entities (the credits name artists the listens count for), so that a second `sync` without new listens changes no row. `database rebuild` writes the heard music before it applies the kept credits, so that they reach the heard albums, and counts after.
 - A file made before this step gains the table without a rebuild.
 
 ### Enrichment
 
 - `linernodes enrich --heard` adds, to the questions `enrich` already asks, the releases and the artists that the graph only knows from listens. They are asked after the others, the most heard first, then by ID. `--limit` and `--refresh` keep their meaning.
 - `linernodes enrich --status --heard` counts them too.
-- Without `--heard`, `enrich`, `enrich --status` and what they ask are exactly as before: what only the listens know is left out, as what only the services know already is.
+- "Only knows from listens" means: no origin but `listenbrainz` and the services holds it. A heard artist stays one once MusicBrainz or Wikidata has answered about them.
+- "After the others" holds within each kind of question (releases, artists, Wikidata), as for `--credited`. With `--refresh`, heard music that was never asked comes first, like anything never asked.
+- Without `--heard`, `enrich`, `enrich --status`, `enrich --credited` and what they ask and report are exactly as before, also once heard albums were answered: the musicians the credits of a heard album name are asked about only with `--heard`. What only the listens know is left out, as what only the services know already is.
 - `sync` applies the kept answers as before: once MusicBrainz was asked about a heard release, its credits are in the graph like those of an owned album.
 
 ### Commands
@@ -102,8 +106,18 @@ linernodes history stats              also: listens not placed
 linernodes enrich --heard             also ask about the heard albums and artists
 ```
 
-- `history top` prints one line per entity: rank, name, listens, year of the first and of the last listen, and `owned` or `not owned`. An artist is owned when the library has an album or a track of theirs. It reads the graph database and makes no request.
-- The line `sync` prints for the history ends with the number of albums and artists that the origin `listenbrainz` alone knows.
+- `history top` prints one line per entity, exactly:
+
+```text
+  1. Elliott Smith: 5,144 listens, 2020-2026, owned
+  2. Damso: 4,569 listens, 2021-2026, not owned
+ 10. Népal: 1 listen, 2024, not owned
+```
+
+  The rank is right-aligned on three characters and counts the lines shown, so it starts at 1 also with `--not-owned`; thousands are separated by commas; one year is written once. Entities are ordered by listens, then name, then ID. `--limit` counts the lines shown, after `--not-owned`; it must be at least 1. An artist is owned when the library has an album or a track of theirs. The command reads the graph database and makes no request. Without anything heard it prints `Nothing heard yet.`
+- `history stats` gains one line: `7,108 listens not placed (no ListenBrainz match, no owned track)`, with its own number, also when it is 0.
+- The line `sync` prints for the history ends with the number of albums and of artists of the origin `listenbrainz` that the library does not hold. Asking MusicBrainz about them does not change these numbers.
+- `history import` computes the origin and the table as `sync` does; what it prints does not change.
 - The history step of `sync` computes the origin and the table even when ListenBrainz cannot be reached: the history kept here is enough.
 
 ### For the builder
@@ -137,7 +151,8 @@ def heard(store: HistoryStore, library: LinerDatabase, min_listens: int = MIN_LI
 - `Various Artists` in a match: an artist like any other here; enrichment already never asks about it.
 - A match whose IDs are not well-formed MusicBrainz IDs: ignored, the listen is not placed by it.
 - An empty history: the origin is empty, the table is empty, `history top` says there is nothing yet.
-- `listenbrainz.min_listens` below 1: refused with a clear message.
+- `listenbrainz.min_listens` below 1, or not a number: refused with a message that names `listenbrainz.min_listens`, by `sync` (on its history line) and by `history sync`. `heard()` called with a threshold below 1 raises `ValueError`.
+- A tune on two owned albums: after a `database rebuild`, which numbers the tracks again, its listens may count for the other album. Known limit.
 
 ## Done when
 
