@@ -313,8 +313,22 @@ def test_an_identifier_nobody_has_here_is_not_replaced_by_the_name(world):
     assert world.page("Herbie Hancock") == HERBIE_PAGE
 
 
-def test_a_header_field_that_holds_no_identifier_does_not_count(world):
-    world.somebody("Herbie Hancock", person_note("", "mb_artistid: "))
+def test_the_identifier_of_an_album_is_nobody(world):
+    world.somebody("Herbie Hancock", person_note("", f"mb_artistid: {mbid(1)}"))
+    plan = world.people.plan()
+    assert not plan.changes and not plan.blocks and not plan.skipped
+
+
+@pytest.mark.parametrize(
+    "value", ["", '""', "unknown", HERBIE["id"][:-1], f"{RON['id']} (to check)"]
+)
+def test_a_header_field_that_holds_no_identifier_does_not_count(world, value):
+    world.somebody("Herbie Hancock", person_note("", f"mb_artistid: {value}"))
+    assert world.page("Herbie Hancock") == HERBIE_PAGE
+
+
+def test_an_identifier_in_the_body_does_not_count(world):
+    world.somebody("Herbie Hancock", person_note(f"mb_artistid:: {RON['id']}\n"))
     assert world.page("Herbie Hancock") == HERBIE_PAGE
 
 
@@ -356,6 +370,7 @@ def test_the_only_artist_of_that_name_owns_the_note_however_it_is_written(world,
         ("Midori Takada", True),  # the sort name turned around
         ("Takada Midori san", True),  # what the library usually says
         ("Midori", False),  # how one record credited them
+        ("高田みどり", False),  # their name in another script
     ],
 )
 def test_an_artist_is_found_by_their_usual_names_only(world, name, found):
@@ -391,6 +406,32 @@ def test_an_album_named_after_its_artist_is_not_another_artist(empty):
         )
     }
     assert plan.skipped == {}
+
+
+def name_a_label(world: Shelf, name: str) -> None:
+    data = GraphData()
+    identity = entity_id(EntityType.LABEL, name)
+    data.add_entity(EntityFactory.create_label(name, id=identity))
+    world.replace("manual", data)
+
+
+@pytest.mark.parametrize("name", ["Blue Note", "Chameleon", "Head Hunters"])
+def test_a_label_a_tune_or_an_album_of_that_name_is_nobody(world, name):
+    name_a_label(world, "Blue Note")
+    world.somebody(name)
+    plan = world.people.plan()
+    assert places(plan) == ["people/Herbie Hancock.md"]
+    assert plan.skipped == {}
+
+
+def test_only_artists_make_a_name_ambiguous(world):
+    # A label and a tune are called that too.
+    name_a_label(world, "Chameleon")
+    world.say((HERBIE, INFLUENCED_BY, person("Chameleon", mbid(129))))
+    world.somebody("Chameleon")
+    assert world.page("Chameleon") == (
+        "# in the collection\n\nInfluenced [[Herbie Hancock]]."
+    )
 
 
 def test_a_note_nobody_owns_is_not_concerned(world):
@@ -452,6 +493,25 @@ def test_roles_are_worded_as_in_the_album_notes(empty):
             credit("vocal", HERBIE),
         ],
     ) == ["- [[Four]]: co-arranger, conductor, piano, guest trumpet, vocals"]
+
+
+def test_roles_on_as_many_tracks_come_in_the_order_of_the_album_notes(empty):
+    empty.somebody("Herbie Hancock")
+    empty.shelve(
+        4,
+        "Four",
+        [
+            plays(HERBIE, "trumpet", "guest"),
+            plays(HERBIE, "clavinet"),
+            plays(HERBIE, "piano"),
+            plays(HERBIE, "Rhodes piano"),
+        ],
+    )
+    roles = "Rhodes piano, clavinet, piano, guest trumpet"
+    assert empty.block("Four") == f"# credits\n\n- [[Herbie Hancock]]: {roles}"
+    assert empty.page("Herbie Hancock") == (
+        f"# in the collection\n\n- [[Four]]: {roles}"
+    )
 
 
 @pytest.mark.parametrize("kind", ["arranger", "conductor"])
@@ -555,6 +615,55 @@ def test_an_album_without_title_is_ordered_by_the_name_shown(empty):
     ]
 
 
+@pytest.mark.parametrize(
+    "ordered",
+    [
+        # (title, note), in the order of the page: neither case nor accents count,
+        [("alpha", "4"), ("Beta", "3"), ("Écho", "2"), ("Zeta", "1")],
+        # nor spaces and punctuation, as when step 2b compares names,
+        [("Ab", "3"), ("A.C.", "2"), ("A d", "1")],
+        # then what is written decides, before the name of the note,
+        [("ALPHA", "3"), ("Alpha", "2"), ("alpha", "1")],
+        # and names of notes are compared in the same way.
+        [("Same", "a"), ("Same", "B"), ("Same", "É"), ("Same", "f")],
+        [("Same", "Note"), ("Same", "note"), ("Same", "nóte")],
+        # A title that no link can show still gives the note its place.
+        [("Beta", "2"), ("Zeta [live]", "1")],
+    ],
+)
+def test_titles_and_names_are_ordered_without_case_nor_accents(empty, ordered):
+    empty.somebody("Herbie Hancock")
+    for number, (title, name) in enumerate(reversed(ordered), start=1):
+        empty.shelve(number, title, [], year="1970", name=name)
+    page = empty.page("Herbie Hancock")
+    assert page is not None and page.splitlines()[2:] == [
+        f"- [[{name}]] (1970)" if "[" in title else f"- [[{name}|{title}]] (1970)"
+        for title, name in ordered
+    ]
+
+
+def test_an_album_without_title_is_ordered_without_case_nor_accents(empty):
+    empty.somebody("Herbie Hancock")
+    empty.shelve(1, "Zeta", [], name="1")
+    untitled = empty.shelve(2, "Écho", [])
+    untitled.write_text(untitled.read_text().replace("title: Écho\n", ""))
+    empty.shelve(3, "alpha", [], name="3")
+    assert empty.page("Herbie Hancock") == (
+        "# in the collection\n\n- [[3|alpha]]\n- [[Écho]]\n- [[1|Zeta]]"
+    )
+
+
+def test_an_album_of_an_unknown_year_comes_last(empty):
+    empty.somebody("Herbie Hancock")
+    for number, (title, year) in enumerate(
+        [("Alpha", "1000"), ("Beta", "0000"), ("Gamma", ""), ("Zeta", "1970")], start=1
+    ):
+        empty.shelve(number, title, [], year=year)
+    assert empty.page("Herbie Hancock") == (
+        "# in the collection\n\n- [[Zeta]] (1970)\n- [[Alpha]]\n- [[Beta]]\n- [[Gamma]]"
+    )
+
+
 def test_two_notes_of_one_album_give_two_lines(empty):
     empty.somebody("Herbie Hancock")
     for name in ("Four (reissue)", "Four"):
@@ -572,6 +681,9 @@ def test_two_notes_of_one_album_give_two_lines(empty):
         ("1964", " (1964)"),
         ('"1964"', " (1964)"),
         ("0000", ""),
+        ("1000", ""),  # what the owner writes for an unknown year
+        ('"1000"', ""),
+        ("1001", " (1001)"),
         ("64", ""),
         ("19645", ""),
         ("1964-03-01", ""),
@@ -675,7 +787,7 @@ def test_every_kind_of_tie_in_both_directions_and_in_order(world):
     )
 
 
-def test_a_page_without_album_has_no_second_blank_line(world):
+def test_a_page_without_album_has_one_blank_line_after_its_heading(world):
     world.say((HERBIE, TAUGHT_BY, VITTORIO))
     world.somebody("Vittorio Giannini")
     assert world.page("Vittorio Giannini") == (
@@ -746,6 +858,77 @@ def test_the_artist_of_an_album_of_the_library_is_named_in_plain_text(world):
     assert world.ties("Herbie Hancock") == ["Influenced by Bill Evans."]
 
 
+def owned_influence(world: Shelf) -> None:
+    """The library holds an album of Bill's, without a note: the credits say nothing."""
+    world.say((9, PERFORMED_BY, BILL), origin="beets")
+    world.say((HERBIE, INFLUENCED_BY, BILL))
+
+
+@pytest.mark.parametrize(
+    ("name", "said"),
+    [
+        ("Bill Evans", "[[Bill Evans]]"),
+        ("bill evans", "[[bill evans|Bill Evans]]"),
+        ("The pianist", "[[The pianist|Bill Evans]]"),
+        ("Bill#1", "Bill Evans"),  # no link can name this note
+    ],
+)
+def test_a_name_the_credits_do_not_link_leads_to_their_only_note(world, name, said):
+    owned_influence(world)
+    world.somebody(name, person_note("", f"mb_artistid: {BILL['id']}"))
+    assert world.ties("Herbie Hancock") == [f"Influenced by {said}."]
+
+
+def test_a_note_found_by_its_name_alone_is_a_place_to_link(world):
+    owned_influence(world)
+    world.somebody("Bill Evans")
+    assert world.ties("Herbie Hancock") == ["Influenced by [[Bill Evans]]."]
+
+
+def test_between_two_notes_of_one_artist_no_link_is_chosen(world):
+    owned_influence(world)
+    world.somebody("Bill Evans")
+    world.somebody("The pianist", person_note("", f"mb_artistid: {BILL['id']}"))
+    assert world.ties("Herbie Hancock") == ["Influenced by Bill Evans."]
+    # A note that was not asked for is still there.
+    (change,) = world.people.plan(only="hancock").changes
+    assert change.block.endswith("\n\nInfluenced by Bill Evans.")
+
+
+def test_the_credits_choose_between_two_notes_of_one_artist(world):
+    world.crowd(BILL)
+    world.somebody("Bill Evans")
+    world.somebody("The pianist", person_note("", f"mb_artistid: {BILL['id']}"))
+    world.say((HERBIE, INFLUENCED_BY, BILL))
+    assert world.ties("Herbie Hancock") == ["Influenced by [[Bill Evans]]."]
+
+
+def test_somebody_on_one_noted_album_is_linked_to_a_note_of_another_name(world):
+    # The credits write this name in plain text: nothing there leads to the note.
+    world.crowd(TONY)
+    world.somebody("The drummer", person_note("", f"mb_artistid: {TONY['id']}"))
+    world.say((HERBIE, INFLUENCED_BY, TONY))
+    assert "- Tony Williams: bells" in (world.block("Crowd") or "")
+    assert world.ties("Herbie Hancock") == [
+        "Influenced by [[The drummer|Tony Williams]]."
+    ]
+
+
+def test_of_two_artists_of_one_name_only_the_owner_of_the_note_is_linked(world):
+    two_drummers(world, 2, 2)
+    world.somebody("The drummer", person_note("", f"mb_artistid: {OTHER_TONY['id']}"))
+    world.say((HERBIE, INFLUENCED_BY, OTHER_TONY), (HERBIE, INFLUENCED_BY, TONY))
+    assert world.ties("Herbie Hancock") == [
+        "Influenced by Tony Williams, [[The drummer|Tony Williams]]."
+    ]
+
+
+def test_a_note_nobody_owns_is_no_place_to_link(world):
+    owned_influence(world)
+    world.somebody("Bill Evans", person_note("", f"mb_artistid: {mbid(999)}"))
+    assert world.ties("Herbie Hancock") == ["Influenced by Bill Evans."]
+
+
 def test_a_name_links_where_the_credits_link_it(world):
     part = person("Arvo Pärt", mbid(123))
     world.shelve(
@@ -762,6 +945,15 @@ def test_names_come_by_alphabet_of_what_is_shown(world):
     world.crowd(abel, zoot, BILL)
     world.say(*[(HERBIE, INFLUENCED_BY, who) for who in (zoot, BILL, abel)])
     assert world.ties("Herbie Hancock") == ["Influenced by [[Abel]], Bill Evans, Zoot."]
+
+
+def test_names_are_ordered_without_case_nor_accents_then_as_written(world):
+    ordered = ["abel", "Arvo Part", "Arvo Pärt", "Bill", "Élan", "van Dyke", "Zoot"]
+    # The identifiers run the other way.
+    crowd = [person(n, mbid(140 - i)) for i, n in enumerate(ordered)]
+    world.crowd(*crowd)
+    world.say(*[(HERBIE, INFLUENCED_BY, who) for who in crowd])
+    assert world.ties("Herbie Hancock") == [f"Influenced by {', '.join(ordered)}."]
 
 
 def test_two_artists_of_one_name_are_both_said_by_identifier(world):
@@ -936,8 +1128,17 @@ def test_a_block_the_owner_edited_is_theirs(world):
     plan = world.people.plan()
     assert not plan.changes and plan.same == 0
     assert plan.skipped == {EDITED: ["people/Herbie Hancock.md"]}
+    assert plan.blocks == {}
     assert world.people.apply(plan) == 0
     assert path.read_text() == edited
+
+
+def test_an_edited_block_is_told_as_such_also_without_its_artist(world):
+    world.write()
+    path = world.dir / "people/Herbie Hancock.md"
+    path.write_text(path.read_text().replace(": piano, writer", ": piano, and how!"))
+    world.musicbrainz()
+    assert world.people.plan().skipped == {EDITED: ["people/Herbie Hancock.md"]}
 
 
 def test_a_block_with_nothing_to_say_any_more_stays(world):
@@ -957,9 +1158,37 @@ def test_a_block_whose_artist_left_the_graph_stays_and_is_told(world):
     before = world.read("Herbie Hancock")
     world.musicbrainz()
     plan = world.people.plan()
+    assert not plan.changes and not plan.blocks and plan.same == 0
     assert plan.skipped == {NOTHING: ["people/Herbie Hancock.md"]}
     world.people.apply(plan)
     assert world.read("Herbie Hancock") == before
+
+
+def test_a_block_whose_note_became_nobodys_stays_and_is_told(world):
+    world.write()
+    path = world.dir / "people/Herbie Hancock.md"
+    path.write_text(
+        path.read_text().replace("origin:", f"mb_artistid: {mbid(999)}\norigin:", 1)
+    )
+    before = path.read_text()
+    plan = world.people.plan()
+    assert not plan.changes and not plan.blocks and plan.same == 0
+    assert plan.skipped == {NOTHING: ["people/Herbie Hancock.md"]}
+    world.people.apply(plan)
+    assert path.read_text() == before
+
+
+def test_a_block_several_artists_could_now_own_stays_and_is_told(empty):
+    two_drummers(empty, 2, 1)
+    empty.somebody("Tony Williams")
+    assert empty.write() == 1
+    before = empty.read("Tony Williams")
+    empty.busy(OTHER_TONY, range(61, 62))  # as many albums each from now on
+    plan = empty.people.plan()
+    assert not plan.changes and not plan.blocks and plan.same == 0
+    assert plan.skipped == {SEVERAL: ["people/Tony Williams.md"]}
+    empty.people.apply(plan)
+    assert empty.read("Tony Williams") == before
 
 
 def test_a_note_that_changed_since_it_was_read_is_skipped(world):
@@ -982,7 +1211,9 @@ def test_a_note_deleted_since_it_was_read_does_not_come_back(world):
     path.unlink()
     assert world.people.apply(plan) == 0
     assert not path.exists()
-    assert list(plan.skipped) == ["not written"]
+    assert plan.skipped == {
+        "not written": ["Herbie Hancock.md changed since it was read"]
+    }
 
 
 @pytest.mark.parametrize(
@@ -993,7 +1224,7 @@ def test_a_note_deleted_since_it_was_read_does_not_come_back(world):
         (
             person_note().encode()
             + b"%% ai:begin id=x sources=y hash=00 %%\nnever closed\n",
-            "unclosed AI block",
+            "unclosed AI block at line 7",
         ),
     ],
 )
@@ -1002,10 +1233,24 @@ def test_a_note_the_program_cannot_read_is_never_written(world, raw, reason):
     path.write_bytes(raw)
     plan = world.people.plan(create=True, least=1)
     assert "people/Herbie Hancock.md" not in places(plan)
-    (found,) = plan.skipped.pop("unreadable")
-    assert found.startswith(f"people/Herbie Hancock.md: {reason}") and not plan.skipped
+    assert "people/Herbie Hancock.md" not in plan.blocks
+    assert plan.skipped == {"unreadable": [f"people/Herbie Hancock.md: {reason}"]}
     world.people.apply(plan)
     assert path.read_bytes() == raw
+
+
+@pytest.mark.parametrize("folder", ["albums", "pianists"])
+@pytest.mark.parametrize(
+    "text",
+    ["No header at all.\n", person_note("%% ai:begin id=x sources=y hash=00 %%\n")],
+)
+def test_only_the_people_folder_is_searched_for_unreadable_notes(world, folder, text):
+    path = world.note("Ron Carter", text, kind=folder)
+    plan = world.people.plan(create=True)
+    assert places(plan) == ["people/Herbie Hancock.md"]
+    assert plan.skipped == {}
+    world.people.apply(plan)
+    assert path.read_text() == text
 
 
 def test_a_text_that_would_break_the_block_leaves_the_note_alone(world):
@@ -1020,6 +1265,7 @@ def test_a_text_that_would_break_the_block_leaves_the_note_alone(world):
             "people/Ron Carter.md: the AI text or its label would break the block format"
         ]
     }
+    assert plan.blocks == {"people/Herbie Hancock.md": HERBIE_PAGE}
     assert world.people.apply(plan) == 1
     assert path.read_bytes() == before
 
@@ -1135,16 +1381,61 @@ def test_no_note_for_names_the_credits_do_not_link(empty):
     assert empty.created() == []
 
 
-def test_of_two_artists_of_one_name_only_the_linked_one_gets_a_note(empty):
-    two_drummers(empty, 5, 6)
+@pytest.mark.parametrize(
+    "name", ["Tony Williams", "TONY WILLIAMS", "Tóny Williams", "Tony-Williams"]
+)
+def test_no_note_when_somebody_else_on_a_noted_album_bears_the_name(empty, name):
+    # The credits link the first one. With a note, they would see two artists there.
+    empty.busy(TONY, range(50, 55))
+    empty.busy(person(name, mbid(110)), range(60, 61))
+    plan = empty.people.plan(create=True)
+    assert not plan.changes and not plan.blocks and not plan.skipped
+    # Without that album note, the other one is in no credits.
+    (empty.dir / "albums/N60.md").unlink()
     (change,) = empty.people.plan(create=True).changes
-    assert change.text == created_note(OTHER_TONY, bass_page(range(60, 66)))
+    assert change.text == created_note(TONY, bass_page(range(50, 55)))
 
 
-def test_no_note_under_a_name_no_link_can_hold(empty):
+@pytest.mark.parametrize(
+    ("rank", "created"),
+    [
+        (NameRank.LIBRARY, []),
+        (NameRank.DERIVED, []),
+        # How one record credited them may be a wrong tag.
+        (NameRank.ALSO, ["people/Tony Williams.md"]),
+    ],
+)
+def test_somebody_else_counts_under_each_of_their_usual_names(empty, rank, created):
+    empty.busy(TONY, range(50, 55))
+    other = person("Anthony Williams", mbid(110))
+    empty.busy(other, range(60, 61))
+    data = GraphData()
+    identity = f"artist:{other['id']}"
+    data.add_entity(
+        EntityFactory.create_artist(other["name"], id=identity, mbid=other["id"])
+    )
+    data.name(identity, other["name"], NameRank.REFERENCE)
+    data.name(identity, "Tony Williams", rank)
+    empty.replace("manual", data)
+    assert empty.created() == created
+
+
+def test_somebody_else_who_only_produces_does_not_count(empty):
+    empty.busy(TONY, range(50, 55))
+    empty.shelve(60, "Made", [], by=MILES, relations=(credit("producer", OTHER_TONY),))
+    assert empty.created() == ["people/Tony Williams.md"]
+
+
+@pytest.mark.parametrize(
+    "place",
+    [f"Ron{mark} Carter" for mark in '[^\\/:*"<>?'] + [".Ron Carter"],
+)
+def test_no_note_under_a_name_no_file_or_link_can_hold(empty, place):
     # That is how the owner links them, so that is where the link goes.
-    empty.busy(RON, range(50, 55), extra="**personnel**:: [[Ron Carter^]]\n")
-    assert empty.created() == []
+    empty.busy(RON, range(50, 55), extra=f"**personnel**:: [[{place}]]\n")
+    assert f"- [[{place}|Ron Carter]]: bass" in (empty.block("N50") or "")
+    plan = empty.people.plan(create=True)
+    assert not plan.changes and not plan.blocks and not plan.skipped
     empty.busy(RON, range(50, 55), extra="**personnel**:: [[Ron Carter]]\n")
     assert empty.created() == ["people/Ron Carter.md"]
 
@@ -1175,6 +1466,18 @@ def test_no_second_note_for_an_artist_who_has_one_under_another_name(empty):
     assert places(empty.people.plan(create=True)) == ["people/The bassist.md"]
     # Also when the notes asked for leave that one aside.
     assert places(empty.people.plan(only="ron", create=True)) == []
+
+
+def test_no_second_note_for_an_artist_whose_note_is_malformed(empty):
+    # Its header is readable: it says whose note it is.
+    empty.busy(RON, range(50, 55))
+    broken = "%% ai:begin id=x sources=y hash=00 %%\n"
+    empty.somebody("The bassist", person_note(broken, f"mb_artistid: {RON['id']}"))
+    plan = empty.people.plan(create=True)
+    assert not plan.changes and not plan.blocks
+    assert plan.skipped == {
+        "unreadable": ["people/The bassist.md: unclosed AI block at line 5"]
+    }
 
 
 def test_no_note_where_the_note_of_somebody_else_is(empty):
@@ -1259,6 +1562,11 @@ def test_the_notes_asked_for_hold_for_creations_too(empty):
     empty.busy(RON, range(50, 55))
     empty.busy(BILL, range(60, 65))
     assert empty.created(only="evans") == ["people/Bill Evans.md"]
+    # It is the name of the note that counts, not that of the artist.
+    part = person("Arvo Pärt", mbid(123))
+    empty.busy(part, range(70, 75), extra="**personnel**:: [[Arvo Part]]\n")
+    assert empty.created(only="part") == ["people/Arvo Part.md"]
+    assert empty.created(only="pärt") == []
 
 
 def test_blocks_and_creations_are_planned_together_by_place(empty):
@@ -1280,8 +1588,9 @@ def test_blocks_and_creations_are_planned_together_by_place(empty):
 
 def full_vault(world: Shelf) -> None:
     """Everything at once: blocks to write, notes to create, files that are none of ours."""
-    world.busy(TONY, range(50, 55))
-    world.busy(OTHER_TONY, range(60, 61))
+    world.busy(WAYNE, range(50, 55))
+    world.busy(TONY, range(60, 65))
+    world.busy(OTHER_TONY, range(70, 71))
     world.somebody("My neighbour")
     (world.vault / "Diary.md").write_text("secret")
     (world.vault / "people.canvas").write_text("{}")
@@ -1292,7 +1601,7 @@ def test_no_other_file_is_written_created_or_deleted(world):
     before = digests(world)
     assert world.write(create=True) == 2
     after = digests(world)
-    assert after.keys() - before.keys() == {"music/people/Tony Williams.md"}
+    assert after.keys() - before.keys() == {"music/people/Wayne Shorter.md"}
     assert before.keys() - after.keys() == set()
     assert {place for place in before if after[place] != before[place]} == {
         "music/people/Herbie Hancock.md"
@@ -1314,13 +1623,36 @@ def test_what_the_notes_tell_the_graph_does_not_change(world):
 
 
 def test_the_album_notes_stay_up_to_date(world):
-    # The other drummer now shares his name with a note: no album note may move.
     full_vault(world)
     albums = world.apply()
     assert albums and world.credits.plan().same == albums
     assert world.write(create=True) == 2
     plan = world.credits.plan()
     assert (plan.changes, plan.same, plan.skipped) == ([], albums, {})
+
+
+def test_no_album_note_nor_name_without_link_moves_when_everybody_gets_a_note(empty):
+    # Two homonyms the credits tell apart, and two they do not.
+    two_drummers(empty, 2, 1)
+    for number, start in ((130, 70), (131, 80)):
+        empty.busy(person("John Smith", mbid(number)), range(start, start + 2))
+    empty.say(
+        (TONY, INFLUENCED_BY, OTHER_TONY),
+        (TONY, TAUGHT_BY, person("Leader 60", mbid(1060))),
+    )
+    albums = empty.apply()
+    names = empty.credits.names_without_link()
+    assert albums == 7 and names == ["John Smith (2 artists)"]
+
+    leaders = [*range(50, 52), 60, *range(70, 72), *range(80, 82)]
+    assert empty.created(least=1) == [f"people/Leader {n}.md" for n in leaders]
+    assert empty.write(create=True, least=1) == 7
+
+    plan = empty.credits.plan()
+    assert (plan.changes, plan.same, plan.skipped) == ([], albums, {})
+    assert empty.credits.names_without_link() == names
+    again = empty.people.plan(create=True, least=1)
+    assert (again.changes, again.same, again.skipped) == ([], 7, {})
 
 
 def test_the_databases_are_only_read(world, isolated_home):

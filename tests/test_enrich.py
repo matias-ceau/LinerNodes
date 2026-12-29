@@ -965,6 +965,14 @@ def test_the_people_command_for_some_notes_only(service, home):  # noqa: F811
     assert "To write: 1 notes (1 new, 0 updated)" in output
 
 
+def test_the_people_command_creates_only_the_notes_asked_for(service, home):  # noqa: F811
+    with_a_people_note(home).unlink()
+    service.run()
+    few = ("notes", "people", "--create", "--least", "1", "--name")
+    assert "To create: 0 notes" in run(*few, "nothing like it")
+    assert "To create: 1 notes" in run(*few, "hancock")
+
+
 def test_the_people_command_shows_a_block_and_writes_nothing(service, home):  # noqa: F811
     note = with_a_people_note(home)
     text = note.read_text()
@@ -973,6 +981,12 @@ def test_the_people_command_shows_a_block_and_writes_nothing(service, home):  # 
     assert output == f"people/Herbie Hancock.md\n\n{HANCOCK_PAGE}\n\n"
     assert run("notes", "people", "--show", "nothing like it") == ""
     assert note.read_text() == text
+
+    # Up to date, the block is still shown. Edited, it is the owner's.
+    run("notes", "people", "--apply")
+    assert run("notes", "people", "--show", "hancock") == output
+    note.write_text(note.read_text().replace(": writer", ": wrote it all"))
+    assert run("notes", "people", "--show", "hancock") == ""
 
 
 def test_the_people_command_creates_notes_when_asked(service, home):  # noqa: F811
@@ -1007,12 +1021,14 @@ def test_the_people_command_creates_notes_when_asked(service, home):  # noqa: F8
 
 
 @pytest.mark.parametrize("least", ["0", "-1"])
-def test_the_people_command_refuses_a_number_that_is_none(service, home, least):  # noqa: F811
-    note = with_a_people_note(home)
-    text = note.read_text()
-    output = run("notes", "people", "--create", "--apply", "--least", least, code=2)
+@pytest.mark.parametrize("options", [(), ("--create", "--apply")])
+def test_the_people_command_refuses_a_number_that_is_none(monkeypatch, least, options):
+    def read_too_early(*args: object) -> None:
+        raise AssertionError("something was read before the options were checked")
+
+    monkeypatch.setattr("linernodes.cli.sync_commands.SyncService", read_too_early)
+    output = run("notes", "people", *options, "--least", least, code=2)
     assert "Invalid value for '--least'" in output
-    assert note.read_text() == text
 
 
 def test_a_people_note_that_cannot_be_written_makes_the_command_fail(
