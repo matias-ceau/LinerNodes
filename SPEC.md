@@ -1,6 +1,6 @@
 # SPEC: Step 2b, credits in the album notes
 
-Status: DRAFT, waiting for approval.
+Status: APPROVED on 2026-12-29.
 Date: 2026-12-28
 Previous step: `docs/specs/step-2a-enrichment.md` (done, merged into `main`).
 
