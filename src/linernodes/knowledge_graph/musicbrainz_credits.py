@@ -189,9 +189,12 @@ def _artist(
 def _genres(
     answer: dict[str, Any], source: str, reference: str, data: GraphData
 ) -> None:
-    for genre in answer.get("genres") or []:
-        name = genre.get("name")
-        if name and genre.get("count", 1) > 0:
+    genres = answer.get("genres")
+    for genre in genres if isinstance(genres, list) else ():
+        # What is not what it should be is passed over: the rest of the answer counts.
+        name = text_or_none(genre.get("name")) if isinstance(genre, dict) else None
+        count = genre.get("count") if name else 0
+        if name and not (isinstance(count, int) and count <= 0):
             target = entity_id(EntityType.GENRE, name)
             if target not in data.entities:
                 data.add_entity(

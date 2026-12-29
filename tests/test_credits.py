@@ -597,3 +597,41 @@ def test_absorbing_what_was_read_apart_is_reading_it_there(artist_first):
     assert apart.entities[HANCOCK].name == (
         "Herbie Hancock" if artist_first else HEAD_HUNTERS["artist-credit"][0]["name"]
     )
+
+
+# Genres that are not what they should be
+
+
+@pytest.mark.parametrize(
+    "genres",
+    [
+        5,
+        "jazz",
+        {"name": "jazz"},
+        [None, 5, "jazz", ["jazz"]],
+        [{"name": None}, {"name": 5}, {"name": ["jazz"]}, {"name": " "}, {}],
+        [{"name": "\ud800", "count": 1}],
+    ],
+)
+def test_malformed_genres_lose_nothing_else_of_an_answer(genres):
+    said = release([credit("instrument", person("Ann"), "piano")])
+    said |= {"genres": genres, "release-group": {"genres": genres}}
+    data = graph_of(said)
+    assert not links(data, RelationshipType.HAS_GENRE)
+    assert ("Album", "Ann", "piano") in links(data, RelationshipType.CONTRIBUTOR)
+    about = GraphData()
+    artist_graph("id-Ann", person("Ann") | {"country": "FR", "genres": genres}, about)
+    assert about.entities["artist:id-Ann"].country == "FR"
+
+
+def test_the_good_genres_beside_malformed_ones_are_kept():
+    genres = [
+        None,
+        {"name": "jazz", "count": 2},
+        {"name": "funk"},
+        {"name": "soul", "count": None},
+        {"name": "dub", "count": "2"},
+        {"name": "pop", "count": 0},
+    ]
+    found = links(graph_of(release() | {"genres": genres}), RelationshipType.HAS_GENRE)
+    assert {genre for _, genre, _ in found} == {"jazz", "funk", "soul", "dub"}

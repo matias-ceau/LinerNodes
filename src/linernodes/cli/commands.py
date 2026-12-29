@@ -31,6 +31,7 @@ from linernodes.cli import sync_commands
 from linernodes.config.config_manager import ConfigManager
 from linernodes.knowledge_graph.graph_db import KnowledgeGraphDB
 from linernodes.knowledge_graph.markdown_cards import MarkdownCardGenerator
+from linernodes.knowledge_graph.models import EntityType
 from linernodes.knowledge_graph.musicbrainz_integration import MusicBrainzIntegration
 from linernodes.logging.setup import setup_logging
 
@@ -638,7 +639,12 @@ def knowledge_stats(ctx: click.Context) -> None:
 @click.pass_context
 def knowledge_search(ctx: click.Context, query: str) -> None:
     """Search knowledge graph entities."""
-    results = KnowledgeGraphDB().search_entities(query)
+    results = [
+        found
+        for found in KnowledgeGraphDB().search_entities(query)
+        # A release group bears the title of its albums, which are listed.
+        if getattr(found, "entity_type", None) is not EntityType.RELEASE_GROUP
+    ]
     if not results:
         click.echo(f"No results found for: {query}")
         return
