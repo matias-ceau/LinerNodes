@@ -1,6 +1,6 @@
 # SPEC: Step 2c, people notes
 
-Status: APPROVED in outline by the owner on 2026-12-29 (complete the existing people notes without AI, create notes for artists on at least 5 noted albums, AI-written text in a later step).
+Status: DONE on 2026-12-29: built, reviewed, written into the real notes (67 blocks, 152 notes created).
 Date: 2026-12-29
 Previous step: `docs/specs/step-2b-note-credits.md` (done, merged into `main`).
 
