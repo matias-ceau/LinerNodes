@@ -223,6 +223,10 @@ class InCollection:
         return entity in self.held_by
 
 
+# Which marks, under the name `h`, say that a thing is only heard.
+_ASIDE = "NOT (h.credited AND :credited)"
+
+
 def in_collection(conn: sqlite3.Connection, credited: bool = False) -> InCollection:
     """Tell what is of the collection from what is only heard: the one definition of it.
 
@@ -230,30 +234,39 @@ def in_collection(conn: sqlite3.Connection, credited: bool = False) -> InCollect
     without the answers only `enrich --heard` asks for. With `credited`, the answers
     `enrich --credited` would ask for count too.
     """
-    of_heard = "only_heard h WHERE NOT (h.credited AND :credited)"
     params = {"credited": credited, "listens": LISTENS_ORIGIN}
-    held_by: dict[str, set[str]] = {}
-    for entity, origin in conn.execute(
-        "SELECT entity_id, origin FROM entity_origins o WHERE origin != :listens "
-        f"AND NOT EXISTS (SELECT 1 FROM {of_heard} "
-        "AND h.origin = o.origin AND h.thing = o.entity_id AND h.name = '')",
-        params,
-    ):
-        held_by.setdefault(entity, set()).add(origin)
     links = conn.execute(
         "SELECT id FROM relationships WHERE origin = :listens "
         # CROSS JOIN: SQLite reads the marks first, then each link by its ID.
         "UNION SELECT r.id FROM only_heard h CROSS JOIN relationships r "
         "ON r.id = h.thing AND r.origin = h.origin "
-        "WHERE h.name = '' AND NOT (h.credited AND :credited)",
+        f"WHERE h.name = '' AND {_ASIDE}",
         params,
     )
     names = conn.execute(
-        f"SELECT h.thing, h.name, h.origin FROM {of_heard} AND h.name != ''", params
+        f"SELECT thing, name, origin FROM only_heard h WHERE h.name != '' AND {_ASIDE}",
+        params,
     )
     return InCollection(
-        held_by, frozenset(row[0] for row in links), frozenset(map(tuple, names))
+        held_in_collection(conn, credited),
+        frozenset(row[0] for row in links),
+        frozenset(map(tuple, names)),
     )
+
+
+def held_in_collection(
+    conn: sqlite3.Connection, credited: bool = False
+) -> dict[str, set[str]]:
+    """The `held_by` of `in_collection` alone, for who needs neither links nor names."""
+    held_by: dict[str, set[str]] = {}
+    for entity, origin in conn.execute(
+        "SELECT entity_id, origin FROM entity_origins o WHERE origin != :listens "
+        "AND NOT EXISTS (SELECT 1 FROM only_heard h WHERE h.origin = o.origin "
+        f"AND h.thing = o.entity_id AND h.name = '' AND {_ASIDE})",
+        {"credited": credited, "listens": LISTENS_ORIGIN},
+    ):
+        held_by.setdefault(entity, set()).add(origin)
+    return held_by
 
 
 def _to_json(value: Any) -> str:
@@ -566,7 +579,7 @@ class KnowledgeGraphDB:
                 "SELECT entity_id, origin FROM entity_origins"
             ):
                 holders.setdefault(identity, set()).add(holder)
-            held_by = in_collection(self.conn).held_by
+            held_by = held_in_collection(self.conn)
             stored = {row[0]: tuple(row) for row in self.conn.execute(_ALL_ENTITIES)}
             rows = []
             for identity, entity in data.entities.items():
@@ -677,7 +690,7 @@ class KnowledgeGraphDB:
             theirs.setdefault(entity, []).append(said)
             if not heard:
                 ours.setdefault(entity, []).append(said)
-        collection = in_collection(self.conn)
+        collection = held_in_collection(self.conn)
         known_elsewhere = {
             row[0]
             for row in self.conn.execute(

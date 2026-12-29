@@ -382,3 +382,21 @@ def test_how_one_record_credited_somebody_finds_nobody(notes, library):
     graph.replace_origin("note", notes.graph_data(db))
     assert graph.get_entity("artist:name:roncarter") is not None
     assert not graph.get_relationships(other)
+
+
+def test_a_note_read_again_is_the_note_as_it_is_now(tmp_path):
+    folder = tmp_path / "albums"
+    folder.mkdir()
+    first, second = folder / "First.md", folder / "Second.md"
+    first.write_text("---\ntitle: One\n---\n")
+    second.write_text("---\ntitle: Two\n---\n")
+    notes = ObsidianNotes(tmp_path)
+    before = {note.path: note for note in notes.read_all()}
+    times = first.stat().st_mtime_ns
+    first.write_text("---\ntitle: Own\n---\n")
+    os.utime(first, ns=(times, times))  # the same size and the same time
+    after = {note.path: note for note in notes.read_all()}
+    assert after[first].header == {"title": "Own"}
+    assert after[second] is before[second]
+    second.unlink()
+    assert [note.path for note in notes.read_all()] == [first]

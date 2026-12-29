@@ -32,6 +32,7 @@ from ..knowledge_graph.graph_db import (
     GraphData,
     KnowledgeGraphDB,
     check_storable,
+    held_in_collection,
     in_collection,
 )
 from ..knowledge_graph.lookups import Answer, LookupStore, default_lookups_path
@@ -193,13 +194,13 @@ class EnrichService:
         self, conn: sqlite3.Connection, credited: bool, heard: bool = False
     ) -> list[str]:
         """Every artist of the graph with an identifier Wikidata can be asked about."""
-        ours = {
-            mbid
-            for _, mbid in _known_artists(conn, credited)
-            if mbid != VARIOUS_ARTISTS and is_mbid(mbid)
-        }
+        ours = _askable(_known_artists(conn, credited))
         if not heard:
             return sorted(ours)
+        return sorted(ours) + [m for m in self._everybody(conn) if m not in ours]
+
+    def _everybody(self, conn: sqlite3.Connection) -> list[str]:
+        """Who Wikidata can be asked about, only heard or not, the most heard first."""
         rows = conn.execute(
             "SELECT e.mbid FROM entities e LEFT JOIN entity_listens l ON l.entity_id = e.id "
             "WHERE e.entity_type IN ('artist', 'person') AND e.mbid != '' AND e.mbid != ? "
@@ -207,8 +208,7 @@ class EnrichService:
             "ORDER BY COALESCE(l.listens, 0) DESC, e.mbid",
             (VARIOUS_ARTISTS, WIKIDATA),
         )
-        others = dict.fromkeys(row[0] for row in rows if is_mbid(row[0]))
-        return sorted(ours) + [mbid for mbid in others if mbid not in ours]
+        return list(dict.fromkeys(row[0] for row in rows if is_mbid(row[0])))
 
     def pending(
         self, credited: bool = False, refresh: bool = False, heard: bool = False
@@ -245,6 +245,15 @@ class EnrichService:
             missing(self._artists(conn, credited, heard), MUSICBRAINZ, "artist"),
             missing(wikidata_artists, WIKIDATA, "artist"),
         )
+
+    def waiting_releases(self) -> int:
+        """How many releases a run would ask about: `len(pending().releases)`."""
+        with (
+            closing(KnowledgeGraphDB(self.db_path)) as graph,
+            LookupStore(self.lookups_path, create=False) as lookups,
+        ):
+            albums = self._albums(graph.conn, lookups)
+            return len(albums - lookups.keys(MUSICBRAINZ, "release"))
 
     def status(
         self, credited: bool = False, heard: bool = False
@@ -534,8 +543,8 @@ class EnrichService:
                 if answer.kind != "artist" or answer.key not in left_out:
                     yield answer, build
         elif service == WIKIDATA:
-            keys = set(self._wikidata_artists(conn, credited=False))
-            yield from _wikidata_answers(conn, lookups, keys)
+            known = _known_artists(conn)
+            yield from _wikidata_answers(known, lookups, _askable(known))
 
     def _heard_answers(
         self,
@@ -559,9 +568,9 @@ class EnrichService:
                 _music_heard(lookups, data, albums, heard, marked - credited),
             )
         elif service == WIKIDATA:
-            ours = set(self._wikidata_artists(conn, credited=False))
-            everybody = set(self._wikidata_artists(conn, credited=False, heard=True))
-            yield False, _wikidata_answers(conn, lookups, everybody - ours)
+            known = _known_artists(conn)
+            others = set(self._everybody(conn)) - _askable(known)
+            yield False, _wikidata_answers(known, lookups, others)
 
     def report(self) -> dict[str, list[str]]:
         """What the owner may want to correct, in beets or in MusicBrainz. Nothing is changed."""
@@ -614,7 +623,7 @@ class EnrichService:
                         unreadable.add((answer.service, answer.kind, answer.key))
             found["answers that could not be read"] = sorted(map(" ".join, unreadable))
             written = _artists_in_beets(conn)
-            names = _Names(conn)
+            names = _Names(_known_artists(conn))
             different, bare = set(), []
             for answer in lookups.answers(MUSICBRAINZ, "release"):
                 if (
@@ -695,10 +704,10 @@ class _Budget:
 class _Names:
     """Names and identifiers of the artists of the collection known without Wikidata."""
 
-    def __init__(self, conn: sqlite3.Connection) -> None:
+    def __init__(self, artists: list[tuple[str, str]]) -> None:
         self._ids: dict[str, set[str]] = {}
         self._known: set[str] = set()
-        for name, mbid in _known_artists(conn):
+        for name, mbid in artists:
             self._ids.setdefault(normalize_name(name), set()).add(mbid)
             self._known.add(mbid)
 
@@ -811,12 +820,12 @@ def _music_heard(
 
 
 def _wikidata_answers(
-    conn: sqlite3.Connection, lookups: LookupStore, artists: set[str]
+    known: list[tuple[str, str]], lookups: LookupStore, artists: set[str]
 ) -> Iterator[tuple[Answer, _Build]]:
     if not artists:
         return
     # Somebody only heard does not make a name ambiguous for the others.
-    names = _Names(conn)
+    names = _Names(known)
 
     def influences(key: str, rows: Any, into: GraphData) -> None:
         wikidata.wikidata_graph(key, rows, names, into)
@@ -875,7 +884,7 @@ def _known_artists(
 
     With `credited`, the answers `--credited` would ask for count too.
     """
-    held_by = in_collection(conn, credited).held_by
+    held_by = held_in_collection(conn, credited)
     return [
         (name, mbid)
         for identity, name, mbid in conn.execute(
@@ -884,6 +893,11 @@ def _known_artists(
         )
         if held_by.get(identity, set()) - {WIKIDATA}
     ]
+
+
+def _askable(artists: list[tuple[str, str]]) -> set[str]:
+    """Of these artists, the IDs Wikidata can be asked about."""
+    return {mbid for _, mbid in artists if mbid != VARIOUS_ARTISTS and is_mbid(mbid)}
 
 
 def _artist_ids(conn: sqlite3.Connection) -> list[tuple[str, str]]:

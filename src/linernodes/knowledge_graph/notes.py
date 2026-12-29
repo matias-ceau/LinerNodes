@@ -366,11 +366,17 @@ class LibraryAlbum:
 
 class ObsidianNotes:
     def __init__(
-        self, notes_dir: Path, archive: Path | None = None, record: Path | None = None
+        self,
+        notes_dir: Path,
+        archive: Path | None = None,
+        record: Path | None = None,
+        parsed: dict[Path, Note] | None = None,
     ) -> None:
+        """`parsed` holds the notes already read, for who reads the folder several times."""
         self.notes_dir = notes_dir.expanduser()
         self.archive = archive.expanduser() if archive else None
         self.record = record or default_db_path().with_name("notes-import.json")
+        self._parsed = {} if parsed is None else parsed
 
     # First import
 
@@ -479,7 +485,10 @@ class ObsidianNotes:
     def read_all(self) -> list[Note]:
         notes = []
         for path in _markdown_files(self.notes_dir):
-            note = parse_note(path, path.read_bytes())
+            content = path.read_bytes()
+            note = self._parsed.get(path)
+            if note is None or note.content != content:
+                note = self._parsed[path] = parse_note(path, content)
             if not is_utf8(str(path.relative_to(self.notes_dir))):
                 note.problem = note.problem or "its name is not valid UTF-8"
             notes.append(note)

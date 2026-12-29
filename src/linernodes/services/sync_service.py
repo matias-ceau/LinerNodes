@@ -19,10 +19,10 @@ from ..history.heard import ORIGIN as HEARD
 from ..history.store import default_history_path
 from ..knowledge_graph.graph_db import GraphData, KnowledgeGraphDB
 from ..knowledge_graph.lookups import default_lookups_path
-from ..knowledge_graph.note_credits import NoteCredits
+from ..knowledge_graph.note_credits import NoteCredits, read_collection
 from ..knowledge_graph.note_people import NotePeople
 from ..knowledge_graph.notes import ORIGIN as NOTE_ORIGIN
-from ..knowledge_graph.notes import ObsidianNotes
+from ..knowledge_graph.notes import Note, ObsidianNotes
 from ..sources.source_manager import SourceManager
 from .enrich_service import EnrichService
 
@@ -55,6 +55,8 @@ class SyncService:
         self._library: DatabaseManager | None = None
         # Read by the history step, for the credits step of the same run.
         self._plays: list[Plays] | None = None
+        # Every note read so far: one whose content is the same is not parsed again.
+        self._parsed: dict[Path, Note] = {}
 
     @property
     def library(self) -> DatabaseManager:
@@ -69,6 +71,7 @@ class SyncService:
             Path(self.config.get("notes", "dir")),
             Path(self.config.get("notes", "import_from")),
             record=self.db_path.with_name("notes-import.json"),
+            parsed=self._parsed,
         )
 
     @property
@@ -222,7 +225,7 @@ class SyncService:
             f"{origin}: {links['added']} links added, {links['removed']} removed"
             for origin, links in service.apply().items()
         ]
-        waiting = len(service.pending().releases)
+        waiting = service.waiting_releases()
         if waiting:
             parts.append(f"{waiting} albums wait for linernodes enrich")
         # The notes were read before the credits: somebody they name may only be known now.
@@ -240,10 +243,12 @@ class SyncService:
                 )
         self._count_again()
         if self.notes.notes_dir.is_dir():
-            waiting = len(self.note_credits.plan().changes)
+            # Nothing is written between the two plans: they can share what they read.
+            found = read_collection(self.notes, self.library.db)
+            waiting = len(self.note_credits.plan(found=found).changes)
             if waiting:
                 parts.append(f"{waiting} notes wait for linernodes notes credits")
-            waiting = len(self.note_people.plan().changes)
+            waiting = len(self.note_people.plan(found=found).changes)
             if waiting:
                 parts.append(f"{waiting} people notes wait for linernodes notes people")
         return "; ".join(parts) or "nothing to add"

@@ -473,9 +473,12 @@ class NoteCredits:
         self.notes = notes
         self.library = library
 
-    def plan(self, only: str = "") -> CreditsPlan:
-        """What would be written, in the notes whose name contains `only`. Nothing is written."""
-        found = read_collection(self.notes, self.library)
+    def plan(self, only: str = "", *, found: Collection | None = None) -> CreditsPlan:
+        """What would be written, in the notes whose name contains `only`. Nothing is written.
+
+        `found` is what `read_collection` just returned, to not read it all again.
+        """
+        found = found or read_collection(self.notes, self.library)
         albums = found.albums
         plan = CreditsPlan()
         skipped: dict[str, list[str]] = defaultdict(list)

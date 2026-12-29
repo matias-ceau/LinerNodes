@@ -220,12 +220,20 @@ class NotePeople:
         self.notes = notes
         self.library = library
 
-    def plan(self, only: str = "", create: bool = False, least: int = 5) -> PeoplePlan:
+    def plan(
+        self,
+        only: str = "",
+        create: bool = False,
+        least: int = 5,
+        *,
+        found: Collection | None = None,
+    ) -> PeoplePlan:
         """What would be written, in the notes whose name contains `only`. Nothing is written.
 
         With `create`, also the notes to add for artists on at least `least` noted albums.
+        `found` is what `read_collection` just returned, to not read it all again.
         """
-        found = read_collection(self.notes, self.library)
+        found = found or read_collection(self.notes, self.library)
         owners = _Owners(found)
         taken = self.notes.names_taken()
         pages = _Pages(found, owners, taken)
