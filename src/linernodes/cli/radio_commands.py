@@ -5,7 +5,7 @@ from __future__ import annotations
 import random
 import signal
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
@@ -18,10 +18,13 @@ from ..backend.database.database import LinerDatabase
 from ..config.config_manager import ConfigManager
 from ..history import HistoryStore
 from ..history.store import default_history_path
+from ..knowledge_graph.lookups import LookupStore, default_lookups_path
 from ..radio.chooser import Choice, Chooser, NothingToPlay
 from ..radio.player import Radio, connect
 from ..radio.playlist import write_playlist
 from ..radio.shelf import Shelf, Track
+from ..radio.spotify import Spotify
+from ..radio.spotify_shelf import SpotifyShelf
 from ..radio.store import Opinion, RadioStore
 from ..sources.beets_source import BeetsSource
 from .sync_commands import _clear_errors
@@ -46,6 +49,24 @@ def _shelf(longest: int = 15) -> Shelf:
         "No track of the library is in the music folder. Run `linernodes sync`, or name "
         "the folder MPD plays: linernodes config set mpd music_dir FOLDER"
     )
+
+
+def _spotify_shelf(longest: int) -> Shelf:
+    library, path = LinerDatabase(), default_history_path()
+    if not path.exists():
+        raise click.ClickException("No listen is known yet: linernodes sync")
+    kept = default_lookups_path()
+    with (
+        HistoryStore(path) as history,
+        LookupStore(kept, create=False) if kept.exists() else nullcontext() as lookups,
+    ):
+        for music in _folders():
+            shelf = SpotifyShelf(library, history, lookups, music, longest * 60)
+            if any(track.owned for track in shelf.tracks):
+                break
+    if not shelf.tracks:
+        raise click.ClickException("No listen says which Spotify track it was.")
+    return shelf
 
 
 def _player() -> Any:
@@ -86,10 +107,17 @@ def _options(command: Callable[..., None]) -> Callable[..., None]:
 
 @contextmanager
 def _chooser(
-    start: str | None, genre: str | None, explore: int, longest: int, seed: int | None
+    start: str | None,
+    genre: str | None,
+    explore: int,
+    longest: int,
+    seed: int | None,
+    spotify: bool = False,
+    liked: Iterable[str] = (),
 ) -> Iterator[tuple[Shelf, Chooser, RadioStore, list[Track] | None]]:
     with _clear_errors(), RadioStore() as store:
-        shelf = _shelf(longest)
+        shelf = _spotify_shelf(longest) if spotify else _shelf(longest)
+        hearts = set(liked)
         among = shelf.genre(genre) if genre else None
         if among == []:
             raise click.ClickException(f"No track of the genre {genre!r}.")
@@ -99,7 +127,14 @@ def _chooser(
         rng = random.Random(seed)
         yield (
             shelf,
-            Chooser(shelf, store, explore=explore / 100, among=among, rng=rng),
+            Chooser(
+                shelf,
+                store,
+                explore=explore / 100,
+                among=among,
+                rng=rng,
+                liked=[t.recording for t in shelf.tracks if t.uri in hearts],
+            ),
             store,
             first,
         )
@@ -160,6 +195,7 @@ def radio_play(**options: Any) -> None:
 @click.option(
     "--tracks", default=10, show_default=True, type=click.IntRange(1), help="How many."
 )
+@click.option("--spotify", is_flag=True, help="Among what you heard on Spotify.")
 @_options
 def radio_plan(tracks: int, **options: Any) -> None:
     """Show what the radio would play, and why. Plays nothing."""
@@ -184,6 +220,56 @@ def radio_playlist(file: Path, tracks: int, **options: Any) -> None:
         click.echo(
             f"{len(choices)} tracks, {minutes // 60} h {minutes % 60:02}: {file}"
         )
+
+
+@radio.command("login")
+@click.argument("address", required=False)
+@click.option("--client-id", help="Of your own Spotify app, the first time.")
+def radio_login(address: str | None, client_id: str | None) -> None:
+    """Give access to one private playlist on Spotify, and to your Liked Songs.
+
+    Without ADDRESS: show the page to open. The browser then ends on an address that does
+    not load: give it back as ADDRESS, between quotes.
+    """
+    with _clear_errors():
+        spotify = Spotify()
+        if address:
+            spotify.answer(address)
+            click.echo("Access given: linernodes radio spotify")
+        else:
+            click.echo(spotify.ask(client_id))
+
+
+@radio.command("spotify")
+@click.option(
+    "--tracks", default=40, show_default=True, type=click.IntRange(1), help="How many."
+)
+@click.option("--new", is_flag=True, help="Make another playlist, if you deleted it.")
+@_options
+def radio_spotify(tracks: int, new: bool, **options: Any) -> None:
+    """Write a private playlist on Spotify, among what you heard there."""
+    console = Console(highlight=False)
+    with _clear_errors():
+        spotify = Spotify()
+        liked = spotify.liked()
+        with _chooser(**options, spotify=True, liked=liked) as (
+            shelf,
+            chooser,
+            store,
+            start,
+        ):
+            choices = _several(chooser, start, tracks)
+            address = spotify.write([c.track.uri for c in choices], new)
+            store.offered(
+                int(time.time()),
+                [
+                    (c.track.recording, c.track.artist, c.track.title, c.kind, c.why)
+                    for c in choices
+                ],
+            )
+            for choice in choices:
+                _tell(console, shelf, choice.track, choice.why)
+    console.print(f"{len(choices)} tracks: {address}", soft_wrap=True)
 
 
 def _current(shelf: Shelf, mpd: Any) -> Track:

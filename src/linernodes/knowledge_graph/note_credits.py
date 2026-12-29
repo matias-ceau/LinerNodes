@@ -120,9 +120,12 @@ class Credit:
 
 
 class CreditsGraph:
-    """What the graph says about the credits, read once, without what is only heard."""
+    """What the graph says about the credits, read once.
 
-    def __init__(self, library: LinerDatabase) -> None:
+    What is only heard is left out, unless `heard` asks for everything.
+    """
+
+    def __init__(self, library: LinerDatabase, heard: bool = False) -> None:
         self.names: dict[str, str] = {}
         self.known: dict[str, set[str]] = defaultdict(set)
         self.listing: dict[str, set[str]] = defaultdict(set)  # album -> all its tracks
@@ -140,7 +143,7 @@ class CreditsGraph:
         with library.connection() as conn:
             collection = in_collection(conn)
             for row in conn.execute("SELECT id, entity_type, name, mbid FROM entities"):
-                if row["id"] not in collection:
+                if not heard and row["id"] not in collection:
                     continue
                 self.names[row["id"]] = plain(row["name"])
                 self.known[row["id"]].add(row["name"])
@@ -153,8 +156,9 @@ class CreditsGraph:
                 "SELECT entity_id, name, origin FROM entity_names WHERE rank < ?",
                 (int(NameRank.ALSO),),
             ):
-                if row["entity_id"] in collection and (
-                    tuple(row) not in collection.heard_names
+                if heard or (
+                    row["entity_id"] in collection
+                    and tuple(row) not in collection.heard_names
                 ):
                     self.known[row["entity_id"]].add(row["name"])
             rows = conn.execute(
@@ -164,7 +168,7 @@ class CreditsGraph:
                 "'member_of', 'taught_by', 'influenced_by')"
             ).fetchall()
         for row in rows:
-            if row["id"] in collection.heard_links:
+            if not heard and row["id"] in collection.heard_links:
                 continue
             source, target, kind = row["source_id"], row["target_id"], row[2]
             if kind == "performed_by":

@@ -79,7 +79,7 @@ def read_plays(store: HistoryStore) -> list[Plays]:
             matched = _json(stored)
             for key in () if valid else path.split(".")[1:]:
                 matched = matched.get(key) if isinstance(matched, dict) else None
-            release, artists = _read_match(matched)
+            release, artists = read_match(matched)
             title = text_or_none(title)
             found.append(Plays(recording, title, release, artists, times, first, last))
         return found
@@ -92,7 +92,7 @@ def _json(stored: str | bytes | None) -> Any:
         return None
 
 
-def _read_match(matched: Any) -> tuple[str | None, dict[str, set[str]]]:
+def read_match(matched: Any) -> tuple[str | None, dict[str, set[str]]]:
     """The release and the artists of a match, passing over whatever is not what it should be."""
     if not isinstance(matched, dict):
         return None, {}

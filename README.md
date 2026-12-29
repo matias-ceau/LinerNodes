@@ -206,6 +206,7 @@ uv run linernodes interface web
 | `music.db` | albums, tracks, and the graph: artists, genres, labels and their links | Yes: `linernodes database rebuild` |
 | `history.db` | every listen, kept forever | **No.** Back it up. |
 | `radio.db` | what the radio played, skipped, and your likes and bans | **No.** Back it up. |
+| `spotify.json` | the access to your Spotify account; keep it to yourself | Yes: `linernodes radio login` |
 | `lookups.db` | every answer from MusicBrainz and Wikidata, as received | Yes, by asking again for an hour: `linernodes enrich`. Never deleted by the program. |
 
 Every link in the graph records its origin (`beets`, `note`, `musicbrainz`...), so a new
@@ -289,11 +290,23 @@ linernodes radio play --from "Herbie Hancock"   # an artist, an album or a title
 linernodes radio play --genre jazz --explore 70 # more of what you never heard (default 40)
 linernodes radio plan --tracks 20    # what it would play, and why; plays nothing
 linernodes radio playlist ~/music/radio.m3u     # the same as a playlist, for a phone
+linernodes radio spotify             # write a private Spotify playlist, among all you heard there
+linernodes radio plan --spotify      # the same choices, written nowhere
 linernodes radio now                 # what is known of the current track
 linernodes radio like                # hear it more often
 linernodes radio ban                 # never again, and skip it
 linernodes radio forget              # take back a like or a ban
 ```
+
+`radio spotify` needs an access to your account, once every 180 days, through an app of your
+own (<https://developer.spotify.com/dashboard>, redirect URI `http://127.0.0.1:8888/callback`):
+
+```bash
+linernodes radio login --client-id ID   # shows a page to open; it ends on an address
+linernodes radio login "ADDRESS"        # that address, even if it did not load
+```
+
+The songs you like on Spotify come back more often.
 
 ### Music Player
 ```bash

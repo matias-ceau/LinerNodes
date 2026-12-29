@@ -39,12 +39,14 @@ class Chooser:
         explore: float = 0.4,
         among: Iterable[Track] | None = None,
         rng: random.Random | None = None,
+        liked: Iterable[str] = (),  # recordings, beside the opinions of the store
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.shelf, self.store, self.explore = shelf, store, explore
         self.among = set(shelf.tracks if among is None else among)
         self.rng, self.clock = rng or random.Random(), clock
         self.chosen: list[Track] = []
+        self.liked = frozenset(liked)
         self._songs: set[tuple[str, str]] = set()
         self._recordings: set[str] = set()
         self._opinions: dict[str, str] = {}
@@ -157,7 +159,10 @@ class Chooser:
                 weight *= 3
         if track.last_at and now - track.last_at < 3 * DAY:
             weight /= 10
-        if self._opinions.get(track.recording) == "like":
+        if (
+            track.recording in self.liked
+            or self._opinions.get(track.recording) == "like"
+        ):
             weight *= 3
         return weight * 0.5 ** min(self._skips.get(track.recording, 0), 20)
 
@@ -174,4 +179,4 @@ class Chooser:
         self._opinions = self.store.opinions()
         self._skips = self.store.skips()
         since = self.clock() - AGAIN_AFTER
-        self._recent = {r for r, at in self.store.last_played().items() if at > since}
+        self._recent = {r for r, at in self.store.last_given().items() if at > since}

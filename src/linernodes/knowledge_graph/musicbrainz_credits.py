@@ -99,14 +99,14 @@ def has_credits(answer: dict[str, Any]) -> bool:
 
 def _all_relations(answer: dict[str, Any]) -> list[list[dict[str, Any]]]:
     found = [answer.get("relations") or []]
-    for _, recording in _tracks(answer):
+    for _, recording in tracks_of(answer):
         relations = recording.get("relations") or []
         found.append(relations)
         found += [(r.get("work") or {}).get("relations") or [] for r in relations]
     return found
 
 
-def _tracks(answer: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+def tracks_of(answer: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
     """Every track as (`disc.track`, recording), in playing order.
 
     A hidden track before the first one and the data tracks after the last count too.
@@ -269,7 +269,7 @@ def release_graph(asked: str, answer: dict[str, Any], data: GraphData) -> None:
             release_date=parse_date(answer.get("date")),
         )
     )
-    tracks = _tracks(answer)
+    tracks = tracks_of(answer)
     for found in credit:
         artist = _artist(found.get("artist"), data)
         if artist:

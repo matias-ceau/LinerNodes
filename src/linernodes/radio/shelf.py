@@ -26,7 +26,7 @@ VOICES = ("vocals", "choir")
 # They say no more than the name.
 _VAGUE = {"performer", "instrument", "other instruments", "performing orchestra"}
 _VERBS = {
-    "performer": "plays",
+    "performer": "performs",
     "conductor": "conducts",
     "arranger": "arranged",
     "instrument arranger": "arranged",
@@ -62,6 +62,8 @@ class Track:
     writers: frozenset[str] = frozenset()
     heard: int = 0
     last_at: int = 0
+    owned: bool = True
+    uri: str = ""  # on Spotify
 
     @property
     def known(self) -> bool:
@@ -93,8 +95,9 @@ class Shelf:
         history: HistoryStore | None,
         music: Path,
         longest: int = 900,
+        heard: bool = False,  # also what the graph says of music that is only heard
     ) -> None:
-        self.music, self.graph = music, CreditsGraph(library)
+        self.music, self.graph = music, CreditsGraph(library, heard)
         with library.connection() as conn:
             rows = conn.execute(
                 "SELECT t.id, t.mbid, t.title, t.artist_credit, t.artist_mbid, t.disc_number, "
@@ -109,7 +112,8 @@ class Shelf:
             for album, genre, name in conn.execute(
                 "SELECT r.source_id, e.id, e.name FROM relationships r "
                 "JOIN entities e ON e.id = r.target_id WHERE r.relationship_type = 'has_genre' "
-                "AND r.source_id IN (SELECT entity_id FROM albums)"
+                "AND (? OR r.source_id IN (SELECT entity_id FROM albums))",
+                (heard,),
             ):
                 genres[album].add(genre)
                 self.genre_names[genre] = name
@@ -118,7 +122,9 @@ class Shelf:
                 "SELECT recording_msid, track_id FROM listen_tracks"
             ):
                 matched[track].append(msid)
-        listens = _listens(history)
+        self.listens = listens = _listens(history)
+        self.genres = genres
+        self.by_msid: dict[str, Track] = {}
         # One recording owned twice is one track: the listens match both copies.
         self.by_recording: dict[str, Track] = {}
         self.by_path: dict[str, Track] = {}
@@ -130,13 +136,15 @@ class Shelf:
             recording = row["mbid"] or path
             known = self.by_recording.get(recording)
             if known:
+                self.by_msid.update(dict.fromkeys(matched[row["id"]], known))
                 self.by_path[path] = known
                 continue
             track = self._track(row, path, recording, seconds, genres)
-            heard = [listens[m] for m in matched[row["id"]] if m in listens]
-            track.heard = sum(times for times, _ in heard)
-            track.last_at = max((last for _, last in heard), default=0)
+            counts = [listens[m] for m in matched[row["id"]] if m in listens]
+            track.heard = sum(times for times, _ in counts)
+            track.last_at = max((last for _, last in counts), default=0)
             self.by_recording[recording] = self.by_path[path] = track
+            self.by_msid.update(dict.fromkeys(matched[row["id"]], track))
         self.tracks = [
             t for t in self.by_recording.values() if SHORTEST <= t.seconds <= longest
         ]
@@ -161,14 +169,7 @@ class Shelf:
         )
         if not artists and leader and same:
             artists = set(graph.artists.get(album, ()))
-        players: dict[str, list[str]] = {}
-        for played in graph.played(album):
-            if place in played.tracks and played.person != VARIOUS:
-                roles = players.setdefault(played.person, [])
-                role = _PLAIN.get(played.role, played.role)
-                if role not in roles:
-                    roles.append(role)
-        tunes = {tune for tune, on in graph.tunes.get(album, {}).items() if place in on}
+        players, tunes, writers = self.credits(album, place)
         return Track(
             path=path,
             recording=recording,
@@ -181,9 +182,25 @@ class Shelf:
             artists=frozenset(artists - {VARIOUS}),
             genres=frozenset(genres.get(album, ())),
             players=players,
-            tunes=frozenset(tunes),
-            writers=frozenset().union(*(graph.writers.get(t, set()) for t in tunes)),
+            tunes=tunes,
+            writers=writers,
         )
+
+    def credits(
+        self, album: str, place: str
+    ) -> tuple[dict[str, list[str]], frozenset[str], frozenset[str]]:
+        """Who plays on a track of an album, its tunes, and who wrote them."""
+        graph = self.graph
+        players: dict[str, list[str]] = {}
+        for played in graph.played(album):
+            if place in played.tracks and played.person != VARIOUS:
+                roles = players.setdefault(played.person, [])
+                role = _PLAIN.get(played.role, played.role)
+                if role not in roles:
+                    roles.append(role)
+        tunes = {tune for tune, on in graph.tunes.get(album, {}).items() if place in on}
+        writers = frozenset().union(*(graph.writers.get(t, set()) for t in tunes))
+        return players, frozenset(tunes), writers
 
     def _index(self) -> None:
         self.on_tune: dict[str, list[Track]] = defaultdict(list)
@@ -293,7 +310,8 @@ class Shelf:
         if track.heard:
             times = {1: "once", 2: "twice"}.get(track.heard, f"{track.heard} times")
             last = f"{datetime.fromtimestamp(track.last_at):%B %Y}"
-            said.append(f"Heard {times}, last in {last}.")
+            where = "" if track.owned else ", not on your shelf"
+            said.append(f"Heard {times}, last in {last}{where}.")
         else:
             said.append("On your shelf, never heard.")
         others = []

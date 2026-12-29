@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Literal, Self
 
@@ -38,6 +39,20 @@ MIGRATIONS = (
     BEGIN SELECT RAISE(ABORT, 'plays are never deleted'); END;
     CREATE TRIGGER opinions_are_kept BEFORE DELETE ON opinions
     BEGIN SELECT RAISE(ABORT, 'opinions are never deleted'); END;
+    """,
+    """
+    CREATE TABLE offered (
+        id INTEGER PRIMARY KEY,
+        offered_at INTEGER NOT NULL,
+        recording TEXT NOT NULL,
+        artist TEXT NOT NULL,
+        title TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        why TEXT NOT NULL
+    );
+    CREATE INDEX idx_offered_recording ON offered(recording);
+    CREATE TRIGGER offered_is_kept BEFORE DELETE ON offered
+    BEGIN SELECT RAISE(ABORT, 'what was offered is never deleted'); END;
     """,
 )
 
@@ -116,8 +131,20 @@ class RadioStore:
         )
         return Counter(dict(rows.fetchall()))
 
-    def last_played(self) -> dict[str, int]:
+    def offered(self, at: int, given: Iterable[tuple[str, str, str, str, str]]) -> None:
+        """Remember a playlist: recording, artist, title, kind and why of each track."""
+        with self.conn:
+            self.conn.executemany(
+                "INSERT INTO offered (offered_at, recording, artist, title, kind, why) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                ((at, *one) for one in given),
+            )
+
+    def last_given(self) -> dict[str, int]:
+        """When each recording was last played, or put in a playlist on Spotify."""
         rows = self.conn.execute(
-            "SELECT recording, MAX(played_at) FROM plays GROUP BY recording"
+            "SELECT recording, MAX(at) FROM "
+            "(SELECT recording, played_at AS at FROM plays "
+            "UNION ALL SELECT recording, offered_at FROM offered) GROUP BY recording"
         )
         return dict(rows.fetchall())

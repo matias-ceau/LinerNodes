@@ -545,7 +545,7 @@ def test_plan_plays_nothing_and_keeps_nothing(home):
     assert "To start with, as you asked." in said
     assert said.count("On your shelf, never heard.") == 3
     with RadioStore() as store:
-        assert not store.last_played()
+        assert not store.last_given()
 
 
 def test_plan_stops_when_nothing_is_left(home):
