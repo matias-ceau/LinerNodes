@@ -906,3 +906,223 @@ def test_notes_check_tells_what_the_credits_leave_aside(service, home):  # noqa:
     output = run("notes", "check")
     assert "names without a link (1)" in output
     assert "Herbie Hancock (another note bears this name)" in output
+
+
+def with_a_people_note(home, name: str = "Herbie Hancock"):  # noqa: F811
+    """One noted album, and the note of somebody."""
+    album = home / "dump/music/albums/Maiden Voyage.md"
+    album.parent.mkdir(parents=True)
+    album.write_text(
+        "---\nntype: album\ntitle: Maiden Voyage\nalbumartist: Herbie Hancock\n"
+        "year: 1965\n---\n**artist**:: [[Herbie Hancock]]\n"
+    )
+    note = home / f"dump/music/people/{name}.md"
+    note.parent.mkdir()
+    note.write_text("---\nntype: person\norigin: human\n---\nMine.\n")
+    return note
+
+
+HANCOCK_PAGE = "# in the collection\n\n- [[Maiden Voyage]] (1965): writer"
+
+
+def test_the_people_commands(service, home):  # noqa: F811
+    note = with_a_people_note(home)
+    text = note.read_text()
+    service.run()
+
+    assert run("notes", "people").splitlines() == [
+        "To write: 1 notes (1 new, 0 updated)",
+        "Up to date: 0",
+        "Nothing written. Add --apply to write.",
+    ]
+    assert note.read_text() == text
+
+    assert run("notes", "people", "--apply").splitlines() == [
+        "To write: 1 notes (1 new, 0 updated)",
+        "Up to date: 0",
+        "Written: 1 notes",
+    ]
+    written = note.read_text()
+    assert HANCOCK_PAGE in written
+    assert run("notes", "people", "--apply").splitlines() == [
+        "To write: 0 notes (0 new, 0 updated)",
+        "Up to date: 1",
+        "Written: 0 notes",
+    ]
+    assert note.read_text() == written
+
+    album = home / "dump/music/albums/Maiden Voyage.md"
+    album.write_text(album.read_text().replace("1965", "1966"))
+    assert "To write: 1 notes (0 new, 1 updated)" in run("notes", "people")
+
+
+def test_the_people_command_for_some_notes_only(service, home):  # noqa: F811
+    with_a_people_note(home)
+    service.run()
+    output = run("notes", "people", "--name", "nothing like it")
+    assert "To write: 0 notes (0 new, 0 updated)" in output
+    output = run("notes", "people", "--name", "hancock")
+    assert "To write: 1 notes (1 new, 0 updated)" in output
+
+
+def test_the_people_command_shows_a_block_and_writes_nothing(service, home):  # noqa: F811
+    note = with_a_people_note(home)
+    text = note.read_text()
+    service.run()
+    output = run("notes", "people", "--show", "hancock")
+    assert output == f"people/Herbie Hancock.md\n\n{HANCOCK_PAGE}\n\n"
+    assert run("notes", "people", "--show", "nothing like it") == ""
+    assert note.read_text() == text
+
+
+def test_the_people_command_creates_notes_when_asked(service, home):  # noqa: F811
+    note = with_a_people_note(home)
+    note.unlink()
+    service.run()
+
+    assert "To create" not in run("notes", "people")
+    # One noted album, where five are needed.
+    assert "To create: 0 notes" in run("notes", "people", "--create")
+    few = ("notes", "people", "--create", "--least", "1")
+    assert run(*few).splitlines() == [
+        "To write: 0 notes (0 new, 0 updated)",
+        "To create: 1 notes",
+        "Up to date: 0",
+        "Nothing written. Add --apply to write.",
+    ]
+    assert "Created" not in run("notes", "people", "--least", "1", "--apply")
+    assert not note.exists()
+
+    assert run(*few, "--apply").splitlines() == [
+        "To write: 0 notes (0 new, 0 updated)",
+        "To create: 1 notes",
+        "Up to date: 0",
+        "Written: 0 notes",
+        "Created: 1 notes",
+    ]
+    assert note.read_text().startswith(
+        f"---\nntype: person\norigin: ai\nmb_artistid: {HH}\n---\n\n%% ai:begin "
+    )
+    assert HANCOCK_PAGE in note.read_text()
+
+
+@pytest.mark.parametrize("least", ["0", "-1"])
+def test_the_people_command_refuses_a_number_that_is_none(service, home, least):  # noqa: F811
+    note = with_a_people_note(home)
+    text = note.read_text()
+    output = run("notes", "people", "--create", "--apply", "--least", least, code=2)
+    assert "Invalid value for '--least'" in output
+    assert note.read_text() == text
+
+
+def test_a_people_note_that_cannot_be_written_makes_the_command_fail(
+    service,
+    home,  # noqa: F811
+    monkeypatch,
+):
+    from linernodes.knowledge_graph.note_people import NotePeople
+
+    note = with_a_people_note(home)
+    service.run()
+    plan = NotePeople.plan
+
+    def plan_then_edit(self, *args, **options):
+        found = plan(self, *args, **options)
+        note.write_text("Written meanwhile.\n")
+        return found
+
+    monkeypatch.setattr(NotePeople, "plan", plan_then_edit)
+    assert run("notes", "people", "--apply", code=1).splitlines() == [
+        "To write: 1 notes (1 new, 0 updated)",
+        "Up to date: 0",
+        "Skipped, not written (1)",
+        "  Herbie Hancock.md changed since it was read",
+        "Written: 0 notes",
+    ]
+    assert note.read_text() == "Written meanwhile.\n"
+
+    # The same for a note to create, when the owner was faster.
+    note.unlink()
+    output = run(
+        "notes", "people", "--create", "--least", "1", "--apply", code=1
+    ).splitlines()
+    assert output[-4:] == [
+        "Skipped, not written (1)",
+        "  Herbie Hancock.md already exists",
+        "Written: 0 notes",
+        "Created: 0 notes",
+    ]
+    assert note.read_text() == "Written meanwhile.\n"
+
+
+def two_john_smiths() -> None:
+    data = GraphData()
+    for number in (11, 12):
+        data.add_entity(
+            EntityFactory.create_artist(
+                "John Smith", id=f"artist:{mbid(number)}", mbid=mbid(number)
+            )
+        )
+    with closing(KnowledgeGraphDB()) as graph:
+        graph.replace_origin("manual", data)
+
+
+def test_a_skipped_people_note_is_told_and_is_no_failure(service, home):  # noqa: F811
+    with_a_people_note(home, "John Smith")
+    service.run()
+    two_john_smiths()
+    assert run("notes", "people", "--apply").splitlines() == [
+        "To write: 0 notes (0 new, 0 updated)",
+        "Up to date: 0",
+        "Skipped, several artists bear this name (1)",
+        "  people/John Smith.md",
+        "Written: 0 notes",
+    ]
+
+
+def test_sync_tells_how_many_people_notes_wait_and_writes_none(service, home):  # noqa: F811
+    note = with_a_people_note(home)
+    text = note.read_text()
+    service.run()
+    waiting = "; 1 people notes wait for linernodes notes people"
+    assert SyncService().sync_credits().endswith(waiting)
+    assert waiting in run("sync", code=1)
+    assert note.read_text() == text
+
+    run("notes", "people", "--apply")
+    assert "people notes wait" not in SyncService().sync_credits()
+
+
+def test_sync_does_not_count_the_notes_that_could_be_created(
+    service,
+    home,  # noqa: F811
+    monkeypatch,
+):
+    from linernodes.knowledge_graph.note_people import NotePeople
+
+    note = with_a_people_note(home)
+    note.unlink()
+    service.run()
+    # Everybody earns a note here.
+    monkeypatch.setattr(NotePeople.plan, "__defaults__", ("", False, 1))
+    assert "people notes wait" not in SyncService().sync_credits()
+
+
+def test_notes_check_tells_which_people_notes_need_a_look(service, home):  # noqa: F811
+    note = with_a_people_note(home)
+    (note.parent / "John Smith.md").write_text(note.read_text())
+    service.run()
+    two_john_smiths()
+    run("notes", "people", "--apply")
+    note.write_text(note.read_text().replace(": writer", ": wrote it all"))
+    lines = run("notes", "check").splitlines()
+    several = lines.index("several artists bear this name (1)")
+    assert lines[several + 1] == "  people/John Smith.md"
+    edited = lines.index("edited AI blocks (1)")
+    assert lines[edited + 1] == "  people/Herbie Hancock.md: collection"
+
+
+def test_the_sync_service_gives_the_people_notes(service):
+    from linernodes.knowledge_graph.note_people import NotePeople
+
+    assert isinstance(SyncService().note_people, NotePeople)
