@@ -286,7 +286,9 @@ class DatabaseManager:
             # Single query to get all relationships using smart sampling
             cursor = conn.execute(
                 """
-                SELECT * FROM graph_relationships 
+                SELECT * FROM graph_relationships
+                -- A release group repeats its albums: drawn, it would look like one more.
+                WHERE relationship_type != 'edition_of'
                 ORDER BY weight DESC, relationship_type, source_name
                 LIMIT ?
             """,

@@ -946,6 +946,75 @@ def test_the_library_does_not_describe_again_what_was_entered_by_hand(world):
     assert world.name_of(f"album:{SAFARI}") == "By hand"
 
 
+@pytest.mark.parametrize("order", itertools.permutations(("beets", "note")))
+@pytest.mark.parametrize("listened", [False, True])
+def test_an_owned_album_is_described_by_beets_whoever_came_first(
+    world, order, listened
+):
+    if listened:
+        world.write(world.hear(*plays(3, 10, MATCHED_SAFARI, "Moon Safari FLAC")))
+    for origin in order * 2:
+        described(world, origin, f"Moon Safari ({origin})", "Air")
+    assert world.name_of(f"album:{SAFARI}") == "Moon Safari (beets)"
+
+
+# Who describes an artist
+
+
+def says(origin: str, heard: bool = False, **details) -> GraphData:
+    """What an origin says of Air: who speaks is told by the disambiguation."""
+    data = GraphData()
+    data.add_entity(
+        EntityFactory.create_artist(
+            "Air", id=f"artist:{AIR}", mbid=AIR, disambiguation=origin, **details
+        )
+    )
+    if heard:
+        data.heard[f"artist:{AIR}", ""] = False
+    return data
+
+
+def who_describes(world: World, order: tuple[tuple[str, bool], ...]) -> str:
+    with closing(world.graph()) as graph:
+        for origin, only_heard in order:
+            graph.replace_origin(origin, says(origin, only_heard))
+        return graph.get_entity(f"artist:{AIR}").disambiguation
+
+
+ALL_SAY = ("manual", "musicbrainz", "beets", "note", "wikidata", "listenbrainz")
+
+
+@pytest.mark.parametrize("strongest", range(len(ALL_SAY)))
+def test_the_same_origin_describes_an_artist_whatever_the_order(world, strongest):
+    speaking = [(origin, False) for origin in ALL_SAY[strongest:]]
+    for order in itertools.islice(itertools.permutations(speaking), 0, None, 7):
+        assert who_describes(world, order) == ALL_SAY[strongest]
+        with closing(world.graph()) as graph:
+            for origin, _ in order:
+                graph.replace_origin(origin, GraphData())
+
+
+@pytest.mark.parametrize("order", itertools.permutations(range(3)))
+def test_an_answer_about_heard_music_gives_way_to_the_collection(world, order):
+    speaking = (("musicbrainz", True), ("note", False), ("wikidata", True))
+    assert who_describes(world, tuple(speaking[i] for i in order)) == "note"
+
+
+@pytest.mark.parametrize("order", itertools.permutations(range(3)))
+def test_of_what_is_only_heard_musicbrainz_describes(world, order):
+    speaking = (("musicbrainz", True), ("listenbrainz", True), ("wikidata", True))
+    assert who_describes(world, tuple(speaking[i] for i in order)) == "musicbrainz"
+
+
+def test_a_better_answer_reaches_an_artist_a_note_names(world):
+    with closing(world.graph()) as graph:
+        graph.replace_origin("musicbrainz", says("musicbrainz"))
+        graph.replace_origin("note", says("note"))
+        graph.replace_origin("musicbrainz", says("musicbrainz", country="FR"))
+        graph.replace_origin("note", says("note"))
+        assert graph.get_entity(f"artist:{AIR}").country == "FR"
+
+
 # What is of the collection
 
 

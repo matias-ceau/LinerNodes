@@ -1326,3 +1326,22 @@ def test_a_link_added_by_hand_is_counted_at_once(world):
             )
         )
     assert group_rows()[G_SAFARI] == (7, IN_2020, IN_2023 + 3)
+
+
+def test_search_and_the_graph_explorer_show_albums_and_not_their_groups(world):
+    keep_everything()
+    remember(*everything_heard())
+    settle()
+    assert len(group_rows()) == 2
+    said = run("knowledge", "search", "Moon Safari")
+    assert "Album: Moon Safari" in said and "Release_Group" not in said
+    drawn = SyncService().library.get_graph_data_bulk()
+    assert {"album", "artist"} <= {node["type"] for node in drawn["nodes"]}
+    assert "release_group" not in {node["type"] for node in drawn["nodes"]}
+    assert "edition_of" not in {edge["type"] for edge in drawn["edges"]}
+
+
+def test_a_search_that_only_finds_a_group_says_there_is_nothing(world):
+    keep(voyage(group(G_VOYAGE, "Quite Another Title")))
+    settle()
+    assert "No results found" in run("knowledge", "search", "Quite Another Title")

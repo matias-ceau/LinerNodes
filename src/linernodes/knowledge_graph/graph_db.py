@@ -109,6 +109,7 @@ _CLASSES: dict[EntityType, type[BaseEntity]] = {
     EntityType.PERSON: Person,
     EntityType.RECORDING: Recording,
 }
+_PEOPLE = {EntityType.ARTIST, EntityType.PERSON}
 _COLUMNS = {"id", "entity_type", "name", "mbid"}
 _DATES = {
     "created_at",
@@ -388,19 +389,40 @@ def check_storable(data: GraphData) -> None:
         text(_details(link)[0])
 
 
+# Who describes an entity when several origins name it, the strongest first. What is written
+# by hand, or by an origin not listed, comes before them all.
+_BY_NAME = ("beets", "note", *SERVICES, LISTENS_ORIGIN)
+# Beets and the notes only name an artist: MusicBrainz has dates and a country.
+_ARTIST = ("musicbrainz", "beets", "note", "wikidata", LISTENS_ORIGIN)
+
+
 def _may_describe(
-    entity: BaseEntity, origin: str, heard: bool, others: set[str], known: bool
+    entity: BaseEntity, origin: str, heard: bool, others: dict[str, bool]
 ) -> bool:
     """Whether what `origin` says of an entity replaces what is stored.
 
-    The first origin to name an entity describes it, but what is only heard gives way to
-    what is of the collection. `heard` tells which of the two `origin` says, `others` who
-    else holds the entity, `known` whether one of them makes it of the collection.
+    `heard` tells whether `origin` says it as something only heard, `others` the same of
+    each other origin that holds the entity. The answer never depends on who came first,
+    so that a graph brought up to date and one built again describe an entity alike; only
+    between an album of the library and a service does the first stay.
     """
-    if entity.entity_type is EntityType.ALBUM and LISTENS_ORIGIN in {origin, *others}:
-        # The first of beets and the notes, else the listens, and never the services.
-        return origin not in SERVICES and others <= set(OUTSIDE)
-    return others <= {LISTENS_ORIGIN} if heard else not known
+    if entity.entity_type is EntityType.ALBUM:
+        # What beets knows of an album includes what a note says.
+        rest = others.keys() - {"note"} if origin == "beets" else others.keys()
+        if LISTENS_ORIGIN in {origin, *others}:
+            # Beets or else the notes, else the listens, and never the services.
+            return origin not in SERVICES and rest <= set(OUTSIDE)
+        if heard:
+            return not others
+        return all(others[other] for other in rest)
+    order = _ARTIST if entity.entity_type in _PEOPLE else _BY_NAME
+
+    def strength(speaker: str, only_heard: bool) -> tuple[bool, int, str]:
+        rank = order.index(speaker) if speaker in order else -1
+        return only_heard, rank, speaker
+
+    mine = strength(origin, heard)
+    return all(mine < strength(*other) for other in others.items())
 
 
 # How the attributes of an entity start, as `_entity_row` writes them.
@@ -619,14 +641,14 @@ class KnowledgeGraphDB:
             )
             self._write_only_heard(origin, data)
             # Who holds each entity beside `origin`, whose earlier word counts no more.
-            others: dict[str, set[str]] = {}
+            others: dict[str, dict[str, bool]] = {}
             collection: set[str] = set()
             held: set[str] = set()
             for identity, holder, heard in _holders(self.conn):
                 if holder == origin:
                     held.add(identity)
                     continue
-                others.setdefault(identity, set()).add(holder)
+                others.setdefault(identity, {})[holder] = bool(heard)
                 if not heard:
                     collection.add(identity)
             stored = {row[0] for row in _tuples(self.conn, "SELECT id FROM entities")}
@@ -639,11 +661,7 @@ class KnowledgeGraphDB:
                 known = None
                 if identity in stored:
                     if not _may_describe(
-                        entity,
-                        origin,
-                        heard,
-                        others.get(identity, set()),
-                        identity in collection,
+                        entity, origin, heard, others.get(identity, {})
                     ):
                         continue
                     known = self._stored_row(identity)
@@ -674,7 +692,9 @@ class KnowledgeGraphDB:
             self.conn.execute(
                 "DELETE FROM entities WHERE id NOT IN (SELECT entity_id FROM entity_origins)"
             )
-            known_elsewhere = {i for i, by in others.items() if by != {LISTENS_ORIGIN}}
+            known_elsewhere = {
+                i for i, by in others.items() if by.keys() != {LISTENS_ORIGIN}
+            }
             if origin != LISTENS_ORIGIN:
                 known_elsewhere |= data.entities.keys()
             self._write_names(origin, data)
