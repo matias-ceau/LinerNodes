@@ -11,7 +11,7 @@ from datetime import datetime
 from functools import lru_cache
 from typing import Any
 
-from ..text import is_latin, turned_sort_name
+from ..text import is_latin, text_or_none, turned_sort_name
 from .graph_db import GraphData, NameRank, entity_id, make_relationship
 from .models import (
     BaseEntity,
@@ -20,6 +20,7 @@ from .models import (
     Genre,
     RelationshipType,
 )
+from .wikidata import is_mbid
 
 ORIGIN = "musicbrainz"
 VARIOUS_ARTISTS = "89ad4ac3-39f7-470e-963a-56509c546377"
@@ -275,7 +276,10 @@ def release_graph(asked: str, answer: dict[str, Any], data: GraphData) -> None:
             # Every track of the release: a credit can then be told from a whole album.
             link.attributes = {"tracks": [position for position, _ in tracks]}
             data.link(link)
-    _genres(answer.get("release-group") or {}, album, reference, data)
+    group = answer.get("release-group")
+    if isinstance(group, dict):
+        _genres(group, album, reference, data)
+        _edition(group, album, reference, data)
     _genres(answer, album, reference, data)
 
     people, works = _Credits(), _Credits()
@@ -317,6 +321,37 @@ def release_graph(asked: str, answer: dict[str, Any], data: GraphData) -> None:
             link = make_relationship(album, target, kind, ORIGIN, reference, role)
             link.attributes = credits.attributes((target, role))
             data.link(link)
+
+
+def _edition(
+    group: dict[str, Any], album: str, reference: str, data: GraphData
+) -> None:
+    """Link an album to its release group, unless the group has no usable ID or title."""
+    mbid, title = group.get("id"), text_or_none(group.get("title"))
+    if not title or not isinstance(mbid, str) or not is_mbid(mbid):
+        return
+    said = {
+        "first_release_date": text_or_none(group.get("first-release-date")),
+        "primary_type": text_or_none(group.get("primary-type")),
+    }
+    types = group.get("secondary-types")
+    if not isinstance(types, list) or not all(map(text_or_none, types)):
+        types = []
+    target = data.add_entity(
+        BaseEntity(
+            id=entity_id(EntityType.RELEASE_GROUP, title, mbid),
+            entity_type=EntityType.RELEASE_GROUP,
+            name=title,
+            mbid=mbid,
+            metadata={
+                **{key: value for key, value in said.items() if value},
+                "secondary_types": types,
+            },
+        )
+    )
+    data.link(
+        make_relationship(album, target, RelationshipType.EDITION_OF, ORIGIN, reference)
+    )
 
 
 def _work(found: dict[str, Any], data: GraphData) -> str | None:

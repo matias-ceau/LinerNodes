@@ -379,3 +379,20 @@ def test_the_listens_of_the_groups_follow_every_write(graph):
     graph.replace_origin("musicbrainz", album_of_group("a"))
     graph.replace_listens({})
     assert rows() == {}
+
+
+def test_an_album_linked_twice_to_its_group_counts_once(graph):
+    graph.replace_origin("musicbrainz", album_of_group("a"))
+    graph.replace_listens({"album:1": (5, 1, 9)})
+    again = album_of_group("a")
+    again.link(
+        make_relationship(
+            "album:1", "release_group:a", RelationshipType.EDITION_OF, "musicbrainz"
+        )
+    )
+    graph.replace_origin("musicbrainz", again)
+    found = graph.conn.execute("SELECT * FROM entity_listens ORDER BY entity_id")
+    assert [tuple(row) for row in found] == [
+        ("album:1", 5, 1, 9),
+        ("release_group:a", 5, 1, 9),
+    ]

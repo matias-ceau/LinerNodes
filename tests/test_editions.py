@@ -920,7 +920,7 @@ def test_history_top_shows_one_line_for_each_album_as_the_owner_thinks_of_it(wor
     settle()
     assert run("history", "top", "--albums").splitlines() == [
         # Owned by one edition, and named by the group: no edition bears that title.
-        "  1. The Maiden Voyage: 1,007 listens, 2019-2023, owned",
+        "  1. Voyage: 1,007 listens, 2019-2023, owned",
         "  2. Moon Safari: 11 listens, 2020, not owned",
         # MusicBrainz was not asked about this one.
         "  3. Homework: 7 listens, 2020, not owned",

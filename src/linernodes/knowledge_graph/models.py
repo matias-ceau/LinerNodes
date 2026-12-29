@@ -49,6 +49,9 @@ class RelationshipType(Enum):
     COVER_OF = "cover_of"
     INCLUDES_WORK = "includes_work"  # album -> tune played on it
 
+    # Release group relationships
+    EDITION_OF = "edition_of"  # album -> release group
+
 
 @dataclass
 class BaseEntity:

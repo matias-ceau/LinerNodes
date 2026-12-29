@@ -22,8 +22,8 @@ from ..knowledge_graph.graph_db import (
     make_relationship,
 )
 from ..knowledge_graph.models import EntityFactory, EntityType, RelationshipType
-from ..knowledge_graph.notes import is_utf8
 from ..knowledge_graph.wikidata import is_mbid
+from ..text import text_or_none
 from .store import HistoryStore
 
 ORIGIN = LISTENS_ORIGIN
@@ -80,7 +80,7 @@ def read_plays(store: HistoryStore) -> list[Plays]:
             for key in () if valid else path.split(".")[1:]:
                 matched = matched.get(key) if isinstance(matched, dict) else None
             release, artists = _read_match(matched)
-            title = _text(title)
+            title = text_or_none(title)
             found.append(Plays(recording, title, release, artists, times, first, last))
         return found
 
@@ -100,7 +100,7 @@ def _read_match(matched: Any) -> tuple[str | None, dict[str, set[str]]]:
     for artist in _list(matched.get("artists")):
         if isinstance(artist, dict) and (mbid := _mbid(artist.get("artist_mbid"))):
             names = artists.setdefault(mbid, set())
-            if name := _text(artist.get("artist_credit_name")):
+            if name := text_or_none(artist.get("artist_credit_name")):
                 names.add(name)
     for identifier in _list(matched.get("artist_mbids")):
         if mbid := _mbid(identifier):
@@ -110,13 +110,6 @@ def _read_match(matched: Any) -> tuple[str | None, dict[str, set[str]]]:
 
 def _list(value: Any) -> list[Any]:
     return value if isinstance(value, list) else []
-
-
-def _text(value: Any) -> str | None:
-    """A title or a name, if that is what it is and it can be stored."""
-    if not isinstance(value, str) or not value.strip() or not is_utf8(value):
-        return None
-    return value
 
 
 def _mbid(value: Any) -> str | None:
@@ -274,13 +267,15 @@ def _most_frequent(names: Counter[str]) -> str:
 
 
 def owned_ids(conn: sqlite3.Connection) -> set[str]:
-    """The albums the library holds, and the artists it has an album or a track of."""
+    """The albums the library holds, their release groups, and the artists of its music."""
     rows = conn.execute(
         "SELECT entity_id FROM albums WHERE entity_id IS NOT NULL "
         "UNION SELECT target_id FROM relationships "
         "WHERE origin = 'beets' AND relationship_type = 'performed_by' "
         # The library names every artist of an album or a track who has an ID.
-        "UNION SELECT entity_id FROM entity_names WHERE origin = 'beets'"
+        "UNION SELECT entity_id FROM entity_names WHERE origin = 'beets' "
+        "UNION SELECT r.target_id FROM albums a JOIN relationships r "
+        "ON r.source_id = a.entity_id AND r.relationship_type = 'edition_of'"
     )
     found = {row[0] for row in rows}
     credits = conn.execute(

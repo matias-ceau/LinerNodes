@@ -17,6 +17,22 @@ _DASHED = re.compile(
 )
 
 
+def is_utf8(name: str) -> bool:
+    """Whether a name is text. Python keeps the bytes that are not as surrogates."""
+    try:
+        name.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def text_or_none(value: object) -> str | None:
+    """A title or a name, if that is what it is and it can be stored."""
+    if not isinstance(value, str) or not value.strip() or not is_utf8(value):
+        return None
+    return value
+
+
 # The same few names come back thousands of times in one sync.
 @lru_cache(maxsize=1 << 16)
 def normalize_name(name: str) -> str:
