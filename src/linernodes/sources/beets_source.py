@@ -107,6 +107,7 @@ class BeetsSource(LocalSource):
         items = self._rows("items", _ITEM_COLUMNS)
         albums = {row["id"]: row for row in self._rows("albums", _ALBUM_COLUMNS)}
         shared = Counter(row["mb_releasetrackid"] for row in items)
+        directory = self.directory
         for item in items:
             album: Any = albums.get(item["album_id"])
             path = fsdecode(item["path"])
@@ -121,7 +122,7 @@ class BeetsSource(LocalSource):
                 source_type=ORIGIN,
                 source_id=unique
                 or path.encode("utf-8", "surrogateescape").decode("utf-8", "replace"),
-                source_url=(self.directory / path).as_uri(),
+                source_url=(directory / path).as_uri(),
                 artist=item["artist"] or None,
                 album=album["album"] if album else None,
                 album_artist=album["albumartist"] if album else None,

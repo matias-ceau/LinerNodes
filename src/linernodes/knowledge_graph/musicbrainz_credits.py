@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime
+from functools import lru_cache
 from typing import Any
 
 from ..text import is_latin, turned_sort_name
@@ -62,9 +63,14 @@ def artist_path(mbid: str) -> str:
 
 def parse_date(value: str | None) -> datetime | None:
     """Read a MusicBrainz date, which may be only a year or a month."""
+    return _date(value or "")
+
+
+@lru_cache(maxsize=1 << 14)
+def _date(value: str) -> datetime | None:
     for pattern in ("%Y-%m-%d", "%Y-%m", "%Y"):
         try:
-            return datetime.strptime(value or "", pattern)
+            return datetime.strptime(value, pattern)
         except ValueError:
             continue
     return None
@@ -156,16 +162,18 @@ def _artist(
     mbid, name = known_as or found.get("id"), found.get("name")
     if not mbid or not name or _nobody(found):
         return None
-    identity = data.add_entity(
-        EntityFactory.create_artist(
-            name,
-            id=entity_id(EntityType.ARTIST, name, mbid),
-            mbid=mbid,
-            sort_name=found.get("sort-name") or "",
-            disambiguation=found.get("disambiguation") or "",
-            artist_type=found.get("type") or "Person",
+    identity = entity_id(EntityType.ARTIST, name, mbid)
+    if identity not in data.entities:
+        data.add_entity(
+            EntityFactory.create_artist(
+                name,
+                id=identity,
+                mbid=mbid,
+                sort_name=found.get("sort-name") or "",
+                disambiguation=found.get("disambiguation") or "",
+                artist_type=found.get("type") or "Person",
+            )
         )
-    )
     if is_latin(name):
         data.name(identity, name, NameRank.REFERENCE)
     else:
@@ -183,13 +191,11 @@ def _genres(
     for genre in answer.get("genres") or []:
         name = genre.get("name")
         if name and genre.get("count", 1) > 0:
-            target = data.add_entity(
-                Genre(
-                    id=entity_id(EntityType.GENRE, name),
-                    entity_type=EntityType.GENRE,
-                    name=name,
+            target = entity_id(EntityType.GENRE, name)
+            if target not in data.entities:
+                data.add_entity(
+                    Genre(id=target, entity_type=EntityType.GENRE, name=name)
                 )
-            )
             data.link(
                 make_relationship(
                     source, target, RelationshipType.HAS_GENRE, ORIGIN, reference
@@ -234,6 +240,7 @@ class _Credits:
         return found
 
 
+@lru_cache(maxsize=1 << 12)
 def _position(track: str) -> tuple[int, ...]:
     return tuple(int(part) if part.isdigit() else 0 for part in track.split("."))
 
@@ -317,14 +324,11 @@ def _work(found: dict[str, Any], data: GraphData) -> str | None:
     mbid, title = found.get("id"), found.get("title")
     if not mbid or not title:
         return None
-    work = data.add_entity(
-        BaseEntity(
-            id=entity_id(EntityType.WORK, title, mbid),
-            entity_type=EntityType.WORK,
-            name=title,
-            mbid=mbid,
+    work = entity_id(EntityType.WORK, title, mbid)
+    if work not in data.entities:
+        data.add_entity(
+            BaseEntity(id=work, entity_type=EntityType.WORK, name=title, mbid=mbid)
         )
-    )
     for relation in found.get("relations") or []:
         writer = _artist(relation.get("artist"), data)
         if writer:
@@ -361,6 +365,7 @@ def artist_graph(asked: str, answer: dict[str, Any], data: GraphData) -> None:
     )
     known = data.entities[me]
     # What was asked about the artist replaces what a credit said in passing.
+    data.described.add(me)
     data.entities[me] = EntityFactory.create_artist(
         known.name,
         id=me,

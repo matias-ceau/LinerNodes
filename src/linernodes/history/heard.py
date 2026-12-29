@@ -10,7 +10,7 @@ import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from ..backend.database.database import LinerDatabase
@@ -37,6 +37,7 @@ class Heard:
         str, tuple[int, int, int]
     ]  # entity ID -> (listens, first_at, last_at)
     not_placed: int  # listens that count for nothing
+    known: _Library | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -146,6 +147,9 @@ class _Library:
         ):
             self.owned[msid] = album, _credited(credit or "", mbid, bearers)
 
+    def says_the_same(self, other: _Library) -> bool:
+        return vars(self) == vars(other)
+
 
 def _credited(
     credit: str, mbid: str | None, bearers: dict[str, list[str]]
@@ -177,12 +181,23 @@ class _Counts:
         )
 
 
-def weigh(plays: Iterable[Plays], library: LinerDatabase, min_listens: int) -> Heard:
-    """Say which albums and artists the listens count for, and which enter the graph."""
+def weigh(
+    plays: Iterable[Plays],
+    library: LinerDatabase,
+    min_listens: int,
+    last: Heard | None = None,
+) -> Heard:
+    """Say which albums and artists the listens count for, and which enter the graph.
+
+    `last` is what the same plays gave with the same threshold: it stands as long as the
+    library and the graph know the same.
+    """
     if min_listens < 1:
         raise ValueError(f"the threshold must be at least 1, not {min_listens}")
     with library.connection() as conn:
         known = _Library(conn)
+    if last and last.known and last.known.says_the_same(known):
+        return last
 
     counts = _Counts()
     not_placed = 0
@@ -250,6 +265,7 @@ def weigh(plays: Iterable[Plays], library: LinerDatabase, min_listens: int) -> H
             if identity in known.names or identity in graph.entities
         },
         not_placed,
+        known,
     )
 
 

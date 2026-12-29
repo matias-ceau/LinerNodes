@@ -281,3 +281,58 @@ def test_a_library_file_made_before_listens_were_counted_gains_the_table(tmp_pat
         ("first_at", "INTEGER", True, False),
         ("last_at", "INTEGER", True, False),
     ]
+
+
+def heard_and_named(uses: int = 1, credited: bool = False) -> GraphData:
+    data = contribution("musicbrainz", "Ron Carter", "Wayne Shorter")
+    data.name("artist:name:roncarter", "R. Carter", NameRank.ALSO, uses)
+    data.heard = {
+        ("artist:name:wayneshorter", ""): credited,
+        ("artist:name:roncarter", "R. Carter"): credited,
+    }
+    return data
+
+
+def test_what_did_not_change_is_not_written_again(graph):
+    listens = {"artist:name:roncarter": (3, 1, 2), "album:1": (5, 1, 9)}
+    graph.replace_origin("musicbrainz", heard_and_named())
+    graph.replace_listens(listens)
+    written = graph.conn.total_changes
+    graph.replace_origin("musicbrainz", heard_and_named())
+    graph.replace_listens(dict(reversed(listens.items())))
+    assert graph.conn.total_changes == written
+
+
+def test_every_change_beside_the_links_is_written(graph):
+    graph.replace_origin("musicbrainz", heard_and_named())
+    graph.replace_listens({"album:1": (5, 1, 9)})
+    changed = heard_and_named(uses=4, credited=True)
+    changed.entities["album:1"] = EntityFactory.create_album(
+        "Album", id="album:1", country="JP"
+    )
+    graph.replace_origin("musicbrainz", changed)
+    graph.replace_listens({"album:1": (6, 1, 10)})
+
+    def rows(sql: str) -> list[tuple]:
+        return [tuple(row) for row in graph.conn.execute(sql)]
+
+    assert rows("SELECT name, uses FROM entity_names") == [("R. Carter", 4)]
+    assert rows("SELECT DISTINCT credited FROM only_heard") == [(1,)]
+    assert rows("SELECT listens, last_at FROM entity_listens") == [(6, 10)]
+    assert graph.get_entity("album:1").country == "JP"
+
+    graph.replace_origin("musicbrainz", contribution("musicbrainz", "Ron Carter"))
+    assert rows("SELECT * FROM entity_names") == rows("SELECT * FROM only_heard") == []
+    assert len(rows("SELECT * FROM entity_origins")) == 2
+
+
+def test_attributes_written_another_way_still_say_the_same(graph):
+    data = contribution("beets", "Ron Carter")
+    graph.replace_origin("beets", data)
+    before = graph.get_entity("album:1")
+    graph.conn.execute(
+        "UPDATE entities SET attributes = json_set(json_remove(attributes, '$.metadata'), "
+        "'$.metadata', json('{}')) WHERE id = 'album:1'"
+    )
+    graph.replace_origin("beets", contribution("beets", "Ron Carter"))
+    assert graph.get_entity("album:1") == before

@@ -6,6 +6,7 @@ answers into `music.db` is quick and needs no network, so `sync` and `rebuild` d
 
 from __future__ import annotations
 
+import gc
 import json
 import logging
 import re
@@ -15,8 +16,10 @@ import unicodedata
 import zlib
 from collections import Counter
 from collections.abc import Callable, Iterator
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
+from functools import cached_property
+from itertools import chain
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -32,6 +35,7 @@ from ..knowledge_graph.graph_db import (
     GraphData,
     KnowledgeGraphDB,
     check_storable,
+    held_in_collection,
     in_collection,
 )
 from ..knowledge_graph.lookups import Answer, LookupStore, default_lookups_path
@@ -193,13 +197,13 @@ class EnrichService:
         self, conn: sqlite3.Connection, credited: bool, heard: bool = False
     ) -> list[str]:
         """Every artist of the graph with an identifier Wikidata can be asked about."""
-        ours = {
-            mbid
-            for _, mbid in _known_artists(conn, credited)
-            if mbid != VARIOUS_ARTISTS and is_mbid(mbid)
-        }
+        ours = _askable(_known_artists(conn, credited))
         if not heard:
             return sorted(ours)
+        return sorted(ours) + [m for m in self._everybody(conn) if m not in ours]
+
+    def _everybody(self, conn: sqlite3.Connection) -> list[str]:
+        """Who Wikidata can be asked about, only heard or not, the most heard first."""
         rows = conn.execute(
             "SELECT e.mbid FROM entities e LEFT JOIN entity_listens l ON l.entity_id = e.id "
             "WHERE e.entity_type IN ('artist', 'person') AND e.mbid != '' AND e.mbid != ? "
@@ -207,8 +211,7 @@ class EnrichService:
             "ORDER BY COALESCE(l.listens, 0) DESC, e.mbid",
             (VARIOUS_ARTISTS, WIKIDATA),
         )
-        others = dict.fromkeys(row[0] for row in rows if is_mbid(row[0]))
-        return sorted(ours) + [mbid for mbid in others if mbid not in ours]
+        return list(dict.fromkeys(row[0] for row in rows if is_mbid(row[0])))
 
     def pending(
         self, credited: bool = False, refresh: bool = False, heard: bool = False
@@ -245,6 +248,15 @@ class EnrichService:
             missing(self._artists(conn, credited, heard), MUSICBRAINZ, "artist"),
             missing(wikidata_artists, WIKIDATA, "artist"),
         )
+
+    def waiting_releases(self) -> int:
+        """How many releases a run would ask about: `len(pending().releases)`."""
+        with (
+            closing(KnowledgeGraphDB(self.db_path)) as graph,
+            LookupStore(self.lookups_path, create=False) as lookups,
+        ):
+            albums = self._albums(graph.conn, lookups)
+            return len(albums - lookups.keys(MUSICBRAINZ, "release"))
 
     def status(
         self, credited: bool = False, heard: bool = False
@@ -482,6 +494,7 @@ class EnrichService:
         if not services:
             return results
         with (
+            uncollected(),
             closing(KnowledgeGraphDB(self.db_path)) as graph,
             LookupStore(self.lookups_path, create=False) as lookups,
         ):
@@ -500,14 +513,19 @@ class EnrichService:
         self, service: str, conn: sqlite3.Connection, lookups: LookupStore
     ) -> GraphData:
         """All a service says, with a mark on what only the answers about heard music say."""
-        data = GraphData()
-        answers = self._library_answers(service, conn, lookups, data)
+        data, known = GraphData(), _Known(conn)
+        answers = self._library_answers(service, conn, lookups, data, known)
         for answer, build in answers:
             _read(answer, build, data)
-        for credited, answers in self._heard_answers(service, conn, lookups, data):
+        for credited, answers in self._heard_answers(
+            service, conn, lookups, data, known
+        ):
+            first = next(answers, None)
+            if first is None:
+                continue
             known = data.entities.keys() | data.relationships.keys()
             names = {key: list(found) for key, found in data.names.items()}
-            for answer, build in answers:
+            for answer, build in chain((first,), answers):
                 _read(answer, build, data)
             said = data.entities.keys() | data.relationships.keys()
             data.heard |= {(thing, ""): credited for thing in said - known}
@@ -521,6 +539,7 @@ class EnrichService:
         conn: sqlite3.Connection,
         lookups: LookupStore,
         data: GraphData,
+        known: _Known,
     ) -> Iterator[tuple[Answer, _Build]]:
         """The kept answers of a service, leaving out those only `--heard` asks for.
 
@@ -534,8 +553,7 @@ class EnrichService:
                 if answer.kind != "artist" or answer.key not in left_out:
                     yield answer, build
         elif service == WIKIDATA:
-            keys = set(self._wikidata_artists(conn, credited=False))
-            yield from _wikidata_answers(conn, lookups, keys)
+            yield from _wikidata_answers(known, lookups, known.askable)
 
     def _heard_answers(
         self,
@@ -543,6 +561,7 @@ class EnrichService:
         conn: sqlite3.Connection,
         lookups: LookupStore,
         data: GraphData,
+        known: _Known,
     ) -> Iterator[tuple[bool, Iterator[tuple[Answer, _Build]]]]:
         """The other answers: first those `--credited` would ask for too, then the rest.
 
@@ -559,9 +578,8 @@ class EnrichService:
                 _music_heard(lookups, data, albums, heard, marked - credited),
             )
         elif service == WIKIDATA:
-            ours = set(self._wikidata_artists(conn, credited=False))
-            everybody = set(self._wikidata_artists(conn, credited=False, heard=True))
-            yield False, _wikidata_answers(conn, lookups, everybody - ours)
+            others = set(self._everybody(conn)) - known.askable
+            yield False, _wikidata_answers(known, lookups, others)
 
     def report(self) -> dict[str, list[str]]:
         """What the owner may want to correct, in beets or in MusicBrainz. Nothing is changed."""
@@ -605,16 +623,17 @@ class EnrichService:
                 for mbid in wanted & lookups.keys(MUSICBRAINZ, "release", found=False)
             )
             unreadable = set()
+            known = _Known(conn)
             for service in SERVICES:
                 data = GraphData()
                 for answer, build in self._library_answers(
-                    service, conn, lookups, data
+                    service, conn, lookups, data, known
                 ):
                     if not _read(answer, build, data):
                         unreadable.add((answer.service, answer.kind, answer.key))
             found["answers that could not be read"] = sorted(map(" ".join, unreadable))
             written = _artists_in_beets(conn)
-            names = _Names(conn)
+            names = known.names
             different, bare = set(), []
             for answer in lookups.answers(MUSICBRAINZ, "release"):
                 if (
@@ -695,10 +714,10 @@ class _Budget:
 class _Names:
     """Names and identifiers of the artists of the collection known without Wikidata."""
 
-    def __init__(self, conn: sqlite3.Connection) -> None:
+    def __init__(self, artists: list[tuple[str, str]]) -> None:
         self._ids: dict[str, set[str]] = {}
         self._known: set[str] = set()
-        for name, mbid in _known_artists(conn):
+        for name, mbid in artists:
             self._ids.setdefault(normalize_name(name), set()).add(mbid)
             self._known.add(mbid)
 
@@ -712,6 +731,40 @@ class _Names:
 
     def knows(self, mbid: str) -> bool:
         return mbid in self._known
+
+
+@contextmanager
+def uncollected() -> Iterator[None]:
+    """Hold off the cyclic garbage collector while large graphs are read or built.
+
+    They hold no cycle, but it would go through all of them again and again.
+    """
+    was_on = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was_on:
+            gc.enable()
+
+
+class _Known:
+    """The artists of the collection known without Wikidata, read when first asked for."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    @cached_property
+    def _artists(self) -> list[tuple[str, str]]:
+        return _known_artists(self._conn)
+
+    @cached_property
+    def askable(self) -> set[str]:
+        return _askable(self._artists)
+
+    @cached_property
+    def names(self) -> _Names:
+        return _Names(self._artists)
 
 
 def _is_entity(body: bytes) -> bool:
@@ -739,7 +792,7 @@ def _read(answer: Answer, build: _Build, data: GraphData) -> bool:
             error,
         )
         return False
-    build(answer.key, found, data)
+    data.absorb(trial)
     return True
 
 
@@ -811,12 +864,12 @@ def _music_heard(
 
 
 def _wikidata_answers(
-    conn: sqlite3.Connection, lookups: LookupStore, artists: set[str]
+    known: _Known, lookups: LookupStore, artists: set[str]
 ) -> Iterator[tuple[Answer, _Build]]:
     if not artists:
         return
     # Somebody only heard does not make a name ambiguous for the others.
-    names = _Names(conn)
+    names = known.names
 
     def influences(key: str, rows: Any, into: GraphData) -> None:
         wikidata.wikidata_graph(key, rows, names, into)
@@ -875,7 +928,7 @@ def _known_artists(
 
     With `credited`, the answers `--credited` would ask for count too.
     """
-    held_by = in_collection(conn, credited).held_by
+    held_by = held_in_collection(conn, credited)
     return [
         (name, mbid)
         for identity, name, mbid in conn.execute(
@@ -884,6 +937,11 @@ def _known_artists(
         )
         if held_by.get(identity, set()) - {WIKIDATA}
     ]
+
+
+def _askable(artists: list[tuple[str, str]]) -> set[str]:
+    """Of these artists, the IDs Wikidata can be asked about."""
+    return {mbid for _, mbid in artists if mbid != VARIOUS_ARTISTS and is_mbid(mbid)}
 
 
 def _artist_ids(conn: sqlite3.Connection) -> list[tuple[str, str]]:

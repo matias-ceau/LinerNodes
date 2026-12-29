@@ -19,12 +19,12 @@ from ..history.heard import ORIGIN as HEARD
 from ..history.store import default_history_path
 from ..knowledge_graph.graph_db import GraphData, KnowledgeGraphDB
 from ..knowledge_graph.lookups import default_lookups_path
-from ..knowledge_graph.note_credits import NoteCredits
+from ..knowledge_graph.note_credits import NoteCredits, read_collection
 from ..knowledge_graph.note_people import NotePeople
 from ..knowledge_graph.notes import ORIGIN as NOTE_ORIGIN
-from ..knowledge_graph.notes import ObsidianNotes
+from ..knowledge_graph.notes import Note, ObsidianNotes
 from ..sources.source_manager import SourceManager
-from .enrich_service import EnrichService
+from .enrich_service import EnrichService, uncollected
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +55,11 @@ class SyncService:
         self._library: DatabaseManager | None = None
         # Read by the history step, for the credits step of the same run.
         self._plays: list[Plays] | None = None
+        self._heard: tuple[int, Heard] | None = (
+            None  # what they gave, at which threshold
+        )
+        # Every note read so far: one whose content is the same is not parsed again.
+        self._parsed: dict[Path, Note] = {}
 
     @property
     def library(self) -> DatabaseManager:
@@ -69,6 +74,7 @@ class SyncService:
             Path(self.config.get("notes", "dir")),
             Path(self.config.get("notes", "import_from")),
             record=self.db_path.with_name("notes-import.json"),
+            parsed=self._parsed,
         )
 
     @property
@@ -109,6 +115,7 @@ class SyncService:
                 results.append(StepResult(name, False, str(error)))
         return results
 
+    @uncollected()
     def sync_library(self) -> str:
         manager = SourceManager(self.config, self.library)
         if not manager.sources:
@@ -140,20 +147,24 @@ class SyncService:
             ) from error
         return least
 
-    def _write_heard(self, plays: list[Plays], least: int) -> Heard:
+    def _write_heard(
+        self, plays: list[Plays], least: int, last: Heard | None = None
+    ) -> Heard:
         """Put in the graph what was heard, and how much."""
-        found = weigh(plays, self.library.db, least)
+        found = weigh(plays, self.library.db, least, last)
         with closing(KnowledgeGraphDB(self.db_path)) as graph:
             graph.replace_origin(HEARD, found.graph)
             graph.replace_listens(found.listens)
         self.library.invalidate_graph_cache()
         return found
 
+    @uncollected()
     def _match_history(self, store: HistoryStore, least: int) -> dict[str, int]:
         """Link the listens to the owned tracks, then put in the graph what was heard."""
         counts = match_listens(store, self.library.db)
         self._plays = read_plays(store)
         found = self._write_heard(self._plays, least)
+        self._heard = least, found
         with self.library.db.connection() as conn:
             foreign = found.graph.entities.keys() - owned_ids(conn)
         albums = sum(identity.startswith("album:") for identity in foreign)
@@ -162,6 +173,7 @@ class SyncService:
     def _count_again(self) -> None:
         """The credits and the notes may have named artists the listens count for."""
         plays, self._plays = self._plays, None
+        heard, self._heard = self._heard, None
         try:
             least = self.min_listens
         except SyncError:
@@ -172,7 +184,9 @@ class SyncService:
                 return
             with HistoryStore(path) as store:
                 plays = read_plays(store)
-        self._write_heard(plays, least)
+            heard = None
+        last = heard[1] if heard and heard[0] == least else None
+        self._write_heard(plays, least, last)
 
     def sync_history(self) -> str:
         least = self.min_listens
@@ -201,6 +215,7 @@ class SyncService:
             counts = self._match_history(store, least)
         return f"{added} listens added, {counts['listens']} in total, {counts['owned_listens']} of owned tracks"
 
+    @uncollected()
     def sync_notes(self) -> str:
         notes = self.notes
         if not notes.notes_dir.is_dir():
@@ -215,6 +230,7 @@ class SyncService:
     def enrichment(self, db_path: Path | None = None) -> EnrichService:
         return EnrichService(self.config, db_path or self.db_path, self.lookups_path)
 
+    @uncollected()
     def sync_credits(self) -> str:
         """Read the kept MusicBrainz and Wikidata answers into the graph. No request is made."""
         service = self.enrichment()
@@ -222,7 +238,7 @@ class SyncService:
             f"{origin}: {links['added']} links added, {links['removed']} removed"
             for origin, links in service.apply().items()
         ]
-        waiting = len(service.pending().releases)
+        waiting = service.waiting_releases()
         if waiting:
             parts.append(f"{waiting} albums wait for linernodes enrich")
         # The notes were read before the credits: somebody they name may only be known now.
@@ -240,10 +256,12 @@ class SyncService:
                 )
         self._count_again()
         if self.notes.notes_dir.is_dir():
-            waiting = len(self.note_credits.plan().changes)
+            # Nothing is written between the two plans: they can share what they read.
+            found = read_collection(self.notes, self.library.db)
+            waiting = len(self.note_credits.plan(found=found).changes)
             if waiting:
                 parts.append(f"{waiting} notes wait for linernodes notes credits")
-            waiting = len(self.note_people.plan().changes)
+            waiting = len(self.note_people.plan(found=found).changes)
             if waiting:
                 parts.append(f"{waiting} people notes wait for linernodes notes people")
         return "; ".join(parts) or "nothing to add"

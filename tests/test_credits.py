@@ -560,3 +560,40 @@ def test_a_merged_artist_is_named_under_the_identity_of_the_library():
     artist_graph("old-id", HERBIE, data)
     assert data.names["artist:old-id", "Herbie Hancock"][0] == NameRank.REFERENCE
     assert not [key for key in data.names if key[0] == HANCOCK]
+
+
+def comparable(data: GraphData) -> tuple:
+    """All of a graph but its timestamps, in the order it was filled."""
+
+    def facts(thing) -> dict:
+        kept = vars(thing).items()
+        return {k: v for k, v in kept if k not in ("created_at", "updated_at")}
+
+    return (
+        [(i, facts(e)) for i, e in data.entities.items()],
+        [(i, facts(r)) for i, r in data.relationships.items()],
+        list(data.names.items()),
+    )
+
+
+@pytest.mark.parametrize("artist_first", [False, True])
+def test_absorbing_what_was_read_apart_is_reading_it_there(artist_first):
+    renamed = {**HERBIE, "name": "H. Hancock", "artist-credit": []}
+    steps = [
+        (release_graph, HEAD_HUNTERS["id"], HEAD_HUNTERS),
+        (artist_graph, HERBIE["id"], renamed),
+        (release_graph, UNA_MAS["id"], UNA_MAS),
+        (artist_graph, HERBIE["id"], HERBIE),
+    ]
+    if artist_first:
+        steps.reverse()
+    together, apart = GraphData(), GraphData()
+    for build, asked, answer in steps:
+        build(asked, answer, together)
+        alone = GraphData()
+        build(asked, answer, alone)
+        apart.absorb(alone)
+    assert comparable(apart) == comparable(together)
+    assert apart.entities[HANCOCK].name == (
+        "Herbie Hancock" if artist_first else HEAD_HUNTERS["artist-credit"][0]["name"]
+    )
