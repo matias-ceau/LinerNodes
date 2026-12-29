@@ -1,6 +1,8 @@
 # SPEC: Step 2e, the editions of one album
 
-Status: DRAFT written under the owner's standing go-ahead of 2026-12-29 (work on without asking where their input is not needed). No decision in it spends money or opens a new service.
+Status: DONE on 2026-12-29, merged into `main`. Written under the owner's standing go-ahead of that day (work on without asking where their input is not needed); no decision in it spends money or opens a new service.
+
+Result on the real data, after `enrich --heard` had asked about every heard album (2,649 release answers kept): 2,564 release groups, 74 of them with several editions in the graph, 41 joining an owned edition and a heard one. The groups' listens equal those of their editions (49,447 on both sides). `history top --albums` has 2,210 lines where `--editions` has 2,278. Two syncs give the same graph, the notes are byte for byte what they were, and `notes credits` has nothing to write. MusicBrainz joins fewer editions than titles suggested (96 titles looked split): releases the listens name often belong to different groups, such as a single and its album, or a compilation played on a streaming service whose tracks ListenBrainz files under the original records.
 Date: 2026-12-29
 Previous step: `docs/specs/step-2d-heard.md` (done, merged into `main`).
 
