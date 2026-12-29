@@ -1,0 +1,590 @@
+import random
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+from linernodes.history.heard import MIN_LISTENS, ORIGIN, Heard, heard
+
+from linernodes.backend.database.models import DatabaseManager
+from linernodes.config.config_manager import ConfigManager
+from linernodes.history import HistoryStore, Listen, match_listens
+from linernodes.knowledge_graph.graph_db import (
+    GraphData,
+    KnowledgeGraphDB,
+    NameRank,
+    make_relationship,
+)
+from linernodes.knowledge_graph.models import (
+    EntityFactory,
+    EntityType,
+    RelationshipType,
+)
+from linernodes.sources.beets_source import _ALBUM_COLUMNS, _ITEM_COLUMNS
+from linernodes.sources.source_manager import SourceManager
+
+from .fake_listens import ACCOUNT, match, mbid, play, plays
+from .test_beets_source import add
+
+ALSO = int(NameRank.ALSO)
+
+# In the library. The best-of has the lowest ID, so that the order of IDs is no accident.
+BEST_OF, VOYAGE = mbid(1), mbid(2)
+HERBIE, RON = mbid(11), mbid(12)
+DOLPHIN, LITTLE_ONE = mbid(21), mbid(22)
+# Only heard.
+SAFARI, HOMEWORK = mbid(31), mbid(32)
+AIR, DAFT, BETH = mbid(41), mbid(42), mbid(43)
+
+DOLPHIN_DANCE = {"title": "Dolphin Dance", "artist": "Herbie Hancock"}
+REHEARSAL = {"title": "Rehearsal", "artist": "Local Band"}
+MATCHED_SAFARI = match(SAFARI, (AIR, "Air"))
+
+
+class World:
+    """A library, a history, and what they say together."""
+
+    def __init__(self, folder: Path) -> None:
+        self.beets = folder / "beets.db"
+        with closing(sqlite3.connect(self.beets)) as conn, conn:
+            for table, columns in (
+                ("items", _ITEM_COLUMNS),
+                ("albums", _ALBUM_COLUMNS),
+            ):
+                conn.execute(f"CREATE TABLE {table} ({', '.join(columns)})")
+        self.manager = DatabaseManager(folder / "music.db")
+        self.store = HistoryStore(folder / "history.db")
+
+    def own_album(self, number: int, title: str, artist: str, by: str, release: str):
+        with closing(sqlite3.connect(self.beets)) as conn, conn:
+            add(
+                conn,
+                "albums",
+                id=number,
+                album=title,
+                albumartist=artist,
+                mb_albumartistids=by,
+                mb_albumid=release,
+            )
+
+    def own_track(
+        self, number: int, album: int, title: str, artist: str, by: str, recording: str
+    ):
+        with closing(sqlite3.connect(self.beets)) as conn, conn:
+            add(
+                conn,
+                "items",
+                id=number,
+                album_id=album,
+                path=b"/m/%d.flac" % number,
+                title=title,
+                artist=artist,
+                artists=artist,
+                mb_artistids=by,
+                mb_trackid=recording,
+                mb_releasetrackid=str(number),
+            )
+
+    def sync_library(self) -> None:
+        config = ConfigManager()
+        config.config["sources"] = {"beets": {"main": {"library": str(self.beets)}}}
+        result = SourceManager(config, self.manager).sync_source("beets")
+        assert result["status"] == "success"
+
+    def hear(self, *listens: Listen, **options: int) -> Heard:
+        self.store.add(ACCOUNT, listens)
+        match_listens(self.store, self.manager.db)
+        return heard(self.store, self.manager.db, **options)
+
+    def graph(self) -> KnowledgeGraphDB:
+        return KnowledgeGraphDB(self.manager.db.db_path)
+
+    def write(self, found: Heard) -> None:
+        with closing(self.graph()) as graph:
+            graph.replace_origin(ORIGIN, found.graph)
+
+    def name_of(self, identity: str) -> str:
+        with closing(self.graph()) as graph:
+            entity = graph.get_entity(identity)
+            assert entity is not None
+            return entity.name
+
+
+@pytest.fixture
+def world(tmp_path):
+    """Two copies of Maiden Voyage, a best-of that shares a tune, and an album without IDs."""
+    found = World(tmp_path)
+    found.own_album(1, "Maiden Voyage", "Herbie Hancock", HERBIE, VOYAGE)
+    found.own_album(2, "Maiden Voyage", "Herbie Hancock", HERBIE, VOYAGE)
+    found.own_album(3, "The Best of Herbie", "Herbie Hancock", HERBIE, BEST_OF)
+    found.own_album(4, "Demo", "Local Band", "", "")
+    found.own_track(1, 1, "Dolphin Dance", "Herbie Hancock", HERBIE, DOLPHIN)
+    found.own_track(2, 1, "Little One", "Ron Carter", RON, LITTLE_ONE)
+    found.own_track(3, 2, "Dolphin Dance", "Herbie Hancock", HERBIE, DOLPHIN)
+    found.own_track(4, 3, "Dolphin Dance", "Herbie Hancock", HERBIE, DOLPHIN)
+    found.own_track(5, 4, "Rehearsal", "Local Band", "", "")
+    found.sync_library()
+    yield found
+    found.store.close()
+
+
+def albums(found: Heard) -> dict[str, str]:
+    """Title of each album, by identity."""
+    return {
+        identity: entity.name
+        for identity, entity in found.graph.entities.items()
+        if entity.entity_type is EntityType.ALBUM
+    }
+
+
+def artists(found: Heard) -> set[str]:
+    return {
+        identity
+        for identity, entity in found.graph.entities.items()
+        if entity.entity_type is EntityType.ARTIST
+    }
+
+
+def test_the_public_names():
+    assert ORIGIN == "listenbrainz"
+    assert MIN_LISTENS == 3
+
+
+# Which listens count for what
+
+
+def test_a_listen_of_several_owned_tracks_counts_once_for_the_album_of_the_first(world):
+    found = world.hear(play(10, **DOLPHIN_DANCE))
+    # Three tracks are linked: two copies of Maiden Voyage, and the best-of.
+    assert found.listens == {
+        f"album:{VOYAGE}": (1, 10, 10),
+        f"artist:{HERBIE}": (1, 10, 10),
+    }
+
+
+def test_an_owned_listen_with_a_match_takes_its_album_from_the_library_and_its_artists_from_the_match(
+    world,
+):
+    matched = match(SAFARI, (AIR, "Air"), recording=DOLPHIN)
+    found = world.hear(*plays(3, 10, matched, "Moon Safari", **DOLPHIN_DANCE))
+    assert albums(found) == {}, "an owned track never makes an album"
+    assert found.listens == {
+        f"album:{VOYAGE}": (3, 10, 12),
+        f"artist:{AIR}": (3, 10, 12),
+    }
+
+
+def test_an_owned_listen_without_match_counts_for_the_artist_of_the_track(world):
+    found = world.hear(play(10, title="Little One", artist="Ron Carter"))
+    # Not for Herbie Hancock, whose album it is.
+    assert found.listens == {
+        f"album:{VOYAGE}": (1, 10, 10),
+        f"artist:{RON}": (1, 10, 10),
+    }
+
+
+def test_an_owned_album_and_artist_without_any_id_are_counted_too(world):
+    found = world.hear(*plays(2, 10, **REHEARSAL))
+    assert found.listens == {
+        "album:name:localbanddemo": (2, 10, 11),
+        "artist:name:localband": (2, 10, 11),
+    }
+    assert not found.graph.entities
+
+
+def test_a_listen_not_owned_counts_for_the_release_and_each_artist_of_its_match(world):
+    matched = match(SAFARI, (AIR, "Air"), (BETH, "Beth Hirsch"))
+    found = world.hear(*plays(3, 10, matched, "Moon Safari"))
+    assert found.listens == {
+        f"album:{SAFARI}": (3, 10, 12),
+        f"artist:{AIR}": (3, 10, 12),
+        f"artist:{BETH}": (3, 10, 12),
+    }
+
+
+def test_an_artist_named_twice_in_one_match_is_heard_once(world):
+    matched = match(SAFARI, (AIR, "Air"), (AIR, "AIR French Band"))
+    found = world.hear(*plays(3, 10, matched, "Moon Safari"))
+    assert found.listens[f"artist:{AIR}"] == (3, 10, 12)
+
+
+def test_an_artist_of_the_match_without_an_id_is_left_out(world):
+    matched = match(SAFARI, (AIR, "Air"), (None, "Beth Hirsch"))
+    found = world.hear(*plays(3, 10, matched, "Moon Safari"))
+    assert artists(found) == {f"artist:{AIR}"}
+
+
+def test_a_release_without_any_artist_id_counts_for_the_album_only(world):
+    found = world.hear(*plays(3, 10, match(SAFARI, (None, "Air")), "Moon Safari"))
+    assert set(found.graph.entities) == {f"album:{SAFARI}"}
+    assert found.listens == {f"album:{SAFARI}": (3, 10, 12)}
+    assert found.not_placed == 0
+
+
+def test_a_match_without_release_counts_for_the_artists_only(world):
+    found = world.hear(*plays(3, 10, match(None, (AIR, "Air")), "Moon Safari"))
+    assert set(found.graph.entities) == {f"artist:{AIR}"}
+    assert not found.graph.relationships
+    assert found.not_placed == 0
+
+
+def test_only_a_listen_that_counts_for_nothing_is_not_placed(world):
+    found = world.hear(
+        play(10, None, "Moon Safari"),
+        play(11, None, "Moon Safari"),
+        play(12, **REHEARSAL),  # owned
+        play(13, match(SAFARI, (AIR, "Air"))),  # placed, though too rare for the graph
+    )
+    assert found.not_placed == 2
+
+
+def test_ids_that_are_not_musicbrainz_ids_place_nothing(world):
+    odd = match("not-an-id", ("typo", "Air"), recording="odd")
+    found = world.hear(*plays(3, 10, odd, "Moon Safari"))
+    assert not found.graph.entities and not found.listens
+    assert found.not_placed == 3
+
+
+def test_a_release_id_that_is_not_one_does_not_hide_the_artists(world):
+    found = world.hear(*plays(3, 10, match("not-an-id", (AIR, "Air")), "Moon Safari"))
+    assert set(found.graph.entities) == {f"artist:{AIR}"}
+    assert found.not_placed == 0
+
+
+# What enters the graph
+
+
+def test_a_heard_album_is_known_by_its_release_id(world):
+    found = world.hear(*plays(3, 10, MATCHED_SAFARI, "Moon Safari"))
+    album = found.graph.entities[f"album:{SAFARI}"]
+    assert (album.id, album.entity_type, album.name, album.mbid) == (
+        f"album:{SAFARI}",
+        EntityType.ALBUM,
+        "Moon Safari",
+        SAFARI,
+    )
+
+
+def test_a_heard_artist_is_known_by_their_musicbrainz_id(world):
+    found = world.hear(*plays(3, 10, MATCHED_SAFARI, "Moon Safari"))
+    artist = found.graph.entities[f"artist:{AIR}"]
+    assert (artist.id, artist.entity_type, artist.name, artist.mbid) == (
+        f"artist:{AIR}",
+        EntityType.ARTIST,
+        "Air",
+        AIR,
+    )
+
+
+def test_an_album_bears_the_title_its_listens_give_most_often(world):
+    found = world.hear(
+        *plays(1, 10, MATCHED_SAFARI, "A Moon Safari"),
+        *plays(2, 20, MATCHED_SAFARI, "Moon Safari"),
+        *plays(3, 30, MATCHED_SAFARI, None),  # says nothing, however often
+    )
+    assert albums(found) == {f"album:{SAFARI}": "Moon Safari"}
+
+
+def test_between_two_titles_as_frequent_the_alphabet_decides(world):
+    found = world.hear(
+        *plays(2, 10, MATCHED_SAFARI, "Moon Safari (Deluxe)"),
+        *plays(2, 20, MATCHED_SAFARI, "Moon Safari"),
+    )
+    assert albums(found) == {f"album:{SAFARI}": "Moon Safari"}
+
+
+def test_a_release_without_title_is_no_album_but_its_artists_are_heard(world):
+    found = world.hear(*plays(3, 10, MATCHED_SAFARI, None))
+    assert set(found.graph.entities) == {f"artist:{AIR}"}
+    assert not found.graph.relationships
+    assert found.listens == {f"artist:{AIR}": (3, 10, 12)}
+    assert found.not_placed == 0
+
+
+def test_listens_without_title_count_toward_the_threshold_of_the_album(world):
+    found = world.hear(
+        *plays(1, 10, MATCHED_SAFARI, "Moon Safari"),
+        *plays(2, 20, MATCHED_SAFARI, None),
+    )
+    assert albums(found) == {f"album:{SAFARI}": "Moon Safari"}
+
+
+def test_what_was_heard_twice_stays_out_of_the_graph(world):
+    found = world.hear(*plays(2, 10, MATCHED_SAFARI, "Moon Safari"))
+    assert not found.graph.entities
+    assert not found.graph.relationships
+    assert found.listens == {}
+
+
+def test_the_threshold_can_be_chosen(world):
+    listens = plays(2, 10, MATCHED_SAFARI, "Moon Safari")
+    assert set(world.hear(*listens, min_listens=2).graph.entities) == {
+        f"album:{SAFARI}",
+        f"artist:{AIR}",
+    }
+    assert not world.hear(min_listens=3).graph.entities
+
+
+def test_an_artist_heard_enough_over_several_rare_albums_enters_alone(world):
+    found = world.hear(
+        *plays(2, 10, MATCHED_SAFARI, "Moon Safari"),
+        *plays(1, 20, match(HOMEWORK, (AIR, "Air")), "Homework"),
+    )
+    assert set(found.graph.entities) == {f"artist:{AIR}"}
+
+
+def test_listens_of_owned_tracks_count_toward_the_threshold_of_an_artist(world):
+    owned = match(VOYAGE, (HERBIE, "Herbie Hancock"), recording=DOLPHIN)
+    found = world.hear(
+        *plays(1, 10, None, **DOLPHIN_DANCE),
+        *plays(1, 20, owned, "Maiden Voyage", **DOLPHIN_DANCE),
+        *plays(1, 30, match(SAFARI, (HERBIE, "Herbie Hancock")), "Moon Safari"),
+    )
+    assert artists(found) == {f"artist:{HERBIE}"}
+    assert found.listens[f"artist:{HERBIE}"] == (3, 10, 30)
+
+
+def test_every_artist_of_an_album_that_enters_comes_with_it(world):
+    guest = match(SAFARI, (AIR, "Air"), (BETH, "Beth Hirsch"))
+    found = world.hear(
+        *plays(2, 10, MATCHED_SAFARI, "Moon Safari"),
+        play(20, guest, "Moon Safari", title="All I Need"),
+    )
+    assert artists(found) == {f"artist:{AIR}", f"artist:{BETH}"}
+    assert found.listens[f"artist:{BETH}"] == (1, 20, 20)
+
+
+def test_an_owned_artist_on_a_heard_album_is_in_the_origin_too(world):
+    found = world.hear(*plays(3, 10, match(SAFARI, (RON, "Ron Carter")), "Moon Safari"))
+    assert artists(found) == {f"artist:{RON}"}
+
+
+def test_an_album_is_linked_to_each_of_its_artists_and_claims_no_more(world):
+    guest = match(SAFARI, (AIR, "Air"), (BETH, "Beth Hirsch"))
+    found = world.hear(
+        *plays(2, 10, MATCHED_SAFARI, "Moon Safari"),
+        *plays(2, 20, guest, "Moon Safari", title="All I Need"),
+    )
+    expected = {
+        link.id: link
+        for link in (
+            make_relationship(
+                f"album:{SAFARI}",
+                f"artist:{artist}",
+                RelationshipType.CONTRIBUTOR,
+                ORIGIN,
+                reference=SAFARI,
+                role="",
+            )
+            for artist in (AIR, BETH)
+        )
+    }
+
+    def said(links):
+        return {
+            (r.id, r.source_id, r.target_id, r.relationship_type, r.role, r.origin)
+            + (r.reference,)
+            for r in links.values()
+        }
+
+    assert said(found.graph.relationships) == said(expected)
+
+
+def test_every_credited_name_is_kept_with_the_number_of_listens_that_give_it(world):
+    found = world.hear(
+        *plays(2, 10, MATCHED_SAFARI, "Moon Safari"),
+        *plays(3, 20, match(SAFARI, (AIR, "AIR French Band")), "Moon Safari"),
+    )
+    assert artists(found) == {f"artist:{AIR}"}, "one artist, whatever the name"
+    assert found.graph.names == {
+        (f"artist:{AIR}", "Air"): [ALSO, 2],
+        (f"artist:{AIR}", "AIR French Band"): [ALSO, 3],
+    }
+
+
+def test_an_artist_only_heard_bears_the_name_given_most_often(world):
+    found = world.hear(
+        *plays(2, 10, MATCHED_SAFARI, "Moon Safari"),
+        *plays(3, 20, match(SAFARI, (AIR, "Zed")), "Moon Safari"),
+    )
+    world.write(found)
+    assert world.name_of(f"artist:{AIR}") == "Zed"
+
+
+def test_an_artist_of_the_library_keeps_their_name(world):
+    credited = match(SAFARI, (HERBIE, "Herbert Jeffrey Hancock"))
+    world.write(world.hear(*plays(50, 10, credited, "Moon Safari")))
+    assert world.name_of(f"artist:{HERBIE}") == "Herbie Hancock"
+
+
+def test_a_library_name_in_another_script_is_kept_too(world):
+    # The library records such a name as one of the weakest kind, as listens do.
+    world.own_track(6, 1, "Blink", "吉村弘", mbid(13), mbid(23))
+    world.sync_library()
+    credited = match(SAFARI, (mbid(13), "Hiroshi Yoshimura"))
+    world.write(world.hear(*plays(50, 10, credited, "Moon Safari")))
+    assert world.name_of(f"artist:{mbid(13)}") == "吉村弘"
+
+
+def test_an_artist_musicbrainz_knows_keeps_the_name_it_gives(world):
+    with closing(world.graph()) as graph:
+        artist = EntityFactory.create_artist("Air", id=f"artist:{AIR}", mbid=AIR)
+        known = GraphData()
+        known.name(known.add_entity(artist), "Air", NameRank.REFERENCE)
+        graph.replace_origin("musicbrainz", known)
+    credited = match(SAFARI, (AIR, "AIR French Band"))
+    world.write(world.hear(*plays(50, 10, credited, "Moon Safari")))
+    assert world.name_of(f"artist:{AIR}") == "Air"
+
+
+def test_an_unlinked_listen_of_an_owned_release_adds_no_album(world):
+    # A bonus track the owner's files lack, on the very release they own.
+    bonus = match(VOYAGE, (HERBIE, "Herbie Hancock"))
+    found = world.hear(
+        *plays(3, 10, bonus, "Maiden Voyage", title="Bonus"),
+        play(20, **DOLPHIN_DANCE),
+    )
+    assert albums(found) == {} and not found.graph.relationships
+    assert found.listens[f"album:{VOYAGE}"] == (4, 10, 20)
+
+
+def test_two_editions_of_one_album_stay_two_albums(world):
+    other = match(SAFARI, (HERBIE, "Herbie Hancock"))
+    owned = match(SAFARI, (HERBIE, "Herbie Hancock"), recording=DOLPHIN)
+    found = world.hear(
+        *plays(2, 10, owned, "Maiden Voyage", **DOLPHIN_DANCE),
+        *plays(3, 20, other, "Maiden Voyage", title="Bonus"),
+    )
+    assert albums(found) == {f"album:{SAFARI}": "Maiden Voyage"}
+    assert found.listens[f"album:{VOYAGE}"] == (2, 10, 11)
+    assert found.listens[f"album:{SAFARI}"] == (3, 20, 22)
+
+
+def test_an_album_only_the_notes_know_is_not_owned(world):
+    with closing(world.graph()) as graph:
+        noted = EntityFactory.create_album("Safari", id=f"album:{SAFARI}", mbid=SAFARI)
+        graph.add_entity(noted, origin="note")
+    found = world.hear(*plays(3, 10, MATCHED_SAFARI, "Moon Safari"))
+    assert albums(found) == {f"album:{SAFARI}": "Moon Safari"}
+
+
+def test_various_artists_are_an_artist_like_any_other(world):
+    various = "89ad4ac3-39f7-470e-963a-56509c546377"
+    found = world.hear(
+        *plays(3, 10, match(SAFARI, (various, "Various Artists")), "Hits")
+    )
+    assert artists(found) == {f"artist:{various}"}
+
+
+def test_an_album_bought_after_it_was_heard_leaves_the_graph(world):
+    heard_as = match(SAFARI, (AIR, "Air"), recording=mbid(24))
+    tune = {"title": "La femme d'argent", "artist": "Air"}
+    world.write(world.hear(*plays(3, 10, heard_as, "Moon Safari", **tune)))
+    # Another edition, whose release ID is not the one that was heard.
+    world.own_album(5, "Moon Safari", "Air", AIR, mbid(33))
+    world.own_track(6, 5, tune["title"], "Air", AIR, mbid(24))
+    world.sync_library()
+
+    found = world.hear()
+    assert found.listens == {
+        f"album:{mbid(33)}": (3, 10, 12),
+        f"artist:{AIR}": (3, 10, 12),
+    }
+    world.write(found)
+    with closing(world.graph()) as graph:
+        assert graph.get_entity(f"album:{SAFARI}") is None
+        assert graph.get_entity(f"artist:{AIR}") is not None
+
+
+def test_the_order_of_the_imports_does_not_matter(tmp_path):
+    listens = [
+        *plays(2, 10, MATCHED_SAFARI, "Moon Safari"),
+        *plays(2, 20, MATCHED_SAFARI, "Moon Safari (Deluxe)", title="Two"),
+        *plays(2, 30, match(SAFARI, (AIR, "AIR")), "Lune", title="Three"),
+        *plays(3, 40, match(HOMEWORK, (DAFT, "Daft Punk")), "Homework"),
+        *plays(2, 50, match(HOMEWORK, (DAFT, "Daft")), "Homework", title="Two"),
+    ]
+
+    def said(number: int) -> tuple:
+        folder = tmp_path / str(number)
+        folder.mkdir()
+        order = list(listens)
+        if number:
+            random.Random(number).shuffle(order)
+        world = World(folder)
+        found = world.hear(*order)
+        world.write(found)
+        world.store.close()
+        with closing(world.graph()) as graph:
+            return (
+                [
+                    tuple(row)
+                    for row in graph.conn.execute(
+                        "SELECT id, entity_type, name, mbid FROM entities ORDER BY id"
+                    )
+                ],
+                {i: e.name for i, e in found.graph.entities.items()},
+                set(found.graph.relationships),
+                found.graph.names,
+                found.listens,
+                found.not_placed,
+            )
+
+    first = said(0)
+    assert len(first[0]) == 4
+    assert all(said(number) == first for number in range(1, 6))
+
+
+# How much was heard
+
+
+def test_the_first_and_the_last_listen_are_found_in_any_order(world):
+    found = world.hear(
+        play(500, MATCHED_SAFARI, "Moon Safari"),
+        play(100, MATCHED_SAFARI, "Moon Safari", title="Two"),
+        play(300, MATCHED_SAFARI, "Moon Safari", title="Three"),
+    )
+    assert found.listens[f"album:{SAFARI}"] == (3, 100, 500)
+    assert found.listens[f"artist:{AIR}"] == (3, 100, 500)
+
+
+def test_an_owned_artist_heard_once_is_counted_without_entering_the_origin(world):
+    found = world.hear(play(10, match(SAFARI, (RON, "Ron Carter")), "Moon Safari"))
+    assert not found.graph.entities
+    assert found.listens == {f"artist:{RON}": (1, 10, 10)}
+
+
+def test_what_another_origin_knows_is_counted_even_heard_once(world):
+    with closing(world.graph()) as graph:
+        artist = EntityFactory.create_artist("Air", id=f"artist:{AIR}", mbid=AIR)
+        graph.add_entity(artist, origin="manual")
+    found = world.hear(play(10, MATCHED_SAFARI, "Moon Safari"))
+    assert found.listens == {f"artist:{AIR}": (1, 10, 10)}
+
+
+def test_an_empty_history_says_nothing(world):
+    found = world.hear()
+    assert not found.graph.entities
+    assert not found.graph.relationships
+    assert not found.graph.names
+    assert found.listens == {}
+    assert found.not_placed == 0
+
+
+def test_heard_only_reads(world):
+    listens = [
+        *plays(3, 10, MATCHED_SAFARI, "Moon Safari"),
+        play(20, **DOLPHIN_DANCE),
+        play(30),
+    ]
+    world.store.add(ACCOUNT, listens)
+    match_listens(world.store, world.manager.db)
+
+    def state() -> list[list[str]]:
+        with world.manager.db.connection() as conn:
+            return [list(world.store.conn.iterdump()), list(conn.iterdump())]
+
+    before, changes = state(), world.store.conn.total_changes
+    assert heard(world.store, world.manager.db).graph.entities
+    assert state() == before
+    assert world.store.conn.total_changes == changes

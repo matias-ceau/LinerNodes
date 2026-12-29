@@ -1,4 +1,5 @@
 import os
+import re
 import sqlite3
 from contextlib import closing
 
@@ -19,6 +20,12 @@ from linernodes.knowledge_graph.polite_client import ServiceError
 from linernodes.services.enrich_service import EnrichService
 from linernodes.services.sync_service import SyncService
 
+from .fake_listens import (
+    IN_2020,
+    hear,  # noqa: F401
+    match,
+    plays,
+)
 from .fake_web import Reply, web  # noqa: F401
 from .test_beets_source import library  # noqa: F401
 from .test_sync import export, home, listens, run  # noqa: F401
@@ -1172,3 +1179,240 @@ def test_the_sync_service_gives_the_people_notes(service):
     from linernodes.knowledge_graph.note_people import NotePeople
 
     assert isinstance(SyncService().note_people, NotePeople)
+
+
+# The music heard but not owned. The most heard has the highest IDs: no order is an accident.
+
+HOMEWORK, SAFARI, POSSE = map(mbid, range(20, 23))
+AIR, DAFT, SNOOP, BASSIST = map(mbid, range(30, 34))
+VARIOUS = "89ad4ac3-39f7-470e-963a-56509c546377"
+
+
+def heard_albums() -> list:
+    """Three albums the library lacks: one heard five times, two heard three times."""
+    # Herbie Hancock is on the first: the library has him already.
+    posse = match(POSSE, (SNOOP, "Snoop"), (HH, "Herbie Hancock"))
+    return [
+        *plays(5, IN_2020, posse, "Posse"),
+        *plays(3, IN_2020 + 10, match(SAFARI, (AIR, "Air")), "Moon Safari"),
+        *plays(3, IN_2020 + 20, match(HOMEWORK, (DAFT, "Daft Punk")), "Homework"),
+    ]
+
+
+def is_heard(identity: str) -> bool:
+    """Whether the listens have put that album or artist in the graph."""
+    with closing(KnowledgeGraphDB()) as graph:
+        return bool(
+            graph.conn.execute(
+                "SELECT 1 FROM entity_origins WHERE entity_id = ? AND origin = 'listenbrainz'",
+                (identity,),
+            ).fetchone()
+        )
+
+
+def posse_answer() -> dict:
+    snoop = person(SNOOP, "Snoop")
+    recording = {
+        "id": "rec2",
+        "relations": [credit(person(BASSIST, "A Bassist"), "instrument", "bass")],
+    }
+    return {
+        "id": POSSE,
+        "title": "Posse",
+        "artist-credit": [{"name": "Snoop", "artist": snoop}],
+        "media": [{"position": 1, "tracks": [{"position": 1, "recording": recording}]}],
+    }
+
+
+def questions() -> tuple:
+    """Everything `enrich` could ask or tell without `--heard`."""
+    service = EnrichService()
+    return (
+        service.pending(),
+        service.pending(credited=True),
+        service.pending(refresh=True),
+        service.status(),
+        service.status(credited=True),
+        service.report(),
+    )
+
+
+def test_heard_music_is_asked_after_the_rest_the_most_heard_first(service, hear):  # noqa: F811
+    hear(*heard_albums())
+    found = service.pending(heard=True)
+    assert found.releases == [REL, POSSE, HOMEWORK, SAFARI]
+    assert found.artists == [HH, RC, SNOOP, AIR, DAFT]
+    assert found.wikidata == [HH, RC, SNOOP, AIR, DAFT]
+
+
+def test_without_heard_nothing_more_is_asked(service, hear):  # noqa: F811
+    before = questions()
+    assert before[0].releases == [REL]
+    hear(*heard_albums())
+    assert is_heard(f"album:{POSSE}")
+    assert questions() == before
+
+
+def test_somebody_the_credits_name_is_asked_about_even_when_heard(service, hear):  # noqa: F811
+    service.run(limit=1)
+    before = questions()
+    assert GC in before[0].wikidata and GC in before[1].artists
+    hear(*plays(3, IN_2020, match(None, (GC, "George Coleman"))))
+    assert is_heard(f"artist:{GC}")
+    assert questions() == before
+
+
+def test_the_answers_about_heard_music_bring_no_question_without_heard(
+    service,
+    web,  # noqa: F811
+    hear,  # noqa: F811
+):
+    service.run()
+    before = questions()
+    hear(*heard_albums())
+    web.route.release[POSSE] = posse_answer()
+    result = EnrichService().run(heard=True, limit=1)
+    assert result.kept == 1
+    assert ("Posse", "contributor", "bass", "A Bassist") in credits()
+    # Nobody would have asked about the bassist of an album that is only heard.
+    assert questions() == before
+
+
+def test_a_run_without_heard_asks_about_no_heard_music(service, web, hear):  # noqa: F811
+    hear(*heard_albums())
+    assert is_heard(f"album:{POSSE}") and is_heard(f"artist:{SNOOP}")
+    service.run()
+    assert asked(web) == ALL
+    form = web.requests[-1][3]
+    assert HH.encode() in form
+    assert not [who for who in (AIR, DAFT, SNOOP) if who.encode() in form]
+
+
+def test_a_run_with_heard_asks_about_albums_and_artists(service, web, hear):  # noqa: F811
+    hear(*heard_albums())
+    web.route.release[POSSE] = posse_answer()
+    service.run(heard=True)
+    paths = asked(web)
+    assert [p for p in paths if p.startswith("release/")] == [
+        f"release/{key}" for key in (REL, POSSE, HOMEWORK, SAFARI)
+    ]
+    # Snoop is still to ask about once the credits of the album have named them.
+    assert [p for p in paths if p.startswith("artist/")] == [
+        f"artist/{key}" for key in (HH, RC, SNOOP, AIR, DAFT)
+    ]
+    assert DAFT.encode() in web.requests[-1][3]
+    pending = EnrichService().pending(heard=True)
+    assert pending.requests == 0
+
+
+def test_a_limit_with_heard_takes_the_most_heard_first(service, web, hear):  # noqa: F811
+    service.run()
+    before = len(asked(web))
+    hear(*heard_albums())
+    result = EnrichService().run(heard=True, limit=1)
+    assert asked(web)[before:] == [f"release/{POSSE}"]
+    assert result.requests == 1 and "1 requests" in result.stopped
+
+
+def test_status_with_heard_counts_the_heard_music_too(service, web, hear):  # noqa: F811
+    service.run()
+    hear(*heard_albums())
+    assert service.status(heard=True) == {
+        "albums": {"concerned": 4, "kept": 1, "not found": 0, "to ask": 3},
+        "artists": {"concerned": 5, "kept": 2, "not found": 0, "to ask": 3},
+        "artists on Wikidata": {
+            "concerned": 7,
+            "kept": 0,
+            "not found": 4,
+            "to ask": 3,
+        },
+    }
+
+
+def test_various_artists_are_heard_and_never_asked_about(service, hear):  # noqa: F811
+    hear(*plays(3, IN_2020, match(SAFARI, (VARIOUS, "Various Artists")), "Hits"))
+    assert is_heard(f"artist:{VARIOUS}")
+    found = service.pending(heard=True)
+    assert found.releases == [REL, SAFARI]
+    assert VARIOUS not in found.artists + found.wikidata
+
+
+def test_the_credits_of_a_heard_album_stay_after_a_sync_and_a_rebuild(
+    service,
+    web,  # noqa: F811
+    hear,  # noqa: F811
+):
+    hear(*heard_albums())
+    web.route.release[POSSE] = posse_answer()
+    service.run(heard=True)
+    web.route = None  # any request now fails the test
+    links = credits()
+    assert ("Posse", "performed_by", "", "Snoop") in links
+    assert ("Posse", "contributor", "bass", "A Bassist") in links
+    SyncService().sync()
+    assert credits() == links
+    SyncService().rebuild()
+    assert credits() == links
+
+
+def test_rebuild_counts_the_listens_of_somebody_only_the_credits_name(service, hear):  # noqa: F811
+    service.run()
+    hear(*plays(1, IN_2020, match(None, (GC, "George Coleman"))))
+
+    def rows() -> list[tuple]:
+        with closing(KnowledgeGraphDB()) as graph:
+            return [
+                tuple(row) for row in graph.conn.execute("SELECT * FROM entity_listens")
+            ]
+
+    assert rows() == [(f"artist:{GC}", 1, IN_2020, IN_2020)]
+    SyncService().rebuild()
+    assert rows() == [(f"artist:{GC}", 1, IN_2020, IN_2020)]
+
+
+def test_the_answer_about_an_album_bought_since_is_kept(
+    service,
+    web,  # noqa: F811
+    hear,  # noqa: F811
+    library,  # noqa: F811
+):
+    tune = {"title": "Bought", "artist": "Snoop"}
+    hear(*plays(3, IN_2020, match(POSSE, (SNOOP, "Snoop")), "Posse", **tune))
+    web.route.release[POSSE] = posse_answer()
+    service.run(heard=True)
+    with closing(sqlite3.connect(library)) as conn, conn:
+        conn.execute(
+            "UPDATE items SET title = 'Bought', artist = 'Snoop', artists = 'Snoop', "
+            "mb_artistids = ? WHERE id = 3",
+            (SNOOP,),
+        )
+    SyncService().sync_library()
+    hear()
+    SyncService().sync_credits()
+    with closing(KnowledgeGraphDB()) as graph:
+        assert graph.get_entity(f"album:{POSSE}") is None
+    with LookupStore() as lookups:
+        assert POSSE in lookups.keys("musicbrainz", "release", found=True)
+
+
+def test_sync_does_not_say_that_heard_albums_wait(service, hear):  # noqa: F811
+    hear(*heard_albums())
+    assert is_heard(f"album:{POSSE}")
+    assert "1 albums wait for linernodes enrich" in SyncService().sync_credits()
+
+
+def test_the_enrich_command_with_heard(service, web, hear):  # noqa: F811
+    def concerned(output: str) -> list[int]:
+        rows = [re.findall(r"\d+", x) for x in output.splitlines() if "│" in x]
+        return [int(row[0]) for row in rows if row]
+
+    before = run("enrich", "--status")
+    hear(*heard_albums())
+    assert run("enrich", "--status") == before
+    assert concerned(before) == [1, 2, 2]
+    assert concerned(run("enrich", "--status", "--heard")) == [4, 5, 5]
+    assert not web.requests
+    run("enrich", "--heard", "--limit", "2")
+    assert set(asked(web)) >= {f"release/{REL}"} and len(asked(web)) == 2
+    run("enrich", "--heard")
+    assert f"release/{POSSE}" in asked(web) and f"artist/{SNOOP}" in asked(web)
