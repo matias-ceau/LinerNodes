@@ -55,7 +55,8 @@ When several artists are known under the name and nothing above chooses, the not
 - A well-formed `mb_artistid` that the graph does not know makes the note nobody's: the name is not tried instead, the block of somebody else is the worse mistake. An empty or malformed field is as if absent.
 - Only artists count as bearers of a name. An album, a label or a tune of the same name is nobody.
 - A note named with a name that is not one of the artist's usual names (their MusicBrainz name in another script, for example) is not recognised by rule 3. The owner can add `mb_artistid`.
-- A note that had a block and whose artist is no longer found is reported as `nothing to say any more, block left as it is`.
+- A note that had a block and whose artist is no longer found is reported as `nothing to say any more, block left as it is`. When several artists could now own it, it is reported as `several artists bear this name`. A block edited by a human is reported as `edited by a human, left alone` whatever else is true of its note.
+- A people note with a malformed block but a readable header is still the artist's note: no second note is created for them.
 
 ### The block
 
@@ -81,7 +82,7 @@ Influenced by [[Bill Evans]].
 - `<title>` is the `title` of the note's header (never a field of the body), written on one line like any outside text in step 2b (no line break, `%%`, `[[` and `]]` written apart). Without a title, or when the title equals the note name, the link is `[[<note name>]]`. When the title holds `[`, `]` or `|`, the link is `[[<note name>]]` too.
 - `(<year>)` is the `year` of the note's header when it is four digits other than `0000` and `1000`, which is what the owner writes for an unknown year. Otherwise it is left out.
 - `<roles>` are the artist's musical roles on that album as step 2b words them (`guest`, `co-` and the like included), without track numbers, the role on the most tracks first, then by alphabet of the role without its qualifier (`piano, guest trumpet`), as in step 2b. `writer` comes last, once, when the artist wrote a tune of the album or is credited as a writer of it. Production roles (producer, engineer, mixing…) and what step 2b leaves out of the notes (photography, design…) are not said. Without any role the line ends after the year: no colon.
-- Lines are ordered by year, then title, then note name; the notes without a year come last. A note without a title is ordered by its name. Titles and names are compared without case nor accents (the key step 2b compares names with), then as written.
+- Lines are ordered by year, then title, then note name; the notes without a year come last. A note without a title is ordered by its name. Titles and names are compared without case nor accents (the key step 2b compares names with, which also ignores spaces and punctuation), then as written. A note is ordered by its title even when the link shows its name.
 - Two notes of one album give two lines.
 - A note whose name holds `[`, `]`, `|`, `#` or `^` cannot be linked: its line starts with the plain title instead (`- <title> (<year>): <roles>`), or with the note name when it has no title.
 
@@ -98,7 +99,7 @@ Influenced A, B.
 
 - The graph's `member_of`, `taught_by` and `influenced_by` links, read in both directions, whatever their origin. Somebody named by two origins is said once.
 - Only artists who are in the collection are named: on a noted album (artist of the album, musician or writer), or artist of an album of the library. A band the owner has no record of is not named.
-- Each name is written as step 2b writes it in the credits: a link when the credits link that artist, the same link place and the same shown name. An artist the credits do not link, such as an artist of the library without a noted album, is a link when exactly one people note is theirs (see "Whose note it is"): `[[<note name>|<shown name>]]`, or `[[<note name>]]` when both are equal. Otherwise the name is plain text.
+- Each name is written as step 2b writes it in the credits: a link when the credits link that artist, the same link place and the same shown name. An artist the credits do not link, such as an artist of the library without a noted album, is a link when exactly one people note is theirs (see "Whose note it is"): `[[<note name>|<shown name>]]`, or `[[<note name>]]` when both are equal. Otherwise the name is plain text: also when the note's name cannot be linked, or when another note of the vault bears the same name, in which case Obsidian could open either.
 - Names are in alphabetical order of the shown name, compared without case nor accents, then as written, then by ID.
 - A sentence ends with one full stop, also after a name ending with its own.
 
@@ -214,7 +215,7 @@ class NotePeople:
 
 - `SyncService.note_people` gives a `NotePeople`, as `note_credits` does.
 - Reasons used in `skipped`: `several artists bear this name`, `edited by a human, left alone`, `nothing to say any more, block left as it is`, `unreadable`, `cannot be written`, `not written`. The entries of `unreadable` and `cannot be written` read `<place>: <why>`; those of `not written` are the message of `write_note`.
-- A note edited by a human or skipped for any reason is not in `blocks`.
+- A note edited by a human or skipped for any reason is not in `blocks`. `blocks` is the plan: `apply` does not change it when a write fails.
 
 ## Edge cases
 
