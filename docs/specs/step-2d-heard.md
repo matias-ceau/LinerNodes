@@ -1,6 +1,8 @@
 # SPEC: Step 2d, the music heard but not owned
 
-Status: DRAFT written under the owner's standing go-ahead of 2026-12-29 (work on without asking where their input is not needed). No decision in it spends money or opens a new service.
+Status: DONE on 2026-12-29, merged into `main`. Written under the owner's standing go-ahead of that day (work on without asking where their input is not needed); no decision in it spends money or opens a new service.
+
+Result on the real data: 1,799 albums and 1,497 artists heard but not owned entered the graph (3,819 entities of the origin `listenbrainz`), 4,691 albums and artists have their listens counted, 5,944 listens are not placed. Two syncs give the same graph, a rebuilt database equals one brought up to date, the notes are byte for byte what they were, and `notes credits`, `notes people --create` and `enrich` without `--heard` say what they said before, also after a trial `enrich --heard` of 30 requests on a copy. `enrich --heard` was not run on the real data: it would ask about 1,787 albums and 1,541 artists.
 Date: 2026-12-29
 Previous step: `docs/specs/step-2c-people-notes.md` (done, merged into `main`).
 
