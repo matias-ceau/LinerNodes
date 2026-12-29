@@ -494,7 +494,7 @@ class EnrichService:
         if not services:
             return results
         with (
-            _uncollected(),
+            uncollected(),
             closing(KnowledgeGraphDB(self.db_path)) as graph,
             LookupStore(self.lookups_path, create=False) as lookups,
         ):
@@ -734,8 +734,8 @@ class _Names:
 
 
 @contextmanager
-def _uncollected() -> Iterator[None]:
-    """Hold off the cyclic garbage collector while large graphs are built.
+def uncollected() -> Iterator[None]:
+    """Hold off the cyclic garbage collector while large graphs are read or built.
 
     They hold no cycle, but it would go through all of them again and again.
     """

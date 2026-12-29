@@ -24,7 +24,7 @@ from ..knowledge_graph.note_people import NotePeople
 from ..knowledge_graph.notes import ORIGIN as NOTE_ORIGIN
 from ..knowledge_graph.notes import Note, ObsidianNotes
 from ..sources.source_manager import SourceManager
-from .enrich_service import EnrichService
+from .enrich_service import EnrichService, uncollected
 
 logger = logging.getLogger(__name__)
 
@@ -115,6 +115,7 @@ class SyncService:
                 results.append(StepResult(name, False, str(error)))
         return results
 
+    @uncollected()
     def sync_library(self) -> str:
         manager = SourceManager(self.config, self.library)
         if not manager.sources:
@@ -157,6 +158,7 @@ class SyncService:
         self.library.invalidate_graph_cache()
         return found
 
+    @uncollected()
     def _match_history(self, store: HistoryStore, least: int) -> dict[str, int]:
         """Link the listens to the owned tracks, then put in the graph what was heard."""
         counts = match_listens(store, self.library.db)
@@ -213,6 +215,7 @@ class SyncService:
             counts = self._match_history(store, least)
         return f"{added} listens added, {counts['listens']} in total, {counts['owned_listens']} of owned tracks"
 
+    @uncollected()
     def sync_notes(self) -> str:
         notes = self.notes
         if not notes.notes_dir.is_dir():
@@ -227,6 +230,7 @@ class SyncService:
     def enrichment(self, db_path: Path | None = None) -> EnrichService:
         return EnrichService(self.config, db_path or self.db_path, self.lookups_path)
 
+    @uncollected()
     def sync_credits(self) -> str:
         """Read the kept MusicBrainz and Wikidata answers into the graph. No request is made."""
         service = self.enrichment()
