@@ -52,6 +52,11 @@ A people note is a note whose header says `ntype: person`. Its artist is, in thi
 
 When several artists are known under the name and nothing above chooses, the note gets no block and is reported as `several artists bear this name`. When nobody is, the note is simply not concerned.
 
+- A well-formed `mb_artistid` that the graph does not know makes the note nobody's: the name is not tried instead, the block of somebody else is the worse mistake. An empty or malformed field is as if absent.
+- Only artists count as bearers of a name. An album, a label or a tune of the same name is nobody.
+- A note named with a name that is not one of the artist's usual names (their MusicBrainz name in another script, for example) is not recognised by rule 3. The owner can add `mb_artistid`.
+- A note that had a block and whose artist is no longer found is reported as `nothing to say any more, block left as it is`.
+
 ### The block
 
 Block id `collection`, sources `musicbrainz,wikidata`, with the markers of step 1.
@@ -73,12 +78,12 @@ Influenced by [[Bill Evans]].
 **Albums.** One line per album note of the collection on which the artist is an artist of the album, plays, sings, arranges or conducts, or wrote a tune. The notes concerned are the readable album notes that stand for an album (the same as in step 2b).
 
 - The line is `- [[<note name>|<title>]] (<year>): <roles>`.
-- `<title>` is the `title` of the note's header, written on one line like any outside text in step 2b (no line break, `%%`, `[[` and `]]` written apart). Without a title, or when the title equals the note name, the link is `[[<note name>]]`. When the title holds `[`, `]` or `|`, the link is `[[<note name>]]` too.
-- `(<year>)` is the `year` of the note's header when it is four digits other than `0000`. Otherwise it is left out.
-- `<roles>` are the artist's musical roles on that album as step 2b words them (`guest`, `co-` and the like included), without track numbers, the role on the most tracks first, then by alphabet. `writer` comes last, once, when the artist wrote a tune of the album or is credited as a writer of it. Production roles (producer, engineer, mixing…) and what step 2b leaves out of the notes (photography, design…) are not said. Without any role the line ends after the year: no colon.
-- Lines are ordered by year, then title, then note name; the notes without a year come last.
+- `<title>` is the `title` of the note's header (never a field of the body), written on one line like any outside text in step 2b (no line break, `%%`, `[[` and `]]` written apart). Without a title, or when the title equals the note name, the link is `[[<note name>]]`. When the title holds `[`, `]` or `|`, the link is `[[<note name>]]` too.
+- `(<year>)` is the `year` of the note's header when it is four digits other than `0000` and `1000`, which is what the owner writes for an unknown year. Otherwise it is left out.
+- `<roles>` are the artist's musical roles on that album as step 2b words them (`guest`, `co-` and the like included), without track numbers, the role on the most tracks first, then by alphabet of the role without its qualifier (`piano, guest trumpet`), as in step 2b. `writer` comes last, once, when the artist wrote a tune of the album or is credited as a writer of it. Production roles (producer, engineer, mixing…) and what step 2b leaves out of the notes (photography, design…) are not said. Without any role the line ends after the year: no colon.
+- Lines are ordered by year, then title, then note name; the notes without a year come last. A note without a title is ordered by its name. Titles and names are compared without case nor accents (the key step 2b compares names with), then as written.
 - Two notes of one album give two lines.
-- A note whose name holds `[`, `]`, `|`, `#` or `^` cannot be linked: its line starts with the plain title instead (`- <title> (<year>): <roles>`).
+- A note whose name holds `[`, `]`, `|`, `#` or `^` cannot be linked: its line starts with the plain title instead (`- <title> (<year>): <roles>`), or with the note name when it has no title.
 
 **Ties.** After a blank line, one sentence per kind, each on its own line, in this order, each only when it has somebody to name:
 
@@ -93,11 +98,11 @@ Influenced A, B.
 
 - The graph's `member_of`, `taught_by` and `influenced_by` links, read in both directions, whatever their origin. Somebody named by two origins is said once.
 - Only artists who are in the collection are named: on a noted album (artist of the album, musician or writer), or artist of an album of the library. A band the owner has no record of is not named.
-- Each name is written as step 2b writes it in the credits: a link when the credits link that artist, plain text otherwise, the same link place and the same shown name.
-- Names are in alphabetical order of the shown name, then by ID.
+- Each name is written as step 2b writes it in the credits: a link when the credits link that artist, the same link place and the same shown name. An artist the credits do not link, such as an artist of the library without a noted album, is a link when exactly one people note is theirs (see "Whose note it is"): `[[<note name>|<shown name>]]`, or `[[<note name>]]` when both are equal. Otherwise the name is plain text.
+- Names are in alphabetical order of the shown name, compared without case nor accents, then as written, then by ID.
 - A sentence ends with one full stop, also after a name ending with its own.
 
-A block with no album line has no blank line before its sentences. An artist with neither album nor tie gets no block.
+A block with no album line has one blank line between the heading and its sentences, like any block. An artist with neither album nor tie gets no block.
 
 The same graph and the same notes always give the same text.
 
@@ -111,12 +116,13 @@ The first generated block of a note turns `origin: human` into `origin: mixed`, 
 
 With `--create`, an artist gets a note when all of these hold:
 
-- the credits blocks link them (step 2b's rule), and the link place holds none of `[ ] | # ^`;
+- the credits blocks link them (step 2b's rule);
+- the link place can be the name of a file and of a link: it holds none of `[ ] | # ^ \ / : * " < > ?`, and does not start with a dot (the notes reader does not see hidden files);
+- nobody else on a noted album is known under a name that compares equal to the link place, without case, accents nor punctuation: a note for one of two homonyms would change which of them the album notes link;
 - they are on at least `--least` noted albums (default 5), counted as step 2b counts them: artist of the album, musician or writer;
 - they have a MusicBrainz ID;
 - no people note is theirs yet (see "Whose note it is");
-- no note of the vault bears the name, in or out of the notes folder, whatever the case of the letters;
-- they have a block to write.
+- no note of the vault bears the name, in or out of the notes folder, whatever the case of the letters.
 
 The note is `people/<link place>.md` in the notes folder: the name the credits already link, so the dots of Obsidian's graph become pages and no album note changes. Its text is exactly:
 
@@ -135,6 +141,8 @@ mb_artistid: <MusicBrainz ID>
 with Unix line ends and one line end after the last marker.
 
 A created note is then a people note like the others: its block is updated by `--apply`. If the owner deletes it, it comes back only when `--create` is asked again.
+
+Creating notes changes nothing in the album notes: after it, `notes credits` finds every album note up to date, and `notes check` reports the same names without a link.
 
 ### Updates
 
@@ -168,10 +176,11 @@ Skipped, several artists bear this name (2)
 Nothing written. Add --apply to write.
 ```
 
+- `--name` narrows both the blocks and the creations. A note it leaves aside still counts as existing.
 - `To create:` is shown only with `--create`. With `--apply`, the last line is `Written: N notes` (blocks written into existing notes) and, with `--create`, `Created: N notes`.
-- The exit code is 1 when a planned note could not be written or created, 0 otherwise.
+- The exit code is 1 when a planned note could not be written or created, 0 otherwise. `--least` below 1 is refused before anything is read, with the exit code of a wrong option (2).
 - `linernodes sync` writes no note. Its credits line ends with `N people notes wait for linernodes notes people` when existing people notes would be written (creations are not counted).
-- `linernodes notes check` also lists the people notes several artists could own, and the people blocks edited by a human.
+- `linernodes notes check` also lists the people notes several artists could own, under `several artists bear this name`. The people blocks edited by a human are listed with the others, under `edited AI blocks`.
 
 ### For the builder
 
@@ -195,7 +204,7 @@ class PeoplePlan:
     changes: list[PersonChange]      # ordered by place
     same: int                        # notes whose block is already right
     skipped: dict[str, list[str]]    # reason -> places
-    blocks: dict[str, str]           # place -> block text, for every note with something to say
+    blocks: dict[str, str]           # place -> block text, for every note written, created or up to date
 
 class NotePeople:
     def __init__(self, notes: ObsidianNotes, library: LinerDatabase) -> None: ...
@@ -204,18 +213,18 @@ class NotePeople:
 ```
 
 - `SyncService.note_people` gives a `NotePeople`, as `note_credits` does.
-- Reasons used in `skipped`: `several artists bear this name`, `edited by a human, left alone`, `nothing to say any more, block left as it is`, `unreadable`, `cannot be written`, `not written`.
+- Reasons used in `skipped`: `several artists bear this name`, `edited by a human, left alone`, `nothing to say any more, block left as it is`, `unreadable`, `cannot be written`, `not written`. The entries of `unreadable` and `cannot be written` read `<place>: <why>`; those of `not written` are the message of `write_note`.
+- A note edited by a human or skipped for any reason is not in `blocks`.
 
 ## Edge cases
 
-- A people note without header, or not valid UTF-8: skipped, reported as `unreadable`, as in step 2b.
+- A note of the `people` folder without header, not valid UTF-8 or with a malformed block: skipped, reported as `unreadable`. Elsewhere such a note is not this command's business, and unreadable album notes are reported by `notes credits`, not here.
 - A people note named after a band: bands are artists, the block says `Members:`.
 - Two people notes for one artist (one named, one with `mb_artistid`): both get the block.
 - The owner renames a people note: it stays the artist's note only if the credits or the name still lead to it, or if it holds `mb_artistid`. Created notes hold it, so they can be renamed freely.
 - An artist renamed by MusicBrainz: the shown name changes in the album notes; the note keeps its name and its place in the links.
 - A name that differs from a note outside the notes folder only by case: no note is created.
 - Windows line ends in an existing note: the block uses them too.
-- `--least 0` or a negative number: refused by the command.
 
 ## Done when
 
