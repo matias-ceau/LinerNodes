@@ -22,6 +22,10 @@ from .database import LinerDatabase
 if TYPE_CHECKING:
     from ...sources.base import SourceTrack
 
+# To raise when `get_graph_data_bulk` shows something else: a graph kept in the cache by
+# an earlier version is then read again.
+GRAPH_CONTENT = 2
+
 
 @dataclass
 class Artist:
@@ -383,6 +387,7 @@ class DatabaseManager:
             # Add database file modification time
             db_stat = os.stat(self.db.db_path)
             fingerprint_data = {
+                "shows": GRAPH_CONTENT,
                 "path": str(self.db.db_path),
                 "tables": dict(tables_info),
                 "db_mtime": db_stat.st_mtime,

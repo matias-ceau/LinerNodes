@@ -1341,6 +1341,16 @@ def test_search_and_the_graph_explorer_show_albums_and_not_their_groups(world):
     assert "edition_of" not in {edge["type"] for edge in drawn["edges"]}
 
 
+def test_a_graph_kept_by_an_earlier_version_is_read_again(world, monkeypatch):
+    settle()
+    library = SyncService().library
+    with monkeypatch.context() as earlier:
+        earlier.setattr("linernodes.backend.database.models.GRAPH_CONTENT", 1)
+        library.cache_graph_data({"nodes": [], "edges": []}, 5000)
+        assert library.get_cached_graph_data() is not None
+    assert library.get_cached_graph_data() is None
+
+
 def test_a_search_that_only_finds_a_group_says_there_is_nothing(world):
     keep(voyage(group(G_VOYAGE, "Quite Another Title")))
     settle()

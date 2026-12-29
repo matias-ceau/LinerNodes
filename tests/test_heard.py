@@ -987,7 +987,9 @@ ALL_SAY = ("manual", "musicbrainz", "beets", "note", "wikidata", "listenbrainz")
 @pytest.mark.parametrize("strongest", range(len(ALL_SAY)))
 def test_the_same_origin_describes_an_artist_whatever_the_order(world, strongest):
     speaking = [(origin, False) for origin in ALL_SAY[strongest:]]
-    for order in itertools.islice(itertools.permutations(speaking), 0, None, 7):
+    # Every order, or one in seven when they are hundreds.
+    step = 7 if len(speaking) > 4 else 1
+    for order in itertools.islice(itertools.permutations(speaking), 0, None, step):
         assert who_describes(world, order) == ALL_SAY[strongest]
         with closing(world.graph()) as graph:
             for origin, _ in order:
