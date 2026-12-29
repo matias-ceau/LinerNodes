@@ -10,7 +10,8 @@ import hashlib
 import json
 import re
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, fields
 from datetime import date, datetime
 from enum import IntEnum
@@ -259,14 +260,30 @@ def held_in_collection(
 ) -> dict[str, set[str]]:
     """The `held_by` of `in_collection` alone, for who needs neither links nor names."""
     held_by: dict[str, set[str]] = {}
-    for entity, origin in conn.execute(
-        "SELECT entity_id, origin FROM entity_origins o WHERE origin != :listens "
-        "AND NOT EXISTS (SELECT 1 FROM only_heard h WHERE h.origin = o.origin "
-        f"AND h.thing = o.entity_id AND h.name = '' AND {_ASIDE})",
-        {"credited": credited, "listens": LISTENS_ORIGIN},
-    ):
-        held_by.setdefault(entity, set()).add(origin)
+    for entity, origin, heard in _holders(conn, credited):
+        if not heard:
+            held_by.setdefault(entity, set()).add(origin)
     return held_by
+
+
+def _holders(
+    conn: sqlite3.Connection, credited: bool = False
+) -> Iterator[tuple[str, str, int]]:
+    """Each entity with each origin that holds it, and whether as something only heard."""
+    return _tuples(
+        conn,
+        "SELECT entity_id, origin, origin = :listens OR EXISTS (SELECT 1 FROM only_heard h "
+        "WHERE h.origin = o.origin AND h.thing = o.entity_id AND h.name = '' "
+        f"AND {_ASIDE}) FROM entity_origins o",
+        {"credited": credited, "listens": LISTENS_ORIGIN},
+    )
+
+
+def _tuples(conn: sqlite3.Connection, sql: str, params: Any = ()) -> sqlite3.Cursor:
+    """Run a query that gives plain tuples, whatever the connection gives."""
+    cursor = conn.cursor()
+    cursor.row_factory = None
+    return cursor.execute(sql, params)
 
 
 def _to_json(value: Any) -> str:
@@ -274,6 +291,8 @@ def _to_json(value: Any) -> str:
         return value.isoformat()
     raise TypeError(f"cannot store {type(value).__name__}")
 
+
+_TIMES = ("created_at", "updated_at")
 
 # As `json.dumps`, which would make a new encoder for each of the many calls.
 _dumps = json.JSONEncoder(ensure_ascii=False, default=_to_json).encode
@@ -285,6 +304,11 @@ def _extra_fields(kind: type[BaseEntity]) -> tuple[str, ...]:
     return tuple(f.name for f in fields(kind) if f.name not in _COLUMNS)
 
 
+@cache
+def _lasting_fields(kind: type[BaseEntity]) -> tuple[str, ...]:
+    return tuple(name for name in _extra_fields(kind) if name not in _TIMES)
+
+
 def _extra(entity: BaseEntity) -> dict[str, Any]:
     return {name: getattr(entity, name) for name in _extra_fields(type(entity))}
 
@@ -292,7 +316,7 @@ def _extra(entity: BaseEntity) -> dict[str, Any]:
 def _details(r: Relationship) -> tuple[str, str | None, str | None]:
     """What a link says beyond its identity, as stored."""
     return (
-        _dumps(r.attributes),
+        _dumps(r.attributes) if r.attributes else "{}",
         r.begin_date.isoformat() if r.begin_date else None,
         r.end_date.isoformat() if r.end_date else None,
     )
@@ -355,7 +379,6 @@ def _may_describe(
     return others <= {LISTENS_ORIGIN} if heard else not known
 
 
-_TIMES = ("created_at", "updated_at")
 # How the attributes of an entity start, as `_entity_row` writes them.
 _START = re.compile(r'\{"created_at": "[^"\\]*", "updated_at": "[^"\\]*", ')
 
@@ -366,15 +389,15 @@ def _entity_row(entity: BaseEntity, stored: tuple[Any, ...] | None) -> tuple[Any
     A new sync of the same facts is not an update: the times stored stay.
     """
     row = entity.id, entity.entity_type.value, entity.name, entity.mbid
-    extra = _extra(entity)
     if stored:
-        said = _dumps({k: v for k, v in extra.items() if k not in _TIMES})[1:]
+        lasting = _lasting_fields(type(entity))
+        said = _dumps({name: getattr(entity, name) for name in lasting})[1:]
         written: str = stored[4]
         if written.endswith(said) and _START.fullmatch(
             written, 0, len(written) - len(said)
         ):
             return *row, written
-    attributes = json.loads(json.dumps(extra, default=_to_json))
+    attributes = json.loads(json.dumps(_extra(entity), default=_to_json))
     if stored:
         previous = json.loads(stored[4])
         attributes["created_at"] = previous.get("created_at", attributes["created_at"])
@@ -395,9 +418,6 @@ def _strongest(names: Iterable[tuple[str, int, int]]) -> str:
 
 def _to_datetime(value: Any) -> Any:
     return datetime.fromisoformat(value) if isinstance(value, str) else value
-
-
-_ALL_ENTITIES = "SELECT id, entity_type, name, mbid, attributes FROM entities"
 
 
 class KnowledgeGraphDB:
@@ -422,10 +442,8 @@ class KnowledgeGraphDB:
 
     def add_entity(self, entity: BaseEntity, origin: str = "manual") -> bool:
         with self.conn:
-            stored = self.conn.execute(
-                f"{_ALL_ENTITIES} WHERE id = ?", (entity.id,)
-            ).fetchone()
-            self._write_entities([_entity_row(entity, stored and tuple(stored))])
+            stored = self._stored_row(entity.id or "")
+            self._write_entities([_entity_row(entity, stored)])
             self.conn.execute(
                 "INSERT OR IGNORE INTO entity_origins VALUES (?, ?)",
                 (entity.id, origin),
@@ -563,8 +581,9 @@ class KnowledgeGraphDB:
         """
         with self.conn:
             before = {
-                row[0]: tuple(row[1:])
-                for row in self.conn.execute(
+                row[0]: row[1:]
+                for row in _tuples(
+                    self.conn,
                     "SELECT id, attributes, begin_date, end_date FROM relationships WHERE origin = ?",
                     (origin,),
                 )
@@ -574,29 +593,39 @@ class KnowledgeGraphDB:
                 "DELETE FROM relationships WHERE id = ?", ((i,) for i in stale)
             )
             self._write_only_heard(origin, data)
-            holders: dict[str, set[str]] = {}
-            for identity, holder in self.conn.execute(
-                "SELECT entity_id, origin FROM entity_origins"
-            ):
-                holders.setdefault(identity, set()).add(holder)
-            held_by = held_in_collection(self.conn)
-            stored = {row[0]: tuple(row) for row in self.conn.execute(_ALL_ENTITIES)}
+            # Who holds each entity beside `origin`, whose earlier word counts no more.
+            others: dict[str, set[str]] = {}
+            collection: set[str] = set()
+            held: set[str] = set()
+            for identity, holder, heard in _holders(self.conn):
+                if holder == origin:
+                    held.add(identity)
+                    continue
+                others.setdefault(identity, set()).add(holder)
+                if not heard:
+                    collection.add(identity)
+            stored = {row[0] for row in _tuples(self.conn, "SELECT id FROM entities")}
             rows = []
+            now_ours = []
             for identity, entity in data.entities.items():
-                known = stored.get(identity)
-                # What `origin` said before counts no more.
-                if known is None or _may_describe(
-                    entity,
-                    origin,
-                    origin == LISTENS_ORIGIN or (identity, "") in data.heard,
-                    holders.get(identity, set()) - {origin},
-                    bool(held_by.get(identity, set()) - {origin}),
-                ):
-                    row = _entity_row(entity, known)
-                    if row != known:
-                        rows.append(row)
+                heard = origin == LISTENS_ORIGIN or (identity, "") in data.heard
+                if not heard:
+                    now_ours.append(identity)
+                known = None
+                if identity in stored:
+                    if not _may_describe(
+                        entity,
+                        origin,
+                        heard,
+                        others.get(identity, set()),
+                        identity in collection,
+                    ):
+                        continue
+                    known = self._stored_row(identity)
+                row = _entity_row(entity, known)
+                if row != known:
+                    rows.append(row)
             self._write_entities(rows)
-            held = {i for i, origins in holders.items() if origin in origins}
             self.conn.executemany(
                 "DELETE FROM entity_origins WHERE entity_id = ? AND origin = ?",
                 ((i, origin) for i in held - data.entities.keys()),
@@ -620,17 +649,29 @@ class KnowledgeGraphDB:
             self.conn.execute(
                 "DELETE FROM entities WHERE id NOT IN (SELECT entity_id FROM entity_origins)"
             )
+            known_elsewhere = {i for i, by in others.items() if by != {LISTENS_ORIGIN}}
+            if origin != LISTENS_ORIGIN:
+                known_elsewhere |= data.entities.keys()
             self._write_names(origin, data)
+            self._call_by_strongest_name(collection.union(now_ours), known_elsewhere)
         return {
             "added": len(data.relationships.keys() - before.keys()),
             "removed": len(stale),
         }
 
+    def _stored_row(self, identity: str) -> tuple[Any, ...] | None:
+        return _tuples(
+            self.conn,
+            "SELECT id, entity_type, name, mbid, attributes FROM entities WHERE id = ?",
+            (identity,),
+        ).fetchone()
+
     def _write_only_heard(self, origin: str, data: GraphData) -> None:
         """Replace the marks on what only the answers about heard music say."""
         before = {
             (thing, name): credited
-            for thing, name, credited in self.conn.execute(
+            for thing, name, credited in _tuples(
+                self.conn,
                 "SELECT thing, name, credited FROM only_heard WHERE origin = ?",
                 (origin,),
             )
@@ -649,13 +690,11 @@ class KnowledgeGraphDB:
         )
 
     def _write_names(self, origin: str, data: GraphData) -> None:
-        """Replace the names `origin` gives, then call each entity by its strongest name."""
-        called: dict[str, str] = {
-            row[0]: row[1] for row in self.conn.execute("SELECT id, name FROM entities")
-        }
+        """Replace the names `origin` gives."""
         before = {
             (entity, name): [rank, uses]
-            for entity, name, rank, uses in self.conn.execute(
+            for entity, name, rank, uses in _tuples(
+                self.conn,
                 "SELECT entity_id, name, rank, uses FROM entity_names WHERE origin = ?",
                 (origin,),
             )
@@ -666,48 +705,54 @@ class KnowledgeGraphDB:
         )
         self.conn.executemany(
             "INSERT OR REPLACE INTO entity_names (entity_id, name, origin, rank, uses) "
-            "VALUES (?, ?, ?, ?, ?)",
+            "SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM entities WHERE id = ?)",
             (
-                (*said, origin, *counted)
-                for said, counted in data.names.items()
-                if said[0] in called and before.get(said) != counted
+                (entity, name, origin, *counted, entity)
+                for (entity, name), counted in data.names.items()
+                if before.get((entity, name)) != counted
             ),
         )
-        # What is only heard names nobody of the collection, and the listens nobody
-        # another origin knows.
-        ours: dict[str, list[tuple[str, int, int]]] = {}
-        theirs: dict[str, list[tuple[str, int, int]]] = {}
-        listens: dict[str, list[tuple[str, int, int]]] = {}
-        for entity, name, given_by, rank, uses, heard in self.conn.execute(
+
+    def _call_by_strongest_name(
+        self, collection: AbstractSet[str], known_elsewhere: AbstractSet[str]
+    ) -> None:
+        """Give each entity the strongest of its names.
+
+        `known_elsewhere` are the entities another origin than the listens holds.
+        """
+        # (what the listens say, what others say, what others say of the collection)
+        said: dict[str, tuple[list[tuple[str, int, int]], ...]] = {}
+        for entity, name, given_by, rank, uses, heard in _tuples(
+            self.conn,
             "SELECT entity_id, name, origin, rank, uses, EXISTS (SELECT 1 FROM only_heard h "
             "WHERE h.origin = n.origin AND h.thing = n.entity_id AND h.name = n.name) "
-            "FROM entity_names n"
+            # Most entities bear the only name they ever had.
+            "FROM entity_names n WHERE entity_id IN (SELECT o.entity_id FROM entity_names o "
+            "JOIN entities e ON e.id = o.entity_id WHERE o.name != e.name)",
         ):
-            said = name, rank, uses
+            listens, theirs, ours = said.setdefault(entity, ([], [], []))
+            found = name, rank, uses
             if given_by == LISTENS_ORIGIN:
-                listens.setdefault(entity, []).append(said)
+                listens.append(found)
                 continue
-            theirs.setdefault(entity, []).append(said)
+            theirs.append(found)
             if not heard:
-                ours.setdefault(entity, []).append(said)
-        collection = held_in_collection(self.conn)
-        known_elsewhere = {
-            row[0]
-            for row in self.conn.execute(
-                "SELECT entity_id FROM entity_origins WHERE origin != ?",
-                (LISTENS_ORIGIN,),
-            )
-        }
+                ours.append(found)
         renamed = []
-        for entity, name in called.items():
-            names = ours.get(entity)
+        for entity, (listens, theirs, ours) in said.items():
+            # What is only heard names nobody of the collection, and the listens nobody
+            # another origin knows.
+            names = ours
             if entity not in collection:
-                names = theirs.get(entity, names)
+                names = theirs or ours
                 if entity not in known_elsewhere:
-                    names = listens.get(entity, names)
-            if names and (strongest := _strongest(names)) != name:
-                renamed.append((strongest, entity))
-        self.conn.executemany("UPDATE entities SET name = ? WHERE id = ?", renamed)
+                    names = listens or names
+            if names:
+                strongest = _strongest(names)
+                renamed.append((strongest, entity, strongest))
+        self.conn.executemany(
+            "UPDATE entities SET name = ? WHERE id = ? AND name != ?", renamed
+        )
 
     def replace_listens(self, listens: dict[str, tuple[int, int, int]]) -> None:
         """Replace how much each entity was heard: listens, first and last time."""
