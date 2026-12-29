@@ -85,6 +85,8 @@ linernodes history top --albums --editions   one line per release, as before thi
 - A heard album bought later: its node leaves the graph when no listen counts for it (step 2d); the group stays while a kept answer read by `sync` names it.
 - A group none of whose editions has a row in `entity_listens`: no row, and no line in `history top --albums`.
 - A group and an album with the same title: nothing tells the line of a group from the line of an album; none is needed.
+- Going back to the code of before this step with a database of this step: its `sync` removes the groups, their links and their rows, and the database is then as that code would have made it. Run that `sync` before any `database rebuild`: the old code cannot rebuild a file in which a grouped album also has a link written by hand.
+- A link `edition_of` written by hand (`add_relationship`): the groups' rows are summed again at once, as for every other writer.
 - A release group whose title differs from the title of the owned edition (`Kind of Blue` and `Kind of Blue (Legacy Edition)`): the line bears the group's title.
 
 ## Done when

@@ -16,6 +16,7 @@ from linernodes.knowledge_graph.graph_db import (
     KnowledgeGraphDB,
     entity_id,
     in_collection,
+    make_relationship,
 )
 from linernodes.knowledge_graph.lookups import LookupStore
 from linernodes.knowledge_graph.models import EntityType, RelationshipType
@@ -1273,3 +1274,55 @@ def test_groups_bring_no_request_with_any_option(service, web, hear):
     pending = EnrichService().pending(heard=True, credited=True)
     assert pending.requests == 0
     assert not [i for i in (G_VOYAGE, G_SAFARI) if any(i in p for p in web.paths)]
+
+
+# Found by the review: right, and untested
+
+
+def test_of_three_answers_the_one_fetched_last_describes_whatever_their_order(world):
+    for release, title, at in (
+        (mbid(20), "old", 100),
+        (mbid(21), "new", 300),
+        (mbid(22), "middle", 200),
+    ):
+        keep(safari(group(title=title), release), at=at)
+        remember(*hear_safari(3, IN_2020 + at, release))
+    settle()
+    assert set(groups().values()) == {"new"}
+
+
+def test_several_heard_answers_do_not_describe_the_collection_either(world):
+    keep(voyage(group(G_VOYAGE, "Owned")), at=100)
+    for release, at in ((mbid(20), 200), (mbid(21), 300)):
+        keep(voyage(group(G_VOYAGE, "Heard"), release), at=at)
+        remember(*hear_voyage(3, IN_2020 + at, release))
+    settle()
+    assert set(groups().values()) == {"Owned"}
+
+
+def test_the_groups_change_nothing_in_who_describes_an_artist(world):
+    # As before this step: of two answers that describe an artist differently, the first by ID.
+    for release, said, at in ((SAFARI, "first", 100), (SAFARI_2, "second", 200)):
+        keep(
+            answer(release, "Moon Safari", {**AIR_PERSON, "disambiguation": said}),
+            at=at,
+        )
+        remember(*hear_safari(3, IN_2020 + at, release))
+    settle()
+    with closing(KnowledgeGraphDB()) as graph:
+        assert graph.get_entity(f"artist:{AIR}").disambiguation == "first"
+
+
+def test_a_link_added_by_hand_is_counted_at_once(world):
+    keep(safari())
+    remember(*hear_safari(3, IN_2020), *hear_safari(4, IN_2023, SAFARI_2))
+    settle()
+    whole = f"release_group:{G_SAFARI}"
+    assert group_rows()[G_SAFARI][0] == 3
+    with closing(KnowledgeGraphDB()) as graph:
+        graph.add_relationship(
+            make_relationship(
+                f"album:{SAFARI_2}", whole, RelationshipType.EDITION_OF, "manual"
+            )
+        )
+    assert group_rows()[G_SAFARI] == (7, IN_2020, IN_2023 + 3)

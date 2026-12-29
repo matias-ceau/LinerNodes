@@ -537,6 +537,8 @@ class KnowledgeGraphDB:
                     for end in (relationship.source_id, relationship.target_id)
                 ],
             )
+            if relationship.relationship_type is RelationshipType.EDITION_OF:
+                self._sum_editions()
         return True
 
     def _write_relationships(self, relationships: Iterable[Relationship]) -> None:
