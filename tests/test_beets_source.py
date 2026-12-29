@@ -4,7 +4,7 @@ import pytest
 
 from linernodes.backend.database.models import DatabaseManager
 from linernodes.config.config_manager import ConfigManager
-from linernodes.knowledge_graph.graph_db import KnowledgeGraphDB
+from linernodes.knowledge_graph.graph_db import KnowledgeGraphDB, NameRank
 from linernodes.sources.beets_source import _ALBUM_COLUMNS, _ITEM_COLUMNS, BeetsSource
 from linernodes.sources.source_manager import SourceManager
 
@@ -291,3 +291,42 @@ def test_two_sources_of_one_type_are_refused(library):
     config.config["sources"] = {"beets": {"main": source, "other": source}}
     manager = SourceManager(config, DatabaseManager())
     assert "only one beets source" in manager.sync_source("beets_main")["error"]
+
+
+def test_the_library_says_how_it_most_often_calls_an_artist(library):
+    conn = sqlite3.connect(library)
+    add(
+        conn,
+        "items",
+        id=9,
+        album_id=1,
+        path=b"/m/9.flac",
+        title="Duo",
+        artist="Herbie",
+        artists="Herbie",
+        mb_artistids="hh",
+        mb_trackid="r9",
+        mb_releasetrackid="rt9",
+    )
+    conn.commit()
+    conn.close()
+    names = BeetsSource("beets_main", {"library": str(library)}).graph_data().names
+    assert names["artist:hh", "Herbie Hancock"][0] == NameRank.LIBRARY
+    assert names["artist:hh", "Herbie"] == [NameRank.ALSO, 1]
+    # How often the library says a name is what chooses between two of them.
+    assert names["artist:hh", "Herbie Hancock"][1] > 1
+    assert names["artist:rc", "Ron Carter"][0] == NameRank.LIBRARY
+    # Somebody without an ID is their name: there is nothing to choose.
+    assert not [key for key in names if key[0].startswith("artist:name:")]
+
+
+def test_a_name_in_another_script_does_not_stand_before_a_readable_one(library):
+    conn = sqlite3.connect(library)
+    conn.execute("UPDATE albums SET albumartist = '吉村弘'")
+    conn.execute(
+        "UPDATE items SET artist = '吉村弘', artists = '吉村弘', mb_artistids = 'hh'"
+    )
+    conn.commit()
+    conn.close()
+    names = BeetsSource("beets_main", {"library": str(library)}).graph_data().names
+    assert names["artist:hh", "吉村弘"][0] == NameRank.ALSO

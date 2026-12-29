@@ -2,13 +2,18 @@
 
 import sqlite3
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from itertools import combinations
 from os import fsdecode
 from pathlib import Path
 from typing import Any
 
-from ..knowledge_graph.graph_db import GraphData, entity_id, make_relationship
+from ..knowledge_graph.graph_db import (
+    GraphData,
+    NameRank,
+    entity_id,
+    make_relationship,
+)
 from ..knowledge_graph.models import (
     Album,
     Artist,
@@ -17,7 +22,7 @@ from ..knowledge_graph.models import (
     Label,
     RelationshipType,
 )
-from ..text import normalize_name
+from ..text import is_latin, normalize_name
 from .base import LocalSource, SourceTrack, source_registry
 
 ORIGIN = "beets"
@@ -213,6 +218,15 @@ class BeetsSource(LocalSource):
                 for name in split_values(row[column]):
                     person = artist(name, artists.only_id(name))
                     link(release, person, RelationshipType.CONTRIBUTOR, release, role)
+        for mbid, names in artists.names():
+            identity = entity_id(EntityType.ARTIST, "", mbid)
+            if identity in data.entities:
+                usual = artists.name(mbid)
+                for name, uses in names.items():
+                    # A name in another script is kept, but a readable one comes first.
+                    chosen = name == usual and is_latin(name)
+                    rank = NameRank.LIBRARY if chosen else NameRank.ALSO
+                    data.name(identity, name, rank, uses)
         return data
 
 
@@ -233,6 +247,10 @@ class _ArtistIndex:
                         self._ids.setdefault(normalize_name(artist), set()).add(
                             identifier
                         )
+
+    def names(self) -> Iterable[tuple[str, Counter[str]]]:
+        """Each artist ID with the names the library uses for it."""
+        return self._names.items()
 
     def name(self, mbid: str) -> str | None:
         names = self._names.get(mbid)

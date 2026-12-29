@@ -27,6 +27,17 @@ def normalize_name(name: str) -> str:
     return key or re.sub(r"\s+", "", name.casefold())
 
 
+def is_latin(name: str) -> bool:
+    """Whether a name can be read by somebody who reads the Latin alphabet."""
+    return all(unicodedata.name(c, "").startswith("LATIN") for c in name if c.isalpha())
+
+
+def turned_sort_name(sort_name: str) -> str:
+    """Read a sort name the way it is said: "Takada, Midori" is Midori Takada."""
+    parts = sort_name.split(", ")
+    return f"{parts[1]} {parts[0]}".strip() if len(parts) == 2 else sort_name.strip()
+
+
 def normalize_title(title: str) -> str:
     """Like normalize_name, ignoring guest credits and remaster mentions."""
     stripped = _DASHED.sub("", _BRACKETED.sub("", title))

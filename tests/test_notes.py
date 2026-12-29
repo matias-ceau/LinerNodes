@@ -4,7 +4,8 @@ import os
 import pytest
 
 from linernodes.backend.database.models import DatabaseManager
-from linernodes.knowledge_graph.graph_db import KnowledgeGraphDB
+from linernodes.knowledge_graph.graph_db import GraphData, KnowledgeGraphDB, NameRank
+from linernodes.knowledge_graph.models import EntityFactory
 from linernodes.knowledge_graph.notes import (
     NoteError,
     ObsidianNotes,
@@ -328,3 +329,56 @@ def test_record_keeps_the_original_state(notes, vault):
     imported(notes)
     digest = hashlib.sha256((vault[0] / "Ron Carter.md").read_bytes()).hexdigest()
     assert digest in notes.record.read_text()
+
+
+# Names
+
+
+def test_the_notes_name_nobody(notes, library):
+    # A link is a file name, often without accents: it is not how an artist is called.
+    db = library(album="Other")
+    imported(notes)
+    assert not notes.graph_data(db).names
+
+
+def test_a_link_finds_its_artist_under_any_usual_name(notes, library):
+    db = library(album="Other")
+    imported(notes)
+    graph = KnowledgeGraphDB(db.db_path)
+    known = GraphData()
+    carter = known.add_entity(
+        EntityFactory.create_artist("Ronald Carter", id="artist:rc", mbid="rc")
+    )
+    known.name(carter, "Ronald Carter", NameRank.REFERENCE)
+    known.name(carter, "Ron Carter", NameRank.LIBRARY)
+    graph.replace_origin("musicbrainz", known)
+
+    graph.replace_origin("note", notes.graph_data(db))
+    assert graph.get_entity("artist:name:roncarter") is None
+    assert graph.get_entity(carter).name == "Ronald Carter"
+    assert "contributor" in {
+        r.relationship_type.value for r in graph.get_relationships(carter)
+    }
+    # Read again, the notes say the same.
+    assert graph.replace_origin("note", notes.graph_data(db)) == {
+        "added": 0,
+        "removed": 0,
+    }
+
+
+def test_how_one_record_credited_somebody_finds_nobody(notes, library):
+    # A wrong tag on one track must not hand the owner's link to somebody else.
+    db = library(album="Other")
+    imported(notes)
+    graph = KnowledgeGraphDB(db.db_path)
+    known = GraphData()
+    other = known.add_entity(
+        EntityFactory.create_artist("Somebody Else", id="artist:se", mbid="se")
+    )
+    known.name(other, "Somebody Else", NameRank.REFERENCE)
+    known.name(other, "Ron Carter", NameRank.ALSO)
+    graph.replace_origin("musicbrainz", known)
+
+    graph.replace_origin("note", notes.graph_data(db))
+    assert graph.get_entity("artist:name:roncarter") is not None
+    assert not graph.get_relationships(other)

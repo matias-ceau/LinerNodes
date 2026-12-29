@@ -12,6 +12,7 @@ import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass, field, fields
 from datetime import date, datetime
+from enum import IntEnum
 from pathlib import Path
 from typing import Any
 
@@ -55,12 +56,26 @@ CREATE TABLE IF NOT EXISTS relationships (
     end_date TEXT,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS entity_names (
+    entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    rank INTEGER NOT NULL,
+    uses INTEGER NOT NULL,
+    PRIMARY KEY (entity_id, name, origin)
+) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_entities_type ON entities(entity_type);
 CREATE INDEX IF NOT EXISTS idx_entities_mbid ON entities(mbid);
 CREATE INDEX IF NOT EXISTS idx_relationships_source ON relationships(source_id);
 CREATE INDEX IF NOT EXISTS idx_relationships_target ON relationships(target_id);
 CREATE INDEX IF NOT EXISTS idx_relationships_origin ON relationships(origin);
 """
+
+NAMES_TABLE = next(
+    f"{statement};"
+    for statement in GRAPH_SCHEMA.split(";")
+    if "entity_names" in statement
+)
 
 _CLASSES: dict[EntityType, type[BaseEntity]] = {
     EntityType.ALBUM: Album,
@@ -80,6 +95,15 @@ _DATES = {
     "birth_date",
     "death_date",
 }
+
+
+class NameRank(IntEnum):
+    """How much a name counts when an artist is known under several. The lowest wins."""
+
+    REFERENCE = 1  # MusicBrainz's own name for the artist
+    LIBRARY = 2  # what the library most often calls them
+    DERIVED = 3  # worked out from a sort name
+    ALSO = 4  # how one record credited them
 
 
 def entity_id(entity_type: EntityType, name: str, mbid: str | None = None) -> str:
@@ -120,6 +144,14 @@ class GraphData:
 
     entities: dict[str, BaseEntity] = field(default_factory=dict)
     relationships: dict[str, Relationship] = field(default_factory=dict)
+    # (entity, name) -> [rank, uses]
+    names: dict[tuple[str, str], list[int]] = field(default_factory=dict)
+
+    def name(self, entity_id: str, name: str, rank: NameRank, uses: int = 1) -> None:
+        """Record that an entity is called `name`. It will bear its strongest name."""
+        known = self.names.setdefault((entity_id, name), [int(rank), 0])
+        known[0] = min(known[0], int(rank))
+        known[1] += uses
 
     def add_entity(self, entity: BaseEntity) -> str:
         assert entity.id is not None
@@ -168,6 +200,8 @@ def check_storable(data: GraphData) -> None:
         text(json.dumps(extra, default=_to_json, ensure_ascii=False))
         for value in (entity.id, entity.name, entity.mbid or ""):
             text(value)
+    for _, name in data.names:
+        text(name)
     for link in data.relationships.values():
         for value in (link.id, link.source_id, link.target_id, link.role):
             text(value)
@@ -400,10 +434,39 @@ class KnowledgeGraphDB:
             self.conn.execute(
                 "DELETE FROM entities WHERE id NOT IN (SELECT entity_id FROM entity_origins)"
             )
+            self._write_names(origin, data)
         return {
             "added": len(data.relationships.keys() - before.keys()),
             "removed": len(stale),
         }
+
+    def _write_names(self, origin: str, data: GraphData) -> None:
+        """Replace the names `origin` gives, then call each entity by its strongest name."""
+        self.conn.execute("DELETE FROM entity_names WHERE origin = ?", (origin,))
+        self.conn.executemany(
+            "INSERT INTO entity_names (entity_id, name, origin, rank, uses) "
+            "SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM entities WHERE id = ?)",
+            (
+                (entity, name, origin, rank, uses, entity)
+                for (entity, name), (rank, uses) in data.names.items()
+            ),
+        )
+        self.conn.execute(
+            "UPDATE entities SET name = ("
+            "SELECT name FROM entity_names WHERE entity_id = entities.id "
+            "GROUP BY name ORDER BY MIN(rank), SUM(uses) DESC, name LIMIT 1) "
+            "WHERE id IN (SELECT entity_id FROM entity_names)"
+        )
+
+    def names(self, without: str | None = None) -> dict[str, set[str]]:
+        """Every name recorded for each entity, leaving out what one origin says."""
+        found: dict[str, set[str]] = {}
+        for entity, name in self.conn.execute(
+            "SELECT entity_id, name FROM entity_names WHERE origin IS NOT ?",
+            (without,),
+        ):
+            found.setdefault(entity, set()).add(name)
+        return found
 
     def _only_from(self, entity_id: str | None, origin: str) -> bool:
         row = self.conn.execute(
@@ -431,7 +494,17 @@ class KnowledgeGraphDB:
                         entity = self.get_entity(end)
                         if entity:
                             data.add_entity(entity)
+        self._export_names(origin, data)
         return data
+
+    def _export_names(self, origin: str, data: GraphData) -> None:
+        """Add to `data` the names `origin` gives to the entities it holds."""
+        for entity, name, rank, uses in self.conn.execute(
+            "SELECT entity_id, name, rank, uses FROM entity_names WHERE origin = ?",
+            (origin,),
+        ):
+            if entity in data.entities:
+                data.names[entity, name] = [rank, uses]
 
     def export_origins(self, excluded: Iterable[str]) -> dict[str, GraphData]:
         """Return the contribution of every origin not listed in `excluded`."""
@@ -457,4 +530,6 @@ class KnowledgeGraphDB:
                         entity = self.get_entity(end)
                         if entity:
                             data.add_entity(entity)
+        for origin, data in exported.items():
+            self._export_names(origin, data)
         return exported
