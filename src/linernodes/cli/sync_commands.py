@@ -109,6 +109,11 @@ def history_stats() -> None:
 
 @history.command("top")
 @click.option("--albums", is_flag=True, help="Show albums instead of artists.")
+@click.option(
+    "--editions",
+    is_flag=True,
+    help="With --albums, show each edition of an album on its own line.",
+)
 @click.option("--not-owned", is_flag=True, help="Only what the library does not hold.")
 @click.option(
     "--limit",
@@ -117,17 +122,24 @@ def history_stats() -> None:
     show_default=True,
     help="Lines shown.",
 )
-def history_top(albums: bool, not_owned: bool, limit: int) -> None:
+def history_top(albums: bool, editions: bool, not_owned: bool, limit: int) -> None:
     """Show the most heard artists, or albums."""
     from ..history.heard import owned_ids
 
-    kinds = ("album", "album") if albums else ("artist", "person")
+    if editions and not albums:
+        raise click.UsageError("--editions only goes with --albums")
+    kinds = ("artist", "person")
+    if albums:
+        kinds = ("album", "album" if editions else "release_group")
     with _clear_errors(), SyncService().library.db.connection() as conn:
         rows = conn.execute(
             "SELECT e.id, e.name, l.listens, l.first_at, l.last_at "
             "FROM entity_listens l JOIN entities e ON e.id = l.entity_id "
-            "WHERE e.entity_type IN (?, ?) ORDER BY l.listens DESC, e.name, e.id",
-            kinds,
+            "WHERE e.entity_type IN (?, ?) AND (? OR NOT EXISTS (SELECT 1 "
+            # An album that has a release group is shown through it.
+            "FROM relationships WHERE source_id = e.id AND relationship_type = 'edition_of')) "
+            "ORDER BY l.listens DESC, e.name, e.id",
+            (*kinds, editions),
         ).fetchall()
         owned = owned_ids(conn)
     if not rows:

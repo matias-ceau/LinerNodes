@@ -178,6 +178,9 @@ class GraphData:
     heard: dict[tuple[str, str], bool] = field(default_factory=dict)
     # Entities described on purpose, not only named in passing. See `absorb`.
     described: set[str] = field(default_factory=set)
+    # Entities the latest answer describes, name included -> when it was fetched, and its
+    # key. What is not dated, or not any more, keeps its description. See `absorb`.
+    dated: dict[str, tuple[int, str]] = field(default_factory=dict)
 
     def name(self, entity_id: str, name: str, rank: NameRank, uses: int = 1) -> None:
         """Record that an entity is called `name`. It will bear its strongest name."""
@@ -198,8 +201,15 @@ class GraphData:
         """Add all that `other` holds, as if it had been written here in the first place.
 
         What is already here stays, but for the entities `other` describes on purpose:
-        of those, only the name stays. `other` must not be used afterwards.
+        of those, only the name stays. Of two dated descriptions the latest stays, whole.
+        `other` must not be used afterwards.
         """
+        for identity, fetched in other.dated.items():
+            if identity not in self.entities:
+                self.dated[identity] = fetched
+            elif identity in self.dated and self.dated[identity] < fetched:
+                self.dated[identity] = fetched
+                self.entities[identity] = other.entities[identity]
         for identity, entity in other.entities.items():
             known = self.entities.setdefault(identity, entity)
             if known is not entity and identity in other.described:
@@ -226,6 +236,9 @@ class InCollection:
     def __contains__(self, entity: object) -> bool:
         return entity in self.held_by
 
+
+# The identities of the release groups, for GLOB.
+_GROUPS = f"{EntityType.RELEASE_GROUP.value}:*"
 
 # Which marks, under the name `h`, say that a thing is only heard.
 _ASIDE = "NOT (h.credited AND :credited)"
@@ -524,6 +537,8 @@ class KnowledgeGraphDB:
                     for end in (relationship.source_id, relationship.target_id)
                 ],
             )
+            if relationship.relationship_type is RelationshipType.EDITION_OF:
+                self._sum_editions()
         return True
 
     def _write_relationships(self, relationships: Iterable[Relationship]) -> None:
@@ -664,6 +679,7 @@ class KnowledgeGraphDB:
                 known_elsewhere |= data.entities.keys()
             self._write_names(origin, data)
             self._call_by_strongest_name(collection.union(now_ours), known_elsewhere)
+            self._sum_editions()
         return {
             "added": len(data.relationships.keys() - before.keys()),
             "removed": len(stale),
@@ -765,16 +781,57 @@ class KnowledgeGraphDB:
         )
 
     def replace_listens(self, listens: dict[str, tuple[int, int, int]]) -> None:
-        """Replace how much each entity was heard: listens, first and last time."""
+        """Replace how much each album and artist was heard: listens, first and last time."""
         rows = [(entity, *found) for entity, found in sorted(listens.items())]
         with self.conn:
-            stored = self.conn.execute("SELECT * FROM entity_listens ORDER BY rowid")
-            if list(map(tuple, stored)) == rows:
-                return
-            self.conn.execute("DELETE FROM entity_listens")
-            self.conn.executemany(
-                "INSERT INTO entity_listens VALUES (?, ?, ?, ?)", rows
+            stored = _tuples(
+                self.conn,
+                "SELECT * FROM entity_listens WHERE entity_id NOT GLOB ? ORDER BY rowid",
+                (_GROUPS,),
             )
+            if stored.fetchall() != rows:
+                self.conn.execute(
+                    "DELETE FROM entity_listens WHERE entity_id NOT GLOB ?", (_GROUPS,)
+                )
+                self.conn.executemany(
+                    "INSERT INTO entity_listens VALUES (?, ?, ?, ?)", rows
+                )
+            self._sum_editions()
+
+    def _sum_editions(self) -> None:
+        """Give each release group the listens of its editions together.
+
+        They follow from the rows of the albums and from the links `edition_of`: whatever
+        writes either calls this in the same transaction.
+        """
+        rows = _tuples(
+            self.conn,
+            "SELECT e.release_group, SUM(l.listens), MIN(l.first_at), MAX(l.last_at) FROM "
+            # DISTINCT: two links that say the same do not count an album twice.
+            # CROSS JOIN: the groups are few, the links of all kinds are many.
+            "(SELECT DISTINCT g.id AS release_group, r.source_id AS album "
+            "FROM entities g CROSS JOIN relationships r ON r.target_id = g.id "
+            "WHERE g.entity_type = ? AND r.relationship_type = ?) e "
+            "JOIN entity_listens l ON l.entity_id = e.album GROUP BY e.release_group",
+            (EntityType.RELEASE_GROUP.value, RelationshipType.EDITION_OF.value),
+        )
+        found = {row[0]: row for row in rows}
+        stored = {
+            row[0]: row
+            for row in _tuples(
+                self.conn,
+                "SELECT * FROM entity_listens WHERE entity_id GLOB ?",
+                (_GROUPS,),
+            )
+        }
+        self.conn.executemany(
+            "DELETE FROM entity_listens WHERE entity_id = ?",
+            ((group,) for group in stored.keys() - found.keys()),
+        )
+        self.conn.executemany(
+            "INSERT OR REPLACE INTO entity_listens VALUES (?, ?, ?, ?)",
+            (row for group, row in found.items() if stored.get(group) != row),
+        )
 
     def names(self, without: str | None = None) -> dict[str, set[str]]:
         """Every name recorded for each entity, leaving out what one origin says."""

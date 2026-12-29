@@ -257,7 +257,8 @@ linernodes history import FILE.zip   # past listens, from a ListenBrainz export
 linernodes history sync              # recent listens
 linernodes history stats             # what the history holds, and the listens not placed
 linernodes history top               # the 20 most heard artists; --limit 50 shows more
-linernodes history top --albums      # the 20 most heard albums
+linernodes history top --albums      # the 20 most heard albums, their editions together
+linernodes history top --albums --editions   # one line per edition
 linernodes history top --not-owned   # only what the library does not hold
 linernodes notes import [--apply]    # first copy of the notes
 linernodes notes check               # malformed notes, conflicts, albums not in the library

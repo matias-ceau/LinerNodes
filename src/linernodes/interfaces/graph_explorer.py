@@ -371,7 +371,7 @@ class MusicGraphExplorer:
                 st.write(f"Found {len(matches)} matches:")
                 for node in matches[:20]:  # Show first 20 matches for large datasets
                     node_type = node["type"]
-                    color = self.entity_colors[node_type]
+                    color = self.entity_colors.get(node_type, "#888888")
                     st.write(
                         f"<div style='background: {color}20; padding: 5px; margin: 2px; border-radius: 3px;'>"
                         f"<strong>{node['name']}</strong> ({node_type})"

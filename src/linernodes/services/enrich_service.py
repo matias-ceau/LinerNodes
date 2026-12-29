@@ -39,7 +39,7 @@ from ..knowledge_graph.graph_db import (
     in_collection,
 )
 from ..knowledge_graph.lookups import Answer, LookupStore, default_lookups_path
-from ..knowledge_graph.models import Album, RelationshipType
+from ..knowledge_graph.models import Album, EntityType, RelationshipType
 from ..knowledge_graph.musicbrainz_credits import (
     ORIGIN as MUSICBRAINZ,
 )
@@ -517,6 +517,7 @@ class EnrichService:
         answers = self._library_answers(service, conn, lookups, data, known)
         for answer, build in answers:
             _read(answer, build, data)
+        data.dated.clear()  # what is only heard does not describe the collection anew
         for credited, answers in self._heard_answers(
             service, conn, lookups, data, known
         ):
@@ -783,6 +784,12 @@ def _read(answer: Answer, build: _Build, data: GraphData) -> bool:
         trial = GraphData()  # so that nothing is half read
         build(answer.key, found, trial)
         check_storable(trial)
+        # The answers describe a group each in passing: the one fetched last is right.
+        trial.dated = {
+            identity: (answer.fetched_at, answer.key)
+            for identity, entity in trial.entities.items()
+            if entity.entity_type is EntityType.RELEASE_GROUP
+        }
     except _UNREADABLE as error:
         logger.info(
             "kept answer %s %s %s cannot be read: %r",

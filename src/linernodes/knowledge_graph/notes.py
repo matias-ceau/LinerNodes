@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..backend.database.database import LinerDatabase, default_db_path
-from ..text import normalize_name, normalize_title, same_name_key
+from ..text import is_utf8, normalize_name, normalize_title, same_name_key
 from .graph_db import (
     GraphData,
     NameRank,
@@ -82,15 +82,6 @@ def block_hash(text: str) -> str:
 def well_formed_mbid(text: str) -> str | None:
     found = _MBID.fullmatch(text.lower())
     return found[0] if found else None
-
-
-def is_utf8(name: str) -> bool:
-    """Whether the name of a file is text. Python keeps the bytes that are not as surrogates."""
-    try:
-        name.encode()
-    except UnicodeEncodeError:
-        return False
-    return True
 
 
 @dataclass
