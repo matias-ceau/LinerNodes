@@ -1,0 +1,177 @@
+"""Choose what comes next: known or new, by which kind of link, through whom, which track."""
+
+from __future__ import annotations
+
+import math
+import random
+import time
+from collections import defaultdict
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+
+from .shelf import Link, Shelf, Track
+from .store import RadioStore
+
+DAY = 86_400
+WEIGHTS = {"tune": 4.0, "musician": 6.0, "tie": 4.0, "writer": 2.0, "genre": 3.0}
+ARTIST_GAP = 5  # tracks before the same artist comes back
+AGAIN_AFTER = 14 * DAY  # before the radio plays a recording again
+FAVOURITE, FORGOTTEN = 5, 180 * DAY  # heard so often, and not for so long
+
+
+@dataclass(frozen=True)
+class Choice:
+    track: Track
+    kind: str  # of the link, "start" or "favourite" without one
+    why: str
+
+
+class NothingToPlay(RuntimeError):
+    """No track is left that the options allow."""
+
+
+class Chooser:
+    def __init__(
+        self,
+        shelf: Shelf,
+        store: RadioStore | None = None,
+        *,
+        explore: float = 0.4,
+        among: Iterable[Track] | None = None,
+        rng: random.Random | None = None,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.shelf, self.store, self.explore = shelf, store, explore
+        self.among = set(shelf.tracks if among is None else among)
+        self.rng, self.clock = rng or random.Random(), clock
+        self.chosen: list[Track] = []
+        self._songs: set[tuple[str, str]] = set()
+        self._recordings: set[str] = set()
+        self._opinions: dict[str, str] = {}
+        self._skips: dict[str, int] = {}
+        self._recent: set[str] = set()
+
+    def first(self, tracks: list[Track] | None = None) -> Choice:
+        """A favourite, or one of the tracks asked for."""
+        self._read_store()
+        if tracks is None:
+            return self._favourite("start", "To start with, one of yours.")
+        allowed = [t for t in tracks if t in self.among]
+        open_ = self._open(allowed, gap=False) or self._open(
+            allowed, gap=False, again=True
+        )
+        if not open_:
+            raise NothingToPlay("nothing by that name can be played")
+        return self._take(self._draw(open_), "start", "To start with, as you asked.")
+
+    def after(self, before: Track) -> Choice:
+        """What follows a track."""
+        self._read_store()
+        new = self.rng.random() < self.explore
+        links = list(self.shelf.links(before))
+        strong = [link for link in links if link.kind != "genre"]
+        # What the owner knows best is often what has the fewest credits. Half of the time,
+        # a true link counts more than having the wanted sort.
+        if self.rng.random() < 0.5:
+            for wanted in (new, not new):
+                found = self._follow(
+                    before, strong, lambda t, w=wanted: t.known != w, False
+                )
+                if found:
+                    return self._followed(before, *found)
+        for again in (False, True):
+            for wanted in (new, not new):
+                found = self._follow(
+                    before, links, lambda t, w=wanted: t.known != w, again
+                )
+                if found:
+                    return self._followed(before, *found)
+        return self._favourite(
+            "favourite", "Nothing leads on from there: one of yours."
+        )
+
+    def _followed(self, before: Track, link: Link, track: Track) -> Choice:
+        return self._take(track, link.kind, self.shelf.why(link, before, track))
+
+    def _follow(
+        self,
+        before: Track,
+        links: list[Link],
+        wanted: Callable[[Track], bool],
+        again: bool,
+    ) -> tuple[Link, Track] | None:
+        kinds: dict[str, list[tuple[Link, list[Track]]]] = defaultdict(list)
+        for link in links:
+            tracks = [t for t in self._open(link.tracks, again=again) if wanted(t)]
+            if tracks:
+                kinds[link.kind].append((link, tracks))
+        if not kinds:
+            return None
+        names = sorted(kinds)
+        kind = self.rng.choices(names, [WEIGHTS[k] for k in names])[0]
+        ways = kinds[kind]
+        link, tracks = self.rng.choices(ways, [way.weight for way, _ in ways])[0]
+        if kind == "genre" and before.year:
+            # Jazz of 1959 is closer to jazz of 1962 than to jazz of 2015.
+            near = [t for t in tracks if t.year and abs(t.year - before.year) <= 12]
+            tracks = near or tracks
+        return link, self._draw(tracks)
+
+    def _favourite(self, kind: str, why: str) -> Choice:
+        everything = sorted(self.among, key=lambda t: t.path)
+        for gap, again in ((True, False), (True, True), (False, True)):
+            tracks = self._open(everything, gap=gap, again=again)
+            if tracks:
+                known = [t for t in tracks if t.known]
+                return self._take(self._draw(known or tracks), kind, why)
+        raise NothingToPlay("nothing is left to play")
+
+    def _open(
+        self, tracks: Iterable[Track], *, gap: bool = True, again: bool = False
+    ) -> list[Track]:
+        """Those of the tracks that may be chosen now."""
+        last = self.chosen[-ARTIST_GAP:] if gap else []
+        artists = {a for t in last for a in t.artists}
+        names = {t.song[0] for t in last}
+        return [
+            t
+            for t in tracks
+            if t in self.among
+            and t.recording not in self._recordings
+            and self._opinions.get(t.recording) != "ban"
+            and (again or t.recording not in self._recent)
+            and not t.artists & artists
+            and t.song[0] not in names
+            and t.song not in self._songs
+        ]
+
+    def _draw(self, tracks: list[Track]) -> Track:
+        return self.rng.choices(tracks, [self._weight(t) for t in tracks])[0]
+
+    def _weight(self, track: Track) -> float:
+        now = self.clock()
+        weight = 1.0
+        if track.known:
+            weight = math.log2(1 + track.heard)
+            if track.heard >= FAVOURITE and now - track.last_at >= FORGOTTEN:
+                weight *= 3
+        if track.last_at and now - track.last_at < 3 * DAY:
+            weight /= 10
+        if self._opinions.get(track.recording) == "like":
+            weight *= 3
+        return weight * 0.5 ** min(self._skips.get(track.recording, 0), 20)
+
+    def _take(self, track: Track, kind: str, why: str) -> Choice:
+        self.chosen.append(track)
+        self._recordings.add(track.recording)
+        self._songs.add(track.song)
+        return Choice(track, kind, why)
+
+    def _read_store(self) -> None:
+        """Read again each time: a like may come from another terminal."""
+        if self.store is None:
+            return
+        self._opinions = self.store.opinions()
+        self._skips = self.store.skips()
+        since = self.clock() - AGAIN_AFTER
+        self._recent = {r for r, at in self.store.last_played().items() if at > since}

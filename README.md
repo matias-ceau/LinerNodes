@@ -168,6 +168,9 @@ uv run linernodes player random-albums 5
 # Start playback
 uv run linernodes player play
 
+# Or let the radio choose: each track follows from the one before, and it says why
+uv run linernodes radio play
+
 # Launch the terminal interface
 uv run linernodes interface tui
 
@@ -202,6 +205,7 @@ uv run linernodes interface web
 |---|---|---|
 | `music.db` | albums, tracks, and the graph: artists, genres, labels and their links | Yes: `linernodes database rebuild` |
 | `history.db` | every listen, kept forever | **No.** Back it up. |
+| `radio.db` | what the radio played, skipped, and your likes and bans | **No.** Back it up. |
 | `lookups.db` | every answer from MusicBrainz and Wikidata, as received | Yes, by asking again for an hour: `linernodes enrich`. Never deleted by the program. |
 
 Every link in the graph records its origin (`beets`, `note`, `musicbrainz`...), so a new
@@ -271,6 +275,24 @@ linernodes notes people --create     # also the notes to add; --apply writes the
 linernodes notes people --least 3    # the number of noted albums that earns a note (default 5)
 linernodes notes people --name Hanc  # only the notes whose name contains this
 linernodes notes people --show Hanc  # print the block of the notes whose name contains this
+```
+
+### Radio
+
+Your own music, one track leading to the next: a shared musician, tune, writer, band, teacher
+or genre. It plays through the MPD named by `mpd.host` and `mpd.port`, so any MPD client can
+pause or skip.
+
+```bash
+linernodes radio play                # until Ctrl-C, or until you play something else
+linernodes radio play --from "Herbie Hancock"   # an artist, an album or a title
+linernodes radio play --genre jazz --explore 70 # more of what you never heard (default 40)
+linernodes radio plan --tracks 20    # what it would play, and why; plays nothing
+linernodes radio playlist ~/music/radio.m3u     # the same as a playlist, for a phone
+linernodes radio now                 # what is known of the current track
+linernodes radio like                # hear it more often
+linernodes radio ban                 # never again, and skip it
+linernodes radio forget              # take back a like or a ban
 ```
 
 ### Music Player
