@@ -16,7 +16,7 @@ from typing import Any
 
 from ..backend.database.database import LinerDatabase
 from ..text import normalize_name
-from .graph_db import NameRank
+from .graph_db import NameRank, in_collection
 from .note_writing import (
     CANNOT_BE_WRITTEN,
     EDITED,
@@ -119,7 +119,7 @@ class Credit:
 
 
 class CreditsGraph:
-    """What the graph says about the credits, read once."""
+    """What the graph says about the credits, read once, without what is only heard."""
 
     def __init__(self, library: LinerDatabase) -> None:
         self.names: dict[str, str] = {}
@@ -137,7 +137,10 @@ class CreditsGraph:
             (kind, back): defaultdict(set) for kind in TIES for back in (False, True)
         }
         with library.connection() as conn:
+            collection = in_collection(conn)
             for row in conn.execute("SELECT id, entity_type, name, mbid FROM entities"):
+                if row["id"] not in collection:
+                    continue
                 self.names[row["id"]] = plain(row["name"])
                 self.known[row["id"]].add(row["name"])
                 if row["entity_type"] in ("artist", "person"):
@@ -146,17 +149,22 @@ class CreditsGraph:
                         self.mbids[row["id"]] = row["mbid"].lower()
             # Usual names only: how one record credited somebody may be a wrong tag.
             for row in conn.execute(
-                "SELECT entity_id, name FROM entity_names WHERE rank < ?",
+                "SELECT entity_id, name, origin FROM entity_names WHERE rank < ?",
                 (int(NameRank.ALSO),),
             ):
-                self.known[row["entity_id"]].add(row["name"])
+                if row["entity_id"] in collection and (
+                    tuple(row) not in collection.heard_names
+                ):
+                    self.known[row["entity_id"]].add(row["name"])
             rows = conn.execute(
-                "SELECT source_id, target_id, relationship_type, role, origin, attributes "
+                "SELECT source_id, target_id, relationship_type, role, origin, attributes, id "
                 "FROM relationships WHERE relationship_type IN "
                 "('contributor', 'includes_work', 'performed_by', "
                 "'member_of', 'taught_by', 'influenced_by')"
             ).fetchall()
         for row in rows:
+            if row["id"] in collection.heard_links:
+                continue
             source, target, kind = row["source_id"], row["target_id"], row[2]
             if kind == "performed_by":
                 self.artists[source].add(target)

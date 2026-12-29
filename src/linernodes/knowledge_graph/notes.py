@@ -18,10 +18,10 @@ from pathlib import Path
 from ..backend.database.database import LinerDatabase, default_db_path
 from ..text import normalize_name, normalize_title, same_name_key
 from .graph_db import (
-    LISTENS_ORIGIN,
     GraphData,
     NameRank,
     entity_id,
+    in_collection,
     make_relationship,
 )
 from .models import Album, Artist, EntityType, Genre, Label, Person, RelationshipType
@@ -692,27 +692,29 @@ def album_identity(note: Note, known: LibraryAlbum | None) -> str:
 
 
 class _ArtistNames:
-    """MusicBrainz IDs of the artists the library knows by name."""
+    """MusicBrainz IDs of the artists of the collection by name, whatever the notes say."""
 
     def __init__(self, library: LinerDatabase) -> None:
         self._ids: dict[str, set[str]] = defaultdict(set)
         with library.connection() as conn:
+            collection = in_collection(conn)
+            mbids: dict[str, str] = {}
             for row in conn.execute(
-                "SELECT name, mbid FROM entities WHERE mbid IS NOT NULL AND entity_type IN ('artist', 'person')"
-                # Somebody only heard is no artist of the library: a note does not mean them.
-                " AND id IN (SELECT entity_id FROM entity_origins WHERE origin NOT IN (?, ?))",
-                (ORIGIN, LISTENS_ORIGIN),
+                "SELECT id, name, mbid FROM entities "
+                "WHERE mbid IS NOT NULL AND entity_type IN ('artist', 'person')"
             ):
-                self._ids[normalize_name(row["name"])].add(row["mbid"])
+                if collection.held_by.get(row["id"], set()) - {ORIGIN}:
+                    mbids[row["id"]] = row["mbid"]
+                    self._ids[normalize_name(row["name"])].add(row["mbid"])
             # An artist is found under each of their usual names. How one record credited
             # them does not count: a wrong tag would make somebody else bear the name.
             for row in conn.execute(
-                "SELECT n.name, e.mbid FROM entity_names n JOIN entities e ON e.id = n.entity_id "
-                "WHERE n.origin != ? AND n.rank < ? AND e.mbid IS NOT NULL "
-                "AND e.entity_type IN ('artist', 'person')",
-                (ORIGIN, int(NameRank.ALSO)),
+                "SELECT entity_id, name, origin FROM entity_names WHERE rank < ?",
+                (int(NameRank.ALSO),),
             ):
-                self._ids[normalize_name(row["name"])].add(row["mbid"])
+                mbid = mbids.get(row["entity_id"])
+                if mbid and tuple(row) not in collection.heard_names:
+                    self._ids[normalize_name(row["name"])].add(mbid)
 
     def only_id(self, name: str) -> str | None:
         found = self._ids.get(normalize_name(name), set())

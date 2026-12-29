@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import sqlite3
@@ -28,7 +29,7 @@ from .fake_listens import (
 )
 from .fake_web import Reply, web  # noqa: F401
 from .test_beets_source import library  # noqa: F401
-from .test_sync import export, home, listens, run  # noqa: F401
+from .test_sync import export, home, known_as, listens, run  # noqa: F401
 
 CONTACT = "https://example.org/linernodes"
 PARKER = "c7356af9-9ea6-4a78-a55b-c73775716312"
@@ -1558,3 +1559,544 @@ def test_a_namesake_only_heard_changes_no_influence(service, web, hear):  # noqa
     hear(*heard_albums())
     SyncService().sync_credits()
     assert influences() == {"artist:name:snoop"}
+
+
+# What is of the collection does not change with what is only heard
+
+NAMESAKE, DEE, OTHER_AIR = map(mbid, range(70, 73))
+A_BAND = {**person(PICKED, "A Band"), "type": "Group"}
+IN_A_BAND = {**QUINTET, "artist": A_BAND}
+
+
+def write_note(home, place: str, *header: str, body: str = "") -> None:  # noqa: F811
+    path = home / f"dump/music/{place}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fields = "".join(f"{line}\n" for line in header)
+    path.write_text(f"---\norigin: human\n{fields}---\n{body}\n")
+
+
+def album(home, name: str, *header: str, body: str = "") -> None:  # noqa: F811
+    write_note(home, f"albums/{name}", "ntype: album", f"title: {name}", *header, body=body)  # fmt: skip
+
+
+def influence(who: str, name: str, on: str, on_id: str = "") -> dict:
+    """Wikidata says that `on` influenced `who`."""
+    row = {
+        "mbid": who,
+        "artist": "http://www.wikidata.org/entity/Q1",
+        "artistLabel": name,
+        "link": "http://www.wikidata.org/prop/direct/P737",
+        "other": f"http://www.wikidata.org/entity/Q{sum(map(ord, on))}",
+        "otherLabel": on,
+        "person": "true",
+        "otherMbid": on_id,
+    }
+    return {key: {"value": value} for key, value in row.items() if value}
+
+
+def collection() -> dict[str, object]:
+    """Everything the owner's notes and the default enrichment tell."""
+    sync_service, service = SyncService(), EnrichService()
+    data = sync_service.notes.graph_data(sync_service.library.db)
+    written = known_as("note")
+    with closing(KnowledgeGraphDB()) as graph:
+        named = {i: graph.get_entity(i).name for i in written}
+    return {
+        "credits": sync_service.note_credits.plan(),
+        "people": sync_service.note_people.plan(create=True, least=1),
+        "check": run("notes", "check"),
+        "said": (sorted(data.entities), sorted(data.relationships)),
+        "written": named,
+        "pending": service.pending(),
+        "refresh": service.pending(refresh=True).wikidata,
+        "status": service.status(),
+        "report": service.report(),
+    }
+
+
+@pytest.fixture
+def small_world(service, web, home):  # noqa: F811
+    """Notes with links and people notes, and every answer the default enrichment asks for."""
+    album(
+        home,
+        "Maiden Voyage",
+        f"mb_albumid: {REL}",
+        "albumartist: Herbie Hancock",
+        body="artist:: [[Herbie Hancock]]\npersonnel:: [[Ron Carter]]\n"
+        "recommended_by:: [[A Bassist]]",
+    )
+    album(home, "Demo", "albumartist: Snoop", body="artist:: [[Snoop]]")
+    album(home, "Dee Songs", "albumartist: Dee", body="artist:: [[Dee]]")
+    album(
+        home,
+        "Moon Safari",
+        f"mb_albumid: {SAFARI}",
+        "albumartist: Air",
+        "year: 1998",
+        body="artist:: [[Air]]",
+    )
+    for name in ("Snoop", "Herbie Hancock", "Dee", "George Coleman", "Air"):
+        write_note(home, f"people/{name}", "ntype: person")
+    web.route.release[SAFARI] = {
+        "id": SAFARI,
+        "title": "Moon Safari",
+        "artist-credit": [{"name": "Air", "artist": person(AIR, "Air")}],
+    }
+    web.route.wikidata = [
+        influence(HH, "Herbie Hancock", "Dee"),
+        influence(SNOOP, "Snoop", "Herbie Hancock", HH),
+        influence(SNOOP, "Snoop", "Dee"),
+        influence(SNOOP, "Snoop", "Ron Carter", mbid(74)),
+    ]
+    SyncService().sync_notes()
+    service.run()
+    SyncService().sync_credits()
+    service.run()
+    SyncService().sync_credits()
+    return home
+
+
+def heard_world() -> list:
+    """Namesakes of everybody the notes name, and a noted album under another title."""
+    remastered = "Moon Safari [Remastered] FLAC"
+    return [
+        *plays(9, IN_2020, match(POSSE, (SNOOP, "Snoop")), "Posse"),
+        *plays(8, IN_2020 + 10, match(SAFARI, (AIR, "Air")), remastered),
+        *plays(7, IN_2020 + 20, match(HOMEWORK, (DEE, "Dee")), "Homework"),
+        *plays(6, IN_2020 + 30, match(None, (OTHER_AIR, "Air"))),
+        *plays(5, IN_2020 + 40, match(None, (NAMESAKE, "Herbie Hancock"))),
+        *plays(4, IN_2020 + 50, match(None, (GC, "George Coleman"))),
+    ]
+
+
+def test_what_is_only_heard_changes_nothing_of_the_collection(
+    small_world,
+    web,  # noqa: F811
+    hear,  # noqa: F811
+):
+    before = collection()
+    people = before["people"].blocks
+    assert people["people/Snoop.md"] == "# in the collection\n\n- [[Demo]]"
+    assert "Influenced by [[Dee]]." in people["people/Herbie Hancock.md"]
+    assert "[[Herbie Hancock]]" in before["credits"].blocks["albums/Maiden Voyage.md"]
+    assert before["pending"].requests == 0
+
+    hear(*heard_world())
+    assert collection() == before
+    run("sync")
+    assert is_heard(f"artist:{SNOOP}") and is_heard(f"artist:{DEE}")
+    assert collection() == before
+
+    posse = posse_answer()
+    tracks = posse["media"][0]["tracks"][0]["recording"]["relations"]
+    tracks += [
+        credit(person(NAMESAKE, "Herbie Hancock"), "instrument", "piano"),
+        credit(person(RC, "Ronald Levin Carter"), "instrument", "bass"),
+        {
+            "type": "performance",
+            "target-type": "work",
+            "attributes": [],
+            "work": {
+                "id": "w1",
+                "title": "Dolphin Dance",
+                "relations": [credit(person(NAMESAKE, "Herbie Hancock"), "writer")],
+            },
+        },
+    ]
+    web.route.release[POSSE] = posse
+    taught = {**IN_A_BAND, "type": "teacher", "artist": HANCOCK}
+    web.route.artist[SNOOP] = {**person(SNOOP, "Snoop"), "relations": [taught]}
+    web.route.artist[GC] = {**COLEMAN, "relations": [IN_A_BAND, taught]}
+    EnrichService().run(heard=True, limit=1)
+    assert ("Posse", "contributor", "bass", "A Bassist") in credits()
+    assert collection() == before
+    run("sync")
+    assert collection() == before
+
+    EnrichService().run(heard=True)
+    assert ("George Coleman", "member_of", "", "A Band") in credits()
+    taught_by = {who for who, kind, _, _ in credits() if kind == "taught_by"}
+    assert taught_by == {"Herbie Hancock"}
+    assert ("Snoop", "influenced_by", "", "Ron Carter") in credits("wikidata")
+    assert collection() == before
+    run("sync")
+    assert collection() == before
+    graph = whole_graph()
+    run("sync")
+    assert whole_graph() == graph
+    run("database", "rebuild")
+    assert collection() == before
+
+
+def test_a_note_naming_a_musician_of_a_heard_album_adds_nothing_to_ask(
+    service,
+    web,  # noqa: F811
+    home,  # noqa: F811
+    hear,  # noqa: F811
+):
+    album(home, "Demo", body="recommended_by:: [[A Bassist]]\npersonnel:: [[Snoop]]")
+    SyncService().sync_notes()
+    service.run()
+    before = questions()
+    hear(*heard_albums())
+    web.route.release[POSSE] = posse_answer()
+    EnrichService().run(heard=True, limit=1)
+    for _ in range(2):
+        run("sync")
+        assert {"artist:name:abassist", "artist:name:snoop"} <= known_as("note")
+        assert not {f"artist:{BASSIST}", f"artist:{SNOOP}"} & known_as("note")
+        assert questions() == before
+    sent = len(web.requests)
+    EnrichService().run()
+    assert len(web.requests) == sent
+
+
+def test_a_people_note_whose_id_is_only_heard_owns_nobody(service, web, home, hear):  # noqa: F811
+    # As without the listens: the graph of the collection knows nobody under that ID.
+    album(home, "Maiden Voyage", f"mb_albumid: {REL}", body="artist:: [[Snoop]]")
+    write_note(home, "people/Somebody", "ntype: person", f"mb_artistid: {SNOOP}")
+    SyncService().sync_notes()
+    service.run()
+    before = SyncService().note_people.plan()
+    hear(*heard_albums())
+    assert SyncService().note_people.plan() == before
+
+
+def test_a_note_can_join_somebody_heard_by_writing_their_id(service, home, hear):  # noqa: F811
+    hear(*heard_albums())
+    album(
+        home,
+        "Demo",
+        f"mb_albumartistid: {SNOOP}",
+        "albumartist: Snoop",
+        body="artist:: [[Snoop]]",
+    )
+    write_note(home, "people/Snoop", "ntype: person", f"mb_artistid: {SNOOP}")
+    SyncService().sync_notes()
+    assert f"artist:{SNOOP}" in known_as("note")
+    assert SNOOP in EnrichService().pending().artists
+    blocks = SyncService().note_people.plan().blocks
+    assert blocks["people/Snoop.md"].endswith("- [[Demo]]")
+
+
+@pytest.mark.parametrize("bring_up_to_date", [True, False])
+def test_a_noted_album_heard_under_another_title_keeps_its_description(
+    service,
+    home,  # noqa: F811
+    hear,  # noqa: F811
+    bring_up_to_date,
+):
+    note = ("albumartist: Air", "year: 1998")
+    album(home, "Moon Safari", f"mb_albumid: {SAFARI}", *note)
+    if bring_up_to_date:
+        SyncService().sync_notes()
+    hear(*plays(3, IN_2020, match(SAFARI, (AIR, "Air")), "Moon Safari FLAC"))
+    run("sync")
+
+    def described() -> tuple:
+        with closing(KnowledgeGraphDB()) as graph:
+            found = graph.get_entity(f"album:{SAFARI}")
+        return found.name, found.artist_credit, found.metadata
+
+    assert described() == ("Moon Safari", "Air", {"year": 1998})
+    service.run()  # MusicBrainz does not know it
+    unknown = [f"Air – Moon Safari ({SAFARI})"]
+    assert service.report()["albums MusicBrainz does not know"] == unknown
+    run("sync")
+    rows = [line for line in whole_graph() if "entity_listens" in line]
+    run("database", "rebuild")
+    assert described() == ("Moon Safari", "Air", {"year": 1998})
+    assert EnrichService().report()["albums MusicBrainz does not know"] == unknown
+    assert [line for line in whole_graph() if "entity_listens" in line] == rows
+
+
+def test_an_album_picked_by_hand_is_no_heard_music_once_heard(service, web, hear):  # noqa: F811
+    with LookupStore() as lookups:
+        lookups.want("release", POSSE)
+    web.route.release[POSSE] = {**posse_answer(), "media": []}
+    service.run()
+    before = questions()
+    bare = before[-1]["albums without any credit in MusicBrainz"]
+    assert bare == ["Snoop – Posse"]
+    hear(*plays(3, IN_2020, match(POSSE, (SNOOP, "Snoop")), "POSSE (FLAC)"))
+    SyncService().sync_credits()
+    assert is_heard(f"album:{POSSE}") and questions() == before
+    assert service.pending(refresh=True, heard=True).releases.count(POSSE) == 1
+    EnrichService().run(heard=True)
+    assert questions() == before
+
+
+@pytest.mark.parametrize("who", [GC, MDQ], ids=["credited", "band"])
+def test_credited_tells_the_same_whether_heard_ran_before_or_not(
+    service,
+    web,  # noqa: F811
+    hear,  # noqa: F811
+    who,
+):
+    web.route.artist[GC] = {**COLEMAN, "relations": [IN_A_BAND]}
+    web.route.artist[MDQ] = {**QUINTET["artist"], "relations": [IN_A_BAND]}
+    hear(*plays(3, IN_2020, match(None, (who, "Somebody"))))
+    service.run(credited=True)
+    alone = EnrichService().status(credited=True), EnrichService().status()
+    assert alone[0]["artists on Wikidata"]["concerned"] == 5
+    default_lookups_path().unlink()
+    with closing(KnowledgeGraphDB()) as graph:
+        for origin in ("musicbrainz", "wikidata"):
+            graph.replace_origin(origin, GraphData())
+    EnrichService().run()
+    plain = EnrichService().status()
+    EnrichService().run(heard=True)
+    assert EnrichService().status() == plain
+    if who == GC:  # his answer is the last thing --credited would ask for
+        assert EnrichService().status(credited=True) == alone[0]
+    EnrichService().run(credited=True)
+    found = EnrichService().status(credited=True), EnrichService().status()
+    assert found == alone
+
+
+def test_with_both_options_the_musicians_of_the_library_are_not_heard_music(
+    service,
+    web,  # noqa: F811
+    hear,  # noqa: F811
+):
+    web.route.artist[GC] = {**COLEMAN, "relations": [IN_A_BAND]}
+    hear(*plays(3, IN_2020, match(None, (GC, "George Coleman"))))
+    service.run(credited=True, heard=True)
+    assert EnrichService().status()["artists on Wikidata"]["concerned"] == 5
+
+
+def test_the_answer_about_a_heard_artist_bought_since_counts(
+    service,
+    web,  # noqa: F811
+    hear,  # noqa: F811
+    library,  # noqa: F811
+):
+    service.run()
+    hear(*plays(3, IN_2020, match(None, (SNOOP, "Snoop"))))
+    web.route.artist[SNOOP] = {**person(SNOOP, "Snoop"), "relations": [IN_A_BAND]}
+    EnrichService().run(heard=True)
+    assert EnrichService().status()["artists on Wikidata"]["concerned"] == 4
+    with closing(sqlite3.connect(library)) as conn, conn:
+        conn.execute(
+            "UPDATE items SET artist = 'Snoop', artists = 'Snoop', mb_artistids = ? "
+            "WHERE id = 3",
+            (SNOOP,),
+        )
+    SyncService().sync()
+    assert EnrichService().status()["artists on Wikidata"]["concerned"] == 6
+
+
+def test_links_written_without_an_answer_stay_of_the_collection(service, web, hear):  # noqa: F811
+    with closing(KnowledgeGraphDB()) as graph:
+        bassist = EntityFactory.create_artist(
+            "A Bassist", id=f"artist:{BASSIST}", mbid=BASSIST
+        )
+        graph.add_entity(bassist, origin="musicbrainz")
+        graph.add_relationship(
+            make_relationship(
+                f"album:{REL}",
+                f"artist:{BASSIST}",
+                RelationshipType.CONTRIBUTOR,
+                "musicbrainz",
+                role="bass",
+            )
+        )
+    service.run()
+    before = questions()
+    assert BASSIST in before[1].artists
+    hear(*heard_albums(), *plays(3, IN_2020, match(None, (BASSIST, "A Bassist"))))
+    web.route.release[POSSE] = posse_answer()
+    EnrichService().run(heard=True, limit=1)
+    assert ("Posse", "contributor", "bass", "A Bassist") in credits()
+    assert questions() == before
+    # As a musician of the credits, --credited would have asked about them.
+    web.route.artist[BASSIST] = {
+        **person(BASSIST, "A Bassist"),
+        "relations": [IN_A_BAND],
+    }
+    plain = EnrichService().status()
+    EnrichService().run(heard=True)
+    assert EnrichService().status() == plain
+    concerned = EnrichService().status(credited=True)["artists on Wikidata"]
+    assert concerned["concerned"] == plain["artists on Wikidata"]["concerned"] + 1
+
+
+def test_the_report_leaves_out_the_answers_about_heard_music(service, web, hear):  # noqa: F811
+    # The artist beets gives is a name that only the heard music makes somebody's.
+    written_as("Snoop")
+    service.run()
+    before = service.report()
+    assert "MusicBrainz says 'Herbie Hancock'" in before[DIFFERS][0]
+    hear(*heard_albums())
+    web.route.release[POSSE] = posse_answer()
+    EnrichService().run(heard=True)
+    with LookupStore() as lookups:
+        for kind, key in (("release", POSSE), ("artist", SNOOP)):
+            lookups.put("musicbrainz", kind, key, b'{"id": 1, "relations": 5}', "")
+    assert service.report() == before
+
+
+def test_a_namesake_changes_no_influence_once_asked_about(service, web, hear):  # noqa: F811
+    web.route.wikidata = [influence(HH, "Herbie Hancock", "Snoop")]
+    service.run()
+    hear(*heard_albums())
+    web.route.artist[SNOOP] = {**person(SNOOP, "Snoop"), "relations": []}
+    EnrichService().run(heard=True)
+    link = ("Herbie Hancock", "influenced_by", "", "Snoop")
+    assert credits("wikidata") == {link}
+    with closing(KnowledgeGraphDB()) as graph:
+        (target,) = graph.conn.execute(
+            "SELECT target_id FROM relationships WHERE origin = 'wikidata'"
+        ).fetchone()
+    assert target == "artist:name:snoop"
+
+
+def test_a_rebuild_reads_the_answer_about_a_heard_musician_a_note_names(
+    service,
+    web,  # noqa: F811
+    home,  # noqa: F811
+    hear,  # noqa: F811
+):
+    album(home, "Demo", body="personnel:: [[George Coleman]]")
+    hear(*plays(3, IN_2020, match(None, (GC, "George Coleman"))))
+    web.route.artist[GC] = {**COLEMAN, "relations": [IN_A_BAND]}
+    service.run(heard=True)
+    run("database", "rebuild")
+    assert f"artist:{GC}" in known_as("note")
+    graph = whole_graph()
+    run("sync")
+    assert whole_graph() == graph
+
+
+def test_the_progress_bar_counts_the_heard_music(service, hear, monkeypatch):  # noqa: F811
+    from rich.progress import Progress
+
+    totals = []
+    add_task = Progress.add_task
+
+    def noted(self, description, total=None, **options):
+        totals.append(total)
+        return add_task(self, description, total=total, **options)
+
+    monkeypatch.setattr(Progress, "add_task", noted)
+    hear(*heard_albums())
+    waiting = service.pending(heard=True).requests
+    assert waiting > service.pending().requests
+    run("enrich", "--heard")
+    assert totals == [waiting]
+
+
+def test_a_heard_album_does_not_rename_an_artist_of_the_library(
+    service,
+    web,  # noqa: F811
+    home,  # noqa: F811
+    hear,  # noqa: F811
+    library,  # noqa: F811
+):
+    kanye = mbid(75)
+    album(home, "Solo", body="artist:: [[Kanye]]")
+    album(home, "Demo", body="artist:: [[Ye]]")
+    for name in ("Kanye", "Ye"):
+        write_note(home, f"people/{name}", "ntype: person")
+    with closing(sqlite3.connect(library)) as conn, conn:
+        conn.execute(
+            "UPDATE items SET artist = 'Kanye', artists = 'Kanye', mb_artistids = ? "
+            "WHERE id = 3",
+            (kanye,),
+        )
+    SyncService().sync_library()
+    SyncService().sync_notes()
+    service.run()  # MusicBrainz does not know the artist by this ID
+    before = SyncService().note_people.plan().blocks, known_as("note")
+    assert before[0]["people/Kanye.md"].endswith("- [[Solo]]")
+    assert before[0]["people/Ye.md"].endswith("- [[Demo]]")
+    hear(*plays(3, IN_2020, match(POSSE, (kanye, "Ye")), "Posse"))
+    web.route.release[POSSE] = {
+        **posse_answer(),
+        "artist-credit": [{"name": "Ye", "artist": person(kanye, "Ye")}],
+    }
+    EnrichService().run(heard=True)
+    SyncService().sync_notes()
+    assert ("Posse", "performed_by", "", "Kanye") in credits()
+    assert (SyncService().note_people.plan().blocks, known_as("note")) == before
+
+
+def test_heard_albums_do_not_make_a_name_more_usual(service, web, hear):  # noqa: F811
+    def called(name: str, times: int) -> list[dict]:
+        return [credit(person(PICKED, name), "instrument", f"flute {i}") for i in range(times)]  # fmt: skip
+
+    web.route.release[REL] = {
+        **MAIDEN_VOYAGE,
+        "relations": [*called("吉村弘", 1), *called("ヨシムラ", 2)],
+    }
+    service.run()
+    hear(*heard_albums())
+    web.route.release[POSSE] = {**posse_answer(), "relations": called("吉村弘", 5)}
+    EnrichService().run(heard=True)
+    assert ("Posse", "contributor", "flute 1", "ヨシムラ") in credits()
+
+
+def test_the_kept_answer_about_a_musician_of_a_heard_album_is_read(service, web, hear):  # noqa: F811
+    service.run()
+    with LookupStore() as lookups:  # asked when the library had an album of theirs
+        answer = {**person(BASSIST, "A Bassist"), "relations": [IN_A_BAND]}
+        lookups.put("musicbrainz", "artist", BASSIST, json.dumps(answer).encode(), "")
+    service.apply()
+    assert ("A Bassist", "member_of", "", "A Band") not in credits()
+    before = questions()
+    hear(*heard_albums())
+    web.route.release[POSSE] = posse_answer()
+    EnrichService().run(heard=True, limit=1)
+    assert ("A Bassist", "member_of", "", "A Band") in credits()
+    assert questions() == before
+
+
+def test_the_answer_about_a_band_no_longer_heard_enough_stays(service, web, hear):  # noqa: F811
+    service.run()
+    before = questions()
+    hear(*plays(3, IN_2020, match(None, (MDQ, "Miles Davis Quintet"))))
+    web.route.artist[MDQ] = {**QUINTET["artist"], "relations": [IN_A_BAND]}
+    EnrichService().run(heard=True)
+    link = ("Miles Davis Quintet", "member_of", "", "A Band")
+    assert link in credits()
+    ConfigManager().set("listenbrainz", "min_listens", 10)
+    hear()
+    SyncService().sync_credits()
+    assert link in credits()
+    assert questions() == before
+
+
+def test_a_note_describes_whom_it_joins_and_the_listens_nobody(
+    service,
+    web,  # noqa: F811
+    home,  # noqa: F811
+    hear,  # noqa: F811
+):
+    hear(*heard_albums())
+    web.route.artist[SNOOP] = {**person(SNOOP, "Snoop Dogg"), "country": "US"}
+    service.run(heard=True)
+
+    def snoop() -> tuple[str, str]:
+        with closing(KnowledgeGraphDB()) as graph:
+            found = graph.get_entity(f"artist:{SNOOP}")
+        return found.name, found.country
+
+    assert snoop() == ("Snoop Dogg", "US")
+    hear()
+    assert snoop() == ("Snoop Dogg", "US")
+    header = (f"mb_albumartistid: {SNOOP}", "albumartist: Snoop")
+    album(home, "Demo", *header, body="artist:: [[Snoop]]")
+    album(home, "Other", body="personnel:: [[Snoop]]")
+    for _ in range(2):
+        # Another note that only gives the name still means nobody who is only noted.
+        SyncService().sync_notes()
+        assert snoop()[0] == "Snoop"
+        assert {f"artist:{SNOOP}", "artist:name:snoop"} <= known_as("note")
+
+
+def test_a_file_made_before_heard_music_was_told_apart_is_completed(service, hear):  # noqa: F811
+    hear(*heard_albums())
+    before = questions()
+    with closing(sqlite3.connect(SyncService().db_path)) as conn, conn:
+        conn.execute("DROP TABLE only_heard")
+    assert questions() == before

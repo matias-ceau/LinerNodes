@@ -1,3 +1,5 @@
+import itertools
+import json
 import random
 import sqlite3
 from contextlib import closing
@@ -8,11 +10,12 @@ import pytest
 from linernodes.backend.database.models import DatabaseManager
 from linernodes.config.config_manager import ConfigManager
 from linernodes.history import HistoryStore, Listen, match_listens
-from linernodes.history.heard import MIN_LISTENS, ORIGIN, Heard, heard
+from linernodes.history.heard import MIN_LISTENS, ORIGIN, Heard, heard, owned_ids
 from linernodes.knowledge_graph.graph_db import (
     GraphData,
     KnowledgeGraphDB,
     NameRank,
+    in_collection,
     make_relationship,
 )
 from linernodes.knowledge_graph.models import (
@@ -702,3 +705,276 @@ def test_a_heard_album_keeps_its_title_until_the_library_holds_it(world):
     world.own_track(6, 5, "Talisman", "Air", AIR, "")
     world.sync_library()
     assert world.name_of(f"album:{SAFARI}") == "Moon Safari (owned)"
+
+
+# Listens that are not what they should be: they cannot be corrected, only passed over
+
+GOOD = {"artist_mbid": AIR, "artist_credit_name": "Air"}
+
+
+def odd(**said: object) -> dict:
+    """A match that names Moon Safari and Air, with parts replaced."""
+    return {"release_mbid": SAFARI, "artists": [GOOD], "artist_mbids": [AIR], **said}
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        {"artists": 5},
+        {"artists": True},
+        {"artists": "Air"},
+        {"artists": {"0": GOOD}},
+        {"artist_mbids": 3},
+        {"artist_mbids": True},
+        {"artist_mbids": {"a": 1}},
+        {"artist_mbids": [AIR, 7, None, ["x"], {}]},
+        {"artists": [GOOD, 5, None, "Beth", [BETH]]},
+        {"artists": [GOOD, {"artist_mbid": 7, "artist_credit_name": "Beth"}]},
+        {"artists": [GOOD, {"artist_mbid": [BETH], "artist_credit_name": "Beth"}]},
+        {"artists": [GOOD, {"artist_mbid": AIR, "artist_credit_name": 7}]},
+        {"artists": [GOOD, {"artist_mbid": AIR, "artist_credit_name": ["Beth"]}]},
+        {"artists": [GOOD, {"artist_mbid": AIR, "artist_credit_name": "  "}]},
+        {"artists": [GOOD, {"artist_mbid": AIR, "artist_credit_name": "\ud800"}]},
+    ],
+)
+def test_a_part_of_a_match_that_is_not_what_it_should_be_is_passed_over(world, said):
+    known(world, (AIR, "Air"))
+    found = world.hear(*plays(3, 10, odd(), "Moon Safari"))
+    world.store.conn.execute(
+        "UPDATE listens SET raw = ?",
+        (json.dumps({"track_metadata": {"mbid_mapping": odd(**said)}}),),
+    )
+    again = world.hear()
+    assert again.listens == found.listens == {
+        f"album:{SAFARI}": (3, 10, 12),
+        f"artist:{AIR}": (3, 10, 12),
+    }  # fmt: skip
+    # An ID that only `artist_mbids` holds counts and brings no name.
+    named = isinstance(said.get("artists", []), list)
+    names = {(f"artist:{AIR}", "Air"): [ALSO, 3]}
+    assert again.graph.names == (names if named else {})
+    world.write(again)
+
+
+@pytest.mark.parametrize("identifier", [7, True, ["x"], {}, 1.5])
+def test_a_release_id_that_is_no_text_is_no_release(world, identifier):
+    found = world.hear(*plays(3, 10, odd(release_mbid=identifier), "Moon Safari"))
+    assert found.listens == {f"artist:{AIR}": (3, 10, 12)}
+
+
+@pytest.mark.parametrize("matched", [5, True, "text", ["a", GOOD]])
+def test_a_match_that_is_no_object_is_no_match(world, matched):
+    found = world.hear(*plays(3, 10, matched, "Moon Safari"))
+    assert (found.listens, found.not_placed) == ({}, 3)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "{bad",
+        "",
+        "null",
+        "[]",
+        "5",
+        '{"track_metadata": 5}',
+        "[" * 3000 + "]" * 3000,
+        '{"track_metadata": {"mbid_mapping": {"x": ' + "9" * 5000 + "}}}",
+    ],
+)
+def test_a_stored_listen_that_cannot_be_read_counts_as_one_without_match(world, raw):
+    world.hear(play(10, MATCHED_SAFARI, "Moon Safari"))
+    world.store.conn.execute("UPDATE listens SET raw = ?", (raw,))
+    listens = plays(3, 20, MATCHED_SAFARI, "Moon Safari", title="Two")
+    found = world.hear(*listens)
+    assert found.listens[f"album:{SAFARI}"] == (3, 20, 22)
+    assert found.not_placed == 1
+
+
+def test_a_number_that_is_none_does_not_hide_the_match(world):
+    # Python writes NaN, which is no JSON to SQLite.
+    matched = {**MATCHED_SAFARI, "score": float("nan")}
+    found = world.hear(*plays(3, 10, matched, "Moon Safari"))
+    assert found.listens[f"album:{SAFARI}"] == (3, 10, 12)
+
+
+def test_a_listen_that_cannot_be_read_does_not_stop_its_own_correction(world):
+    world.hear(play(10, None, "Moon Safari"))
+    world.store.conn.execute("UPDATE listens SET raw = '{bad'")
+    found = world.hear(play(10, MATCHED_SAFARI, "Moon Safari"))
+    assert found.not_placed == 1
+    assert world.store.conn.execute("SELECT raw FROM listens").fetchone()[0] == "{bad"
+
+
+def test_a_title_made_of_spaces_is_no_title(world):
+    found = world.hear(*plays(3, 10, MATCHED_SAFARI, "   "))
+    assert albums(found) == {}
+    assert found.listens == {f"artist:{AIR}": (3, 10, 12)}
+
+
+def test_a_name_made_of_spaces_is_no_name(world):
+    found = world.hear(*plays(3, 10, match(SAFARI, (AIR, "  ")), "Moon Safari"))
+    assert artists(found) == set() and not found.graph.names
+
+
+def test_among_equals_the_first_in_alphabetical_order_wins(world):
+    found = world.hear(
+        *plays(2, 10, match(SAFARI, (AIR, "Zed")), "Zulu"),
+        *plays(2, 20, match(SAFARI, (AIR, "Abe")), "Alpha"),
+        *plays(2, 30, match(SAFARI, (AIR, "Moe")), "Mike"),
+    )
+    assert albums(found) == {f"album:{SAFARI}": "Alpha"}
+    assert found.graph.entities[f"artist:{AIR}"].name == "Abe"
+
+
+# Whom an exact credit means
+
+
+def known(world: World, *found: tuple[str, str], person: bool = False) -> None:
+    """Artists the graph knows by hand, as (ID, name)."""
+    create = EntityFactory.create_person if person else EntityFactory.create_artist
+    with closing(world.graph()) as graph:
+        for identifier, name in found:
+            entity = create(name, id=f"artist:{identifier}", mbid=identifier)
+            graph.add_entity(entity, origin="manual")
+
+
+def duet(world: World) -> None:
+    """A track the library credits to two artists together: the credit has no ID."""
+    both = f"{HERBIE}{SEP}{RON}"
+    world.own_track(6, 1, "Duet", "The Pair", both, "")
+    world.sync_library()
+
+
+def test_a_credit_can_mean_somebody_the_graph_calls_a_person(world):
+    known(world, (AIR, "The Pair"), person=True)
+    duet(world)
+    found = world.hear(play(10, title="Duet", artist="The Pair"))
+    assert found.listens[f"artist:{AIR}"] == (1, 10, 10)
+
+
+def test_a_credit_several_artists_bear_counts_for_nobody(world):
+    known(world, (AIR, "The Pair"), (BETH, "The Pair"))
+    duet(world)
+    found = world.hear(play(10, title="Duet", artist="The Pair"))
+    assert found.listens == {f"album:{VOYAGE}": (1, 10, 10)}
+    assert found.not_placed == 0
+
+
+def test_a_credit_without_id_means_the_artist_without_id_first(world):
+    known(world, (AIR, "Local Band"))
+    found = world.hear(play(10, **REHEARSAL))
+    assert set(found.listens) == {"album:name:localbanddemo", "artist:name:localband"}
+
+
+# What the library holds
+
+
+def test_who_wrote_a_tune_of_the_library_is_not_owned_for_it(world):
+    writer = EntityFactory.create_artist("Writer", id="artist:name:writer")
+    with closing(world.graph()) as graph:
+        graph.add_entity(writer, origin="beets")
+        graph.add_relationship(
+            make_relationship(
+                f"album:{VOYAGE}",
+                "artist:name:writer",
+                RelationshipType.CONTRIBUTOR,
+                "beets",
+                role="composer",
+            )
+        )
+    with world.manager.db.connection() as conn:
+        owned = owned_ids(conn)
+    assert "artist:name:writer" not in owned
+    assert f"artist:{HERBIE}" in owned
+
+
+def test_somebody_without_id_is_not_owned_because_a_namesake_with_one_is(world):
+    with world.manager.db.connection() as conn:
+        owned = owned_ids(conn)
+    assert "artist:name:localband" in owned
+    assert "artist:name:herbiehancock" not in owned
+
+
+# Who describes an album
+
+
+def described(world: World, origin: str, title: str, artist: str = "") -> None:
+    data = GraphData()
+    data.add_entity(
+        EntityFactory.create_album(
+            title, id=f"album:{SAFARI}", mbid=SAFARI, artist_credit=artist
+        )
+    )
+    with closing(world.graph()) as graph:
+        graph.replace_origin(origin, data)
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(("n", "l", "m"))))
+def test_a_noted_album_is_described_by_the_note_whoever_came_first(world, order):
+    for step in order * 2:
+        if step == "n":
+            described(world, "note", "Moon Safari", "Air")
+        elif step == "m":
+            described(world, "musicbrainz", "Moon Safari (MB)")
+        else:
+            heard_as = "Moon Safari [Remastered] FLAC"
+            world.write(world.hear(*plays(3, 10, MATCHED_SAFARI, heard_as)))
+    with closing(world.graph()) as graph:
+        album = graph.get_entity(f"album:{SAFARI}")
+    assert (album.name, album.artist_credit) == ("Moon Safari", "Air")
+
+
+def test_the_listens_and_the_services_describe_an_album_alike_in_any_order(world):
+    described(world, "musicbrainz", "Moon Safari (MB)")
+    world.write(world.hear(*plays(3, 10, MATCHED_SAFARI, "Moon Safari FLAC")))
+    described(world, "musicbrainz", "Moon Safari (MB)")
+    assert world.name_of(f"album:{SAFARI}") == "Moon Safari FLAC"
+
+
+def test_the_library_does_not_describe_again_what_was_entered_by_hand(world):
+    described(world, "manual", "By hand")
+    world.write(world.hear(*plays(3, 10, MATCHED_SAFARI, "Moon Safari FLAC")))
+    described(world, "beets", "Moon Safari")
+    assert world.name_of(f"album:{SAFARI}") == "By hand"
+
+
+# What is of the collection
+
+
+def test_the_definition_of_the_collection(world):
+    def said(*names: str) -> GraphData:
+        data = GraphData()
+        for name in names:
+            data.add_entity(EntityFactory.create_artist(name, id=f"artist:name:{name}"))
+        first, last = (f"artist:name:{name}" for name in (names[0], names[-1]))
+        kind = RelationshipType.MEMBER_OF
+        data.link(make_relationship(first, last, kind, "musicbrainz", "answer"))
+        return data
+
+    answered = said("plain", "credited", "heard", "both")
+    link = next(iter(answered.relationships))
+    answered.name("artist:name:plain", "Ye", NameRank.REFERENCE)
+    answered.heard = {
+        ("artist:name:credited", ""): True,
+        ("artist:name:heard", ""): False,
+        ("artist:name:both", ""): False,
+        ("artist:name:plain", "Ye"): False,
+        (link, ""): False,
+    }
+    world.write(world.hear(*plays(3, 10, MATCHED_SAFARI, "Moon Safari")))
+    with closing(world.graph()) as graph:
+        graph.replace_origin("musicbrainz", answered)
+        both = EntityFactory.create_artist("both", id="artist:name:both")
+        graph.add_entity(both, origin="note")
+        plain, credited = in_collection(graph.conn), in_collection(graph.conn, True)
+        listened = graph.conn.execute(
+            "SELECT id FROM relationships WHERE origin = 'listenbrainz'"
+        ).fetchall()
+    assert plain.held_by["artist:name:plain"] == {"musicbrainz"}
+    assert plain.held_by["artist:name:both"] == {"note"}
+    assert "beets" in plain.held_by[f"album:{VOYAGE}"]
+    for entity in ("artist:name:credited", "artist:name:heard", f"artist:{AIR}"):
+        assert entity not in plain
+    assert "artist:name:credited" in credited and "artist:name:heard" not in credited
+    assert plain.heard_links == {link, listened[0][0]}
+    assert plain.heard_names == {("artist:name:plain", "Ye", "musicbrainz")}

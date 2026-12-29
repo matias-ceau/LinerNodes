@@ -232,7 +232,9 @@ class SyncService:
                     NOTE_ORIGIN, self.notes.graph_data(self.library.db)
                 )
             if moved["added"] or moved["removed"]:
-                self.library.invalidate_graph_cache()
+                # The notes may now hold an artist whose answer only `--heard` asked for.
+                service.apply()
+                self.sync_notes()
                 parts.append(
                     f"notes read again: {moved['added']} links added, {moved['removed']} removed"
                 )
