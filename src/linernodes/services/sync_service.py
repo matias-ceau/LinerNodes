@@ -14,6 +14,9 @@ from ..backend.database.database import SCHEMA_VERSION, USER_TABLES, default_db_
 from ..backend.database.models import DatabaseManager
 from ..config.config_manager import ConfigManager
 from ..history import HistoryError, HistoryStore, ListenBrainzHistory, match_listens
+from ..history.heard import MIN_LISTENS, Heard, Plays, owned_ids, read_plays, weigh
+from ..history.heard import ORIGIN as HEARD
+from ..history.store import default_history_path
 from ..knowledge_graph.graph_db import GraphData, KnowledgeGraphDB
 from ..knowledge_graph.lookups import default_lookups_path
 from ..knowledge_graph.note_credits import NoteCredits
@@ -50,6 +53,8 @@ class SyncService:
         self.history_path = history_path
         self.lookups_path = lookups_path or default_lookups_path()
         self._library: DatabaseManager | None = None
+        # Read by the history step, for the credits step of the same run.
+        self._plays: list[Plays] | None = None
 
     @property
     def library(self) -> DatabaseManager:
@@ -120,7 +125,57 @@ class SyncService:
             )
         return "; ".join(messages)
 
+    @property
+    def min_listens(self) -> int:
+        """How often an album or an artist must have been heard to enter the graph."""
+        value = self.config.get("listenbrainz", "min_listens", MIN_LISTENS)
+        try:
+            # LINERNODES_LISTENBRAINZ_MIN_LISTENS=1 is read as true.
+            least = int(value)
+            if least < 1 or least != float(value):
+                raise ValueError
+        except (TypeError, ValueError, OverflowError) as error:
+            raise SyncError(
+                f"listenbrainz.min_listens must be a whole number, 1 or more, not {value!r}"
+            ) from error
+        return least
+
+    def _write_heard(self, plays: list[Plays], least: int) -> Heard:
+        """Put in the graph what was heard, and how much."""
+        found = weigh(plays, self.library.db, least)
+        with closing(KnowledgeGraphDB(self.db_path)) as graph:
+            graph.replace_origin(HEARD, found.graph)
+            graph.replace_listens(found.listens)
+        self.library.invalidate_graph_cache()
+        return found
+
+    def _match_history(self, store: HistoryStore, least: int) -> dict[str, int]:
+        """Link the listens to the owned tracks, then put in the graph what was heard."""
+        counts = match_listens(store, self.library.db)
+        self._plays = read_plays(store)
+        found = self._write_heard(self._plays, least)
+        with self.library.db.connection() as conn:
+            foreign = found.graph.entities.keys() - owned_ids(conn)
+        albums = sum(identity.startswith("album:") for identity in foreign)
+        return counts | {"albums": albums, "artists": len(foreign) - albums}
+
+    def _count_again(self) -> None:
+        """The credits and the notes may have named artists the listens count for."""
+        plays, self._plays = self._plays, None
+        try:
+            least = self.min_listens
+        except SyncError:
+            return  # the history step says so
+        if plays is None:
+            path = self.history_path or default_history_path()
+            if not path.exists():
+                return
+            with HistoryStore(path) as store:
+                plays = read_plays(store)
+        self._write_heard(plays, least)
+
     def sync_history(self) -> str:
+        least = self.min_listens
         source = self.listenbrainz()
         with closing(source), HistoryStore(self.history_path) as store:
             try:
@@ -128,18 +183,22 @@ class SyncService:
                 local, remote = store.count(source.account), source.count()
             finally:
                 # The library may have changed even when ListenBrainz does not answer.
-                match_listens(store, self.library.db)
+                heard = self._match_history(store, least)
         if local < remote:
             raise HistoryError(
                 f"{added} listens added, but {remote - local} are missing: import a new ListenBrainz export"
             )
-        return f"{added} listens added, {local} in total"
+        return (
+            f"{added} listens added, {local} in total, {heard['albums']:,} albums "
+            f"and {heard['artists']:,} artists heard but not owned"
+        )
 
     def import_history(self, export: Path) -> str:
+        least = self.min_listens
         source = self.listenbrainz()
         with HistoryStore(self.history_path) as store:
             added = source.import_export(export, store)
-            counts = match_listens(store, self.library.db)
+            counts = self._match_history(store, least)
         return f"{added} listens added, {counts['listens']} in total, {counts['owned_listens']} of owned tracks"
 
     def sync_notes(self) -> str:
@@ -177,6 +236,8 @@ class SyncService:
                 parts.append(
                     f"notes read again: {moved['added']} links added, {moved['removed']} removed"
                 )
+        self._count_again()
+        if self.notes.notes_dir.is_dir():
             waiting = len(self.note_credits.plan().changes)
             if waiting:
                 parts.append(f"{waiting} notes wait for linernodes notes credits")
@@ -190,10 +251,10 @@ class SyncService:
     def rebuild(self) -> str:
         """Build a new library database and put it in place once complete.
 
-        Everything comes again from beets, the notes and the kept MusicBrainz and Wikidata
-        answers. Links from other origins are carried over.
+        Everything comes again from beets, the listens, the notes and the kept MusicBrainz
+        and Wikidata answers. Links from other origins are carried over.
         """
-        again = self.enrichment().rebuildable()
+        again = (HEARD, *self.enrichment().rebuildable())
         carried, had_notes, version = _read_before_rebuild(self.db_path, again)
         building = self.db_path.with_name(f"{self.db_path.name}.new")
         _remove_database(building)
@@ -206,11 +267,12 @@ class SyncService:
                 for origin, data in carried.items():
                     graph.replace_origin(origin, data)
             new.sync_library()
+            # Before the credits, which also concern the heard albums.
+            with HistoryStore(self.history_path) as store:
+                new._match_history(store, new.min_listens)
             if had_notes or self.notes.notes_dir.is_dir():
                 new.sync_notes()
             new.sync_credits()
-            with HistoryStore(self.history_path) as store:
-                match_listens(store, new.library.db)
             stats = new.library.get_stats()
             _close_journal(building)
         except BaseException:

@@ -13,6 +13,7 @@ import sqlite3
 import time
 import unicodedata
 import zlib
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from dataclasses import dataclass, field
@@ -24,7 +25,12 @@ from ..backend.database.database import default_db_path
 from ..backend.database.models import DatabaseManager
 from ..config.config_manager import ConfigManager
 from ..knowledge_graph import wikidata
-from ..knowledge_graph.graph_db import GraphData, KnowledgeGraphDB, check_storable
+from ..knowledge_graph.graph_db import (
+    LISTENS_ORIGIN,
+    GraphData,
+    KnowledgeGraphDB,
+    check_storable,
+)
 from ..knowledge_graph.lookups import Answer, LookupStore, default_lookups_path
 from ..knowledge_graph.models import Album
 from ..knowledge_graph.musicbrainz_credits import (
@@ -48,6 +54,10 @@ logger = logging.getLogger(__name__)
 WIKIDATA = wikidata.ORIGIN
 MUSICBRAINZ_HOST = "musicbrainz.org"
 SERVICES = (MUSICBRAINZ, WIKIDATA)
+# What these alone hold is not of the library, nor noted.
+OUTSIDE = (*SERVICES, LISTENS_ORIGIN)
+# Marks, among what was wanted by hand, the artists only `--heard` asked about.
+HEARD_ARTIST = "heard artist"
 WIKIDATA_BATCH = 150  # artists in one query: well under Wikidata's 60 seconds
 GIVE_UP_AFTER = 3  # items refused in a row before the run stops
 
@@ -84,6 +94,19 @@ class RunResult:
     links: dict[str, dict[str, int]] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class _Said:
+    """What the answers about the library and its musicians name, and what they were."""
+
+    entities: frozenset[str]
+    links: frozenset[str]
+    basis: tuple[Any, ...]
+
+    @classmethod
+    def of(cls, data: GraphData, basis: tuple[Any, ...]) -> _Said:
+        return cls(frozenset(data.entities), frozenset(data.relationships), basis)
+
+
 class _Stop(Exception):
     """The run must end now; what was answered is kept."""
 
@@ -105,6 +128,7 @@ class EnrichService:
         self.clock: Callable[[], float] = time.monotonic
         self.sleep: Callable[[float], None] = time.sleep
         self._clients: dict[str, PoliteClient] = {}
+        self._said: dict[bool, _Said] = {}  # with and without --credited
 
     # What is concerned
 
@@ -133,8 +157,8 @@ class EnrichService:
         """IDs, as written, of the releases the owner has or noted and of those picked by hand."""
         rows = conn.execute(
             "SELECT DISTINCT mbid FROM entities WHERE entity_type = 'album' AND mbid != '' "
-            "AND id IN (SELECT entity_id FROM entity_origins WHERE origin NOT IN (?, ?))",
-            SERVICES,
+            "AND id IN (SELECT entity_id FROM entity_origins WHERE origin NOT IN (?, ?, ?))",
+            OUTSIDE,
         )
         return {row[0] for row in rows} | lookups.wanted("release")
 
@@ -142,39 +166,117 @@ class EnrichService:
         """Releases MusicBrainz can be asked about: an ID that is not one of its own never is."""
         return {mbid for mbid in self._album_ids(conn, lookups) if is_mbid(mbid)}
 
-    def _artists(self, conn: sqlite3.Connection, credited: bool) -> list[str]:
-        """Main artists of albums and tracks; with `credited`, then musicians of the credits."""
-        main = sorted(mbid for _, mbid in _artist_ids(conn) if is_mbid(mbid))
-        if not credited:
-            return main
-        known = set(main)
-        others = conn.execute(
-            "SELECT e.mbid FROM relationships r JOIN entities e ON e.id = r.target_id "
-            "WHERE r.origin = ? AND r.relationship_type = 'contributor' AND e.mbid != '' "
-            "GROUP BY e.mbid ORDER BY COUNT(*) DESC, e.mbid",
-            (MUSICBRAINZ,),
-        )
-        return main + [
-            row[0] for row in others if row[0] not in known and is_mbid(row[0])
-        ]
+    def _heard_albums(
+        self, conn: sqlite3.Connection, lookups: LookupStore
+    ) -> list[str]:
+        """Releases only the listens know, the most heard first."""
+        known = self._album_ids(conn, lookups)
+        return [mbid for mbid in _only_heard(conn, "album") if mbid not in known]
 
-    def _wikidata_artists(self, conn: sqlite3.Connection) -> list[str]:
+    def _heard_was_asked(self, conn: sqlite3.Connection, lookups: LookupStore) -> bool:
+        """Whether MusicBrainz ever answered about the music only heard."""
+        albums = lookups.keys(MUSICBRAINZ, "release", found=True)
+        artists = lookups.keys(MUSICBRAINZ, "artist", found=True)
+        return bool(
+            lookups.wanted(HEARD_ARTIST)
+            or not albums.isdisjoint(self._heard_albums(conn, lookups))
+            or not artists.isdisjoint(_only_heard(conn, "artist"))
+        )
+
+    def _without_heard(
+        self, conn: sqlite3.Connection, lookups: LookupStore, credited: bool = False
+    ) -> _Said | None:
+        """What MusicBrainz said, leaving out the answers only `--heard` asks for.
+
+        None when it was never asked about heard music: then the graph itself tells.
+        """
+        if not self._heard_was_asked(conn, lookups):
+            return None
+        basis = self._basis(conn, lookups)
+        known = self._said.get(credited)
+        if known is None or known.basis != basis:
+            data = GraphData()
+            for answer, build in self._library_answers(conn, lookups, data, credited):
+                _read(answer, build, data)
+            known = self._said[credited] = _Said.of(data, basis)
+        return known
+
+    def _basis(self, conn: sqlite3.Connection, lookups: LookupStore) -> tuple[Any, ...]:
+        """What `_without_heard` depends on: reading all the answers takes seconds."""
+        return (
+            self._albums(conn, lookups),
+            set(self._artists(conn, credited=False)),
+            lookups.asked_at(MUSICBRAINZ, "release"),
+            lookups.asked_at(MUSICBRAINZ, "artist"),
+            lookups.wanted(HEARD_ARTIST),
+        )
+
+    def _artists(
+        self,
+        conn: sqlite3.Connection,
+        credited: bool,
+        heard: bool = False,
+        plain: _Said | None = None,
+    ) -> list[str]:
+        """Main artists of albums and tracks; with `credited`, then musicians of the credits.
+
+        With `heard`, then the artists only heard, and the musicians of the heard albums.
+        """
+        found = sorted(mbid for _, mbid in _artist_ids(conn) if is_mbid(mbid))
+        rest: list[str] = []
+        if credited:
+            links = conn.execute(
+                "SELECT r.id, r.reference, e.mbid FROM relationships r "
+                "JOIN entities e ON e.id = r.target_id "
+                "WHERE r.origin = ? AND r.relationship_type = 'contributor' AND e.mbid != ''",
+                (MUSICBRAINZ,),
+            )
+            ours: Counter[str] = Counter()
+            theirs: Counter[str] = Counter()
+            for link, reference, mbid in links:
+                # A link without reference was written before answers were kept.
+                ours_too = plain is None or link in plain.links or not reference
+                (ours if ours_too else theirs)[mbid] += 1
+            found += _most_first(ours)
+            rest = _most_first(theirs)
+        if heard:
+            found += [m for m in _only_heard(conn, "artist") if m != VARIOUS_ARTISTS]
+            found += rest
+        return [mbid for mbid in dict.fromkeys(found) if is_mbid(mbid)]
+
+    def _wikidata_artists(
+        self,
+        conn: sqlite3.Connection,
+        heard: bool = False,
+        plain: _Said | None = None,
+    ) -> list[str]:
         """Every artist of the graph with an identifier Wikidata can be asked about."""
+        ours = {
+            mbid
+            for _, mbid in _known_artists(conn, plain)
+            if mbid != VARIOUS_ARTISTS and is_mbid(mbid)
+        }
+        if not heard:
+            return sorted(ours)
         rows = conn.execute(
-            "SELECT DISTINCT mbid FROM entities WHERE entity_type IN ('artist', 'person') "
-            "AND mbid != '' AND mbid != ? AND id IN "
-            "(SELECT entity_id FROM entity_origins WHERE origin != ?)",
+            "SELECT e.mbid FROM entities e LEFT JOIN entity_listens l ON l.entity_id = e.id "
+            "WHERE e.entity_type IN ('artist', 'person') AND e.mbid != '' AND e.mbid != ? "
+            "AND e.id IN (SELECT entity_id FROM entity_origins WHERE origin != ?) "
+            "ORDER BY COALESCE(l.listens, 0) DESC, e.mbid",
             (VARIOUS_ARTISTS, WIKIDATA),
         )
-        return sorted(row[0] for row in rows if is_mbid(row[0]))
+        others = dict.fromkeys(row[0] for row in rows if is_mbid(row[0]))
+        return sorted(ours) + [mbid for mbid in others if mbid not in ours]
 
-    def pending(self, credited: bool = False, refresh: bool = False) -> Pending:
+    def pending(
+        self, credited: bool = False, refresh: bool = False, heard: bool = False
+    ) -> Pending:
         """What a run would ask. Makes no request and creates no file."""
         with (
             closing(KnowledgeGraphDB(self.db_path)) as graph,
             LookupStore(self.lookups_path, create=False) as lookups,
         ):
-            return self._pending(graph.conn, lookups, credited, refresh)
+            return self._pending(graph.conn, lookups, credited, refresh, heard)
 
     def _pending(
         self,
@@ -182,6 +284,7 @@ class EnrichService:
         lookups: LookupStore,
         credited: bool,
         refresh: bool,
+        heard: bool,
     ) -> Pending:
         def missing(wanted: list[str], service: str, kind: str) -> list[str]:
             if refresh:
@@ -191,31 +294,41 @@ class EnrichService:
             asked = lookups.keys(service, kind)
             return [key for key in wanted if key not in asked]
 
+        albums = sorted(self._albums(conn, lookups))
+        if heard:
+            albums += self._heard_albums(conn, lookups)
+        plain = self._without_heard(conn, lookups, credited)
         return Pending(
-            missing(sorted(self._albums(conn, lookups)), MUSICBRAINZ, "release"),
-            missing(self._artists(conn, credited), MUSICBRAINZ, "artist"),
-            missing(self._wikidata_artists(conn), WIKIDATA, "artist"),
+            missing(albums, MUSICBRAINZ, "release"),
+            missing(self._artists(conn, credited, heard, plain), MUSICBRAINZ, "artist"),
+            missing(self._wikidata_artists(conn, heard, plain), WIKIDATA, "artist"),
         )
 
-    def status(self, credited: bool = False) -> dict[str, dict[str, int]]:
+    def status(
+        self, credited: bool = False, heard: bool = False
+    ) -> dict[str, dict[str, int]]:
         """For each kind of question: how many concerned, kept, not found, still to ask."""
         with (
             closing(KnowledgeGraphDB(self.db_path)) as graph,
             LookupStore(self.lookups_path, create=False) as lookups,
         ):
+            albums = self._albums(graph.conn, lookups)
+            if heard:
+                albums.update(self._heard_albums(graph.conn, lookups))
+            plain = self._without_heard(graph.conn, lookups, credited)
             concerned = {
                 "albums": (
-                    self._albums(graph.conn, lookups),
+                    albums,
                     MUSICBRAINZ,
                     "release",
                 ),
                 "artists": (
-                    set(self._artists(graph.conn, credited)),
+                    set(self._artists(graph.conn, credited, heard, plain)),
                     MUSICBRAINZ,
                     "artist",
                 ),
                 "artists on Wikidata": (
-                    set(self._wikidata_artists(graph.conn)),
+                    set(self._wikidata_artists(graph.conn, heard, plain)),
                     WIKIDATA,
                     "artist",
                 ),
@@ -240,6 +353,7 @@ class EnrichService:
         credited: bool = False,
         refresh: bool = False,
         on_step: Step | None = None,
+        heard: bool = False,
     ) -> RunResult:
         """Ask for what is missing, at the pace the services allow, then update the graph.
 
@@ -255,7 +369,7 @@ class EnrichService:
             if plan is not None:
                 return plan
             with closing(KnowledgeGraphDB(self.db_path)) as graph:
-                return self._pending(graph.conn, lookups, credited, refresh)
+                return self._pending(graph.conn, lookups, credited, refresh, heard)
 
         def applied() -> None:
             for origin, links in self.apply().items():
@@ -278,7 +392,12 @@ class EnrichService:
                 found = wanted(lookups)
                 budget.expect(Pending([], found.artists, found.wikidata).requests)
                 self._ask_musicbrainz(
-                    "artist", found.artists, artist_path, lookups, budget
+                    "artist",
+                    found.artists,
+                    artist_path,
+                    lookups,
+                    budget,
+                    self._asked_as_heard(lookups, credited) if heard else frozenset(),
                 )
                 applied()
                 found = wanted(lookups)
@@ -294,6 +413,14 @@ class EnrichService:
         applied()
         return result
 
+    def _asked_as_heard(self, lookups: LookupStore, credited: bool) -> frozenset[str]:
+        """Artists only `--heard` asks about: without it, their answers bring no question."""
+        with closing(KnowledgeGraphDB(self.db_path)) as graph:
+            plain = self._without_heard(graph.conn, lookups, credited)
+            ours = self._artists(graph.conn, credited, plain=plain)
+            asked = lookups.keys(MUSICBRAINZ, "artist")
+            return frozenset(_only_heard(graph.conn, "artist")) - {*ours, *asked}
+
     def _ask_musicbrainz(
         self,
         kind: str,
@@ -301,6 +428,7 @@ class EnrichService:
         path_of: Callable[[str], str],
         lookups: LookupStore,
         budget: _Budget,
+        as_heard: frozenset[str] = frozenset(),
     ) -> None:
         client = self._client(MUSICBRAINZ_HOST)
         for key in keys:
@@ -316,10 +444,13 @@ class EnrichService:
             except ServiceError as error:
                 budget.refused(kind, key, error)
                 continue
+            if key in as_heard:
+                lookups.want(HEARD_ARTIST, key)
             if body is None:
                 lookups.put_missing(MUSICBRAINZ, kind, key, url)
             else:
                 lookups.put(MUSICBRAINZ, kind, key, body, url)
+            self._said.clear()  # an answer may have changed within the same second
             budget.answered(kind, key, found=body is not None)
 
     def _ask_wikidata(
@@ -426,31 +557,54 @@ class EnrichService:
         conn: sqlite3.Connection,
         lookups: LookupStore,
         data: GraphData,
+        heard: bool = True,
     ) -> Iterator[tuple[Answer, _Build]]:
         """The kept answers of a service that concern the library, each with what reads it.
 
-        `data` is what the caller has read so far.
+        With `heard`, those about the music only heard too. `data` is what the caller has
+        read so far.
         """
         if service == MUSICBRAINZ:
-            albums = self._albums(conn, lookups)
-            for answer in lookups.answers(MUSICBRAINZ, "release"):
-                if answer.key in albums:
-                    yield answer, release_graph
-            artists = set(self._artists(conn, credited=False))
-            for answer in lookups.answers(MUSICBRAINZ, "artist"):
-                # A musician asked about with --credited counts while an album credits them.
-                if answer.key in artists or f"artist:{answer.key}" in data.entities:
-                    yield answer, artist_graph
+            read = set()
+            for answer, build in self._library_answers(conn, lookups, data):
+                read.add((answer.kind, answer.key))
+                yield answer, build
+            if not heard or not self._heard_was_asked(conn, lookups):
+                return
+            self._said[False] = _Said.of(data, self._basis(conn, lookups))
+            albums = set(self._heard_albums(conn, lookups))
+            artists = set(_only_heard(conn, "artist"))
+            for answer, build in _musicbrainz_answers(lookups, data, albums, artists):
+                if (answer.kind, answer.key) not in read:
+                    yield answer, build
         elif service == WIKIDATA:
-            names = _Names(conn)
+            plain = self._without_heard(conn, lookups)
+            # Somebody only heard does not make a name ambiguous for the others.
+            names = _Names(conn, plain)
 
             def influences(key: str, rows: Any, into: GraphData) -> None:
                 wikidata.wikidata_graph(key, rows, names, into)
 
-            artists = set(self._wikidata_artists(conn))
+            artists = set(self._wikidata_artists(conn, heard, plain))
             for answer in lookups.answers(WIKIDATA, "artist"):
                 if answer.key in artists:
                     yield answer, influences
+
+    def _library_answers(
+        self,
+        conn: sqlite3.Connection,
+        lookups: LookupStore,
+        data: GraphData,
+        credited: bool = False,
+    ) -> Iterator[tuple[Answer, _Build]]:
+        """MusicBrainz's answers, leaving out those only `--heard` asks for."""
+        artists = set(self._artists(conn, credited=False))
+        # With --credited, a heard artist the credits name would have been asked about too.
+        left_out = set() if credited else lookups.wanted(HEARD_ARTIST) - artists
+        albums = self._albums(conn, lookups)
+        for answer, build in _musicbrainz_answers(lookups, data, albums, artists):
+            if answer.kind != "artist" or answer.key not in left_out:
+                yield answer, build
 
     def report(self) -> dict[str, list[str]]:
         """What the owner may want to correct, in beets or in MusicBrainz. Nothing is changed."""
@@ -471,8 +625,8 @@ class EnrichService:
                 for row in conn.execute(
                     "SELECT name, attributes FROM entities WHERE entity_type = 'album' "
                     "AND (mbid IS NULL OR mbid = '') AND id IN "
-                    "(SELECT entity_id FROM entity_origins WHERE origin NOT IN (?, ?))",
-                    SERVICES,
+                    "(SELECT entity_id FROM entity_origins WHERE origin NOT IN (?, ?, ?))",
+                    OUTSIDE,
                 )
             )
             found["albums whose ID is not a MusicBrainz ID"] = sorted(
@@ -493,12 +647,14 @@ class EnrichService:
             unreadable = set()
             for service in SERVICES:
                 data = GraphData()
-                for answer, build in self._kept(service, conn, lookups, data):
+                for answer, build in self._kept(
+                    service, conn, lookups, data, heard=False
+                ):
                     if not _read(answer, build, data):
                         unreadable.add((answer.service, answer.kind, answer.key))
             found["answers that could not be read"] = sorted(map(" ".join, unreadable))
             written = _artists_in_beets(conn)
-            names = _Names(conn)
+            names = _Names(conn, self._without_heard(conn, lookups))
             different, bare = set(), []
             for answer in lookups.answers(MUSICBRAINZ, "release"):
                 if (
@@ -574,17 +730,12 @@ class _Budget:
 
 
 class _Names:
-    """Names and identifiers of the artists the graph knows without Wikidata."""
+    """Names and identifiers of the artists the graph knows without Wikidata or the listens."""
 
-    def __init__(self, conn: sqlite3.Connection) -> None:
+    def __init__(self, conn: sqlite3.Connection, plain: _Said | None) -> None:
         self._ids: dict[str, set[str]] = {}
         self._known: set[str] = set()
-        for name, mbid in conn.execute(
-            "SELECT name, mbid FROM entities WHERE entity_type IN ('artist', 'person') "
-            "AND mbid != '' AND id IN "
-            "(SELECT entity_id FROM entity_origins WHERE origin != ?)",
-            (WIKIDATA,),
-        ):
+        for name, mbid in _known_artists(conn, plain):
             self._ids.setdefault(normalize_name(name), set()).add(mbid)
             self._known.add(mbid)
 
@@ -653,13 +804,75 @@ def _oldest_first(wanted: Pending, lookups: LookupStore, limit: int | None) -> P
     return Pending(*chosen)
 
 
+def _musicbrainz_answers(
+    lookups: LookupStore, data: GraphData, albums: set[str], artists: set[str]
+) -> Iterator[tuple[Answer, _Build]]:
+    for answer in lookups.answers(MUSICBRAINZ, "release"):
+        if answer.key in albums:
+            yield answer, release_graph
+    for answer in lookups.answers(MUSICBRAINZ, "artist"):
+        # A musician asked about with --credited counts while an album credits them.
+        if answer.key in artists or f"artist:{answer.key}" in data.entities:
+            yield answer, artist_graph
+
+
+def _most_first(counts: Counter[str]) -> list[str]:
+    return sorted(counts, key=lambda mbid: (-counts[mbid], mbid))
+
+
+def _only_heard(conn: sqlite3.Connection, kind: str) -> list[str]:
+    """IDs of what the listens know and nothing else but the services, the most heard first."""
+    rows = conn.execute(
+        "SELECT e.mbid FROM entities e "
+        "JOIN entity_origins o ON o.entity_id = e.id AND o.origin = ? "
+        "LEFT JOIN entity_listens l ON l.entity_id = e.id "
+        "WHERE e.entity_type = ? AND e.id NOT IN "
+        "(SELECT entity_id FROM entity_origins WHERE origin NOT IN (?, ?, ?)) "
+        "ORDER BY COALESCE(l.listens, 0) DESC, e.mbid",
+        (LISTENS_ORIGIN, kind, *OUTSIDE),
+    )
+    return [row[0] for row in rows]
+
+
+def _known_artists(
+    conn: sqlite3.Connection, plain: _Said | None
+) -> list[tuple[str, str]]:
+    """Name and ID of the artists known without Wikidata, nor the listens.
+
+    `plain` is what MusicBrainz said apart from the heard music, None for all it said.
+    """
+    rows = conn.execute(
+        "SELECT e.id, e.name, e.mbid, MAX(o.origin != ?) FROM entities e "
+        "JOIN entity_origins o ON o.entity_id = e.id AND o.origin NOT IN (?, ?) "
+        "WHERE e.entity_type IN ('artist', 'person') AND e.mbid != '' GROUP BY e.id",
+        (MUSICBRAINZ, WIKIDATA, LISTENS_ORIGIN),
+    ).fetchall()
+    unanswered: set[str] = set()
+    if plain is not None:
+        # Written before answers were kept.
+        for ends in conn.execute(
+            "SELECT source_id, target_id FROM relationships "
+            "WHERE origin = ? AND COALESCE(reference, '') = ''",
+            (MUSICBRAINZ,),
+        ):
+            unanswered.update(ends)
+    return [
+        (name, mbid)
+        for identity, name, mbid, elsewhere in rows
+        if elsewhere
+        or plain is None
+        or identity in plain.entities
+        or identity in unanswered
+    ]
+
+
 def _artist_ids(conn: sqlite3.Connection) -> list[tuple[str, str]]:
     """Name and ID, as written, of the main artists of albums and tracks."""
     rows = conn.execute(
         "SELECT DISTINCT name, mbid FROM entities WHERE entity_type IN ('artist', 'person') "
         "AND mbid != '' AND mbid != ? AND id IN "
-        "(SELECT entity_id FROM entity_origins WHERE origin NOT IN (?, ?))",
-        (VARIOUS_ARTISTS, *SERVICES),
+        "(SELECT entity_id FROM entity_origins WHERE origin NOT IN (?, ?, ?))",
+        (VARIOUS_ARTISTS, *OUTSIDE),
     )
     return [(name, mbid) for name, mbid in rows]
 

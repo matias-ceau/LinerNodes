@@ -318,13 +318,15 @@ def top(*options: str) -> list[tuple[int, str, int, int, int, str]]:
     found = []
     for line in run("history", "top", *options).splitlines():
         cells = re.fullmatch(
-            r"\W*(\d+)\W+(.+?)\W+([\d,]+)\W+(\d{4})\W+(\d{4})\W+(not owned|owned)\W*",
+            r" *(\d+)\. (.+): ([\d,]+) listens?, (\d{4})(?:-(\d{4}))?, (not owned|owned)",
             line,
         )
         if cells:
             rank, name, listens, first, last, owned = cells.groups()
             count = int(listens.replace(",", ""))
-            found.append((int(rank), name, count, int(first), int(last), owned))
+            found.append(
+                (int(rank), name, count, int(first), int(last or first), owned)
+            )
     return found
 
 

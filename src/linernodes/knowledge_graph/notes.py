@@ -17,7 +17,13 @@ from pathlib import Path
 
 from ..backend.database.database import LinerDatabase, default_db_path
 from ..text import normalize_name, normalize_title, same_name_key
-from .graph_db import GraphData, NameRank, entity_id, make_relationship
+from .graph_db import (
+    LISTENS_ORIGIN,
+    GraphData,
+    NameRank,
+    entity_id,
+    make_relationship,
+)
 from .models import Album, Artist, EntityType, Genre, Label, Person, RelationshipType
 
 ORIGIN = "note"
@@ -693,8 +699,9 @@ class _ArtistNames:
         with library.connection() as conn:
             for row in conn.execute(
                 "SELECT name, mbid FROM entities WHERE mbid IS NOT NULL AND entity_type IN ('artist', 'person')"
-                " AND id IN (SELECT entity_id FROM entity_origins WHERE origin != ?)",
-                (ORIGIN,),
+                # Somebody only heard is no artist of the library: a note does not mean them.
+                " AND id IN (SELECT entity_id FROM entity_origins WHERE origin NOT IN (?, ?))",
+                (ORIGIN, LISTENS_ORIGIN),
             ):
                 self._ids[normalize_name(row["name"])].add(row["mbid"])
             # An artist is found under each of their usual names. How one record credited

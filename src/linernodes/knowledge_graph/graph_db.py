@@ -64,6 +64,12 @@ CREATE TABLE IF NOT EXISTS entity_names (
     uses INTEGER NOT NULL,
     PRIMARY KEY (entity_id, name, origin)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS entity_listens (
+    entity_id TEXT PRIMARY KEY,
+    listens INTEGER NOT NULL,
+    first_at INTEGER NOT NULL,
+    last_at INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_entities_type ON entities(entity_type);
 CREATE INDEX IF NOT EXISTS idx_entities_mbid ON entities(mbid);
 CREATE INDEX IF NOT EXISTS idx_relationships_source ON relationships(source_id);
@@ -71,11 +77,15 @@ CREATE INDEX IF NOT EXISTS idx_relationships_target ON relationships(target_id);
 CREATE INDEX IF NOT EXISTS idx_relationships_origin ON relationships(origin);
 """
 
-NAMES_TABLE = next(
-    f"{statement};"
+# Tables that files of the same version may lack, being older than them.
+LATER_TABLES = tuple(
+    statement
     for statement in GRAPH_SCHEMA.split(";")
-    if "entity_names" in statement
+    if "TABLE IF NOT EXISTS entity_names" in statement
+    or "TABLE IF NOT EXISTS entity_listens" in statement
 )
+
+LISTENS_ORIGIN = "listenbrainz"  # what the listening history alone says
 
 _CLASSES: dict[EntityType, type[BaseEntity]] = {
     EntityType.ALBUM: Album,
@@ -417,7 +427,7 @@ class KnowledgeGraphDB:
             self.conn.execute("DELETE FROM entity_origins WHERE origin = ?", (origin,))
             for entity in data.entities.values():
                 self._write_entity(
-                    entity, origin, overwrite=self._only_from(entity.id, origin)
+                    entity, origin, overwrite=self._may_describe(entity, origin)
                 )
             self._write_relationships(
                 r for i, r in data.relationships.items() if i not in before
@@ -451,12 +461,36 @@ class KnowledgeGraphDB:
                 for (entity, name), (rank, uses) in data.names.items()
             ),
         )
-        self.conn.execute(
-            "UPDATE entities SET name = ("
-            "SELECT name FROM entity_names WHERE entity_id = entities.id "
-            "GROUP BY name ORDER BY MIN(rank), SUM(uses) DESC, name LIMIT 1) "
-            "WHERE id IN (SELECT entity_id FROM entity_names)"
-        )
+        # The names the listens give only count for whom nothing else knows.
+        for given_by, concerned in (
+            (
+                "origin != :listens",
+                "SELECT entity_id FROM entity_names WHERE origin != :listens",
+            ),
+            (
+                "origin = :listens",
+                (
+                    "SELECT entity_id FROM entity_names WHERE origin = :listens "
+                    "EXCEPT SELECT entity_id FROM entity_origins WHERE origin != :listens"
+                ),
+            ),
+        ):
+            self.conn.execute(
+                "UPDATE entities SET name = ("
+                f"SELECT name FROM entity_names WHERE entity_id = entities.id AND {given_by} "
+                "GROUP BY name ORDER BY MIN(rank), SUM(uses) DESC, name LIMIT 1) "
+                f"WHERE id IN ({concerned})",
+                {"listens": LISTENS_ORIGIN},
+            )
+
+    def replace_listens(self, listens: dict[str, tuple[int, int, int]]) -> None:
+        """Replace how much each entity was heard: listens, first and last time."""
+        with self.conn:
+            self.conn.execute("DELETE FROM entity_listens")
+            self.conn.executemany(
+                "INSERT INTO entity_listens VALUES (?, ?, ?, ?)",
+                ((entity, *found) for entity, found in sorted(listens.items())),
+            )
 
     def names(self, without: str | None = None) -> dict[str, set[str]]:
         """Every name recorded for each entity, leaving out what one origin says."""
@@ -468,12 +502,23 @@ class KnowledgeGraphDB:
             found.setdefault(entity, set()).add(name)
         return found
 
-    def _only_from(self, entity_id: str | None, origin: str) -> bool:
-        row = self.conn.execute(
-            "SELECT 1 FROM entity_origins WHERE entity_id = ? AND origin != ? LIMIT 1",
-            (entity_id, origin),
-        ).fetchone()
-        return row is None
+    def _may_describe(self, entity: BaseEntity, origin: str) -> bool:
+        """Whether what `origin` says of an entity replaces what is stored.
+
+        The first origin to name an entity describes it. What the listens say is poorer:
+        it gives way to anybody for an artist, and to the library for an album.
+        """
+        others = {
+            row[0]
+            for row in self.conn.execute(
+                "SELECT origin FROM entity_origins WHERE entity_id = ? AND origin != ?",
+                (entity.id, origin),
+            )
+        }
+        if LISTENS_ORIGIN in others and entity.entity_type is EntityType.ALBUM:
+            answers = {LISTENS_ORIGIN, "musicbrainz", "wikidata"}
+            return origin == "beets" and others <= answers
+        return others <= {LISTENS_ORIGIN}
 
     def unreferenced(self, origin: str) -> GraphData:
         """Links of `origin` that name no reference, with the entities they join.

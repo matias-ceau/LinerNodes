@@ -517,7 +517,8 @@ class DatabaseManager:
                 for row in conn.execute(
                     """SELECT s.source_id, s.availability, s.track_id, s.source_url,
                               t.title, t.artist_credit, t.album_id, t.track_number, t.disc_number,
-                              t.duration_ms, t.genre, t.year, t.bpm, t.file_format, t.mbid
+                              t.duration_ms, t.genre, t.year, t.bpm, t.file_format, t.mbid,
+                              t.artist_mbid
                        FROM sources s JOIN tracks t ON t.id = s.track_id
                        WHERE s.source_type = ?""",
                     (source_type,),
@@ -541,6 +542,7 @@ class DatabaseManager:
                     "bpm": track.bpm,
                     "file_format": track.format,
                     "mbid": track.mbid,
+                    "artist_mbid": track.artist_mbid,
                 }
                 row = known.get(track.source_id)
                 if row is None:

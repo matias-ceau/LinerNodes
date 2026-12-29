@@ -65,10 +65,12 @@ def history_sync() -> None:
 def history_stats() -> None:
     """Show what the history holds."""
     from ..history import HistoryStore, match_listens
+    from ..history.heard import heard
 
     console = Console()
     with _clear_errors(), HistoryStore() as store:
-        counts = match_listens(store, SyncService().library.db)
+        library = SyncService().library.db
+        counts = match_listens(store, library)
         if not counts["listens"]:
             click.echo("No listens yet: see linernodes history import")
             return
@@ -78,6 +80,7 @@ def history_stats() -> None:
         top = store.conn.execute(
             "SELECT artist, COUNT(*) AS plays FROM listens GROUP BY artist ORDER BY plays DESC, artist LIMIT 10"
         ).fetchall()
+        not_placed = heard(store, library).not_placed
     share = 100 * counts["owned_listens"] / counts["listens"]
     console.print(
         f"{counts['listens']:,} listens of {counts['recordings']:,} recordings, "
@@ -86,10 +89,55 @@ def history_stats() -> None:
     console.print(
         f"{counts['owned_listens']:,} listens ({share:.0f}%) are of tracks in the library"
     )
+    console.print(
+        f"{not_placed:,} listens not placed (no ListenBrainz match, no owned track)",
+        soft_wrap=True,
+    )
     table = Table("Artist", "Listens")
     for row in top:
         table.add_row(escape(row["artist"]), f"{row['plays']:,}")
     console.print(table)
+
+
+@history.command("top")
+@click.option("--albums", is_flag=True, help="Show albums instead of artists.")
+@click.option("--not-owned", is_flag=True, help="Only what the library does not hold.")
+@click.option(
+    "--limit",
+    type=click.IntRange(min=1),
+    default=20,
+    show_default=True,
+    help="Lines shown.",
+)
+def history_top(albums: bool, not_owned: bool, limit: int) -> None:
+    """Show the most heard artists, or albums."""
+    from ..history.heard import owned_ids
+
+    kinds = ("album", "album") if albums else ("artist", "person")
+    with _clear_errors(), SyncService().library.db.connection() as conn:
+        rows = conn.execute(
+            "SELECT e.id, e.name, l.listens, l.first_at, l.last_at "
+            "FROM entity_listens l JOIN entities e ON e.id = l.entity_id "
+            "WHERE e.entity_type IN (?, ?) ORDER BY l.listens DESC, e.name, e.id",
+            kinds,
+        ).fetchall()
+        owned = owned_ids(conn)
+    if not rows:
+        click.echo("Nothing heard yet.")
+        return
+    shown = [row for row in rows if not (not_owned and row["id"] in owned)]
+    if not shown:
+        click.echo("Everything heard is in the library.")
+    for rank, row in enumerate(shown[:limit], 1):
+        first, last = (
+            datetime.fromtimestamp(row[at]).year for at in ("first_at", "last_at")
+        )
+        click.echo(
+            f"{rank:>3}. {' '.join(row['name'].split())}: "
+            f"{row['listens']:,} {'listen' if row['listens'] == 1 else 'listens'}, "
+            f"{first if first == last else f'{first}-{last}'}, "
+            f"{'owned' if row['id'] in owned else 'not owned'}"
+        )
 
 
 @click.group()
@@ -263,6 +311,11 @@ def rebuild() -> None:
     help="Also ask about the musicians found in the credits.",
 )
 @click.option(
+    "--heard",
+    is_flag=True,
+    help="Also ask about the albums and artists heard but not owned.",
+)
+@click.option(
     "--limit", type=click.IntRange(min=1), help="Stop after this many requests."
 )
 @click.option("--refresh", is_flag=True, help="Ask again for what is already kept.")
@@ -272,7 +325,9 @@ def rebuild() -> None:
     is_flag=True,
     help="Show what is kept and what is missing, without any request.",
 )
-def enrich(credited: bool, limit: int | None, refresh: bool, only_status: bool) -> None:
+def enrich(
+    credited: bool, heard: bool, limit: int | None, refresh: bool, only_status: bool
+) -> None:
     """Ask MusicBrainz and Wikidata for credits and artist links, and keep their answers.
 
     One request per second: the first run takes about an hour. It can be stopped
@@ -285,7 +340,7 @@ def enrich(credited: bool, limit: int | None, refresh: bool, only_status: bool) 
     with _clear_errors():
         service = SyncService().enrichment()
         if not only_status:
-            waiting = service.pending(credited, refresh).requests
+            waiting = service.pending(credited, refresh, heard).requests
             columns = (
                 TextColumn("{task.description}"),
                 BarColumn(),
@@ -308,7 +363,7 @@ def enrich(credited: bool, limit: int | None, refresh: bool, only_status: bool) 
                         description=f"{kind}: {outcome}",
                     )
 
-                result = service.run(limit, credited, refresh, step)
+                result = service.run(limit, credited, refresh, step, heard)
             failed = bool(result.gave_up)
             console.print(
                 f"{result.requests} requests: {result.kept} answers kept, "
@@ -321,7 +376,7 @@ def enrich(credited: bool, limit: int | None, refresh: bool, only_status: bool) 
             if result.stopped:
                 console.print(f"Stopped: {escape(result.stopped)}", soft_wrap=True)
         table = Table("", "Concerned", "Kept", "Not found", "To ask")
-        for name, counts in service.status(credited).items():
+        for name, counts in service.status(credited, heard).items():
             table.add_row(name, *(f"{n:,}" for n in counts.values()))
         console.print(table)
         for title, items in service.report().items():

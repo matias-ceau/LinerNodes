@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from ...knowledge_graph.graph_db import GRAPH_SCHEMA, NAMES_TABLE
+from ...knowledge_graph.graph_db import GRAPH_SCHEMA, LATER_TABLES
 
 
 # XDG fallback without external dependency
@@ -74,8 +74,7 @@ class LinerDatabase:
         with self.connection() as conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             if version == SCHEMA_VERSION:
-                # Files made before names were kept only lack this table.
-                conn.execute(NAMES_TABLE)
+                self._add_what_is_new(conn)
                 return
             if conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1"
@@ -89,6 +88,14 @@ class LinerDatabase:
             self._create_indexes(conn)
             self._create_views(conn)
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    def _add_what_is_new(self, conn: sqlite3.Connection) -> None:
+        """Give a file made by an earlier step what it lacks. The next sync fills it."""
+        for table in LATER_TABLES:
+            conn.execute(table)
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(tracks)")}
+        if "artist_mbid" not in columns:
+            conn.execute("ALTER TABLE tracks ADD COLUMN artist_mbid TEXT")
 
     @contextmanager
     def connection(self):
@@ -177,6 +184,7 @@ class LinerDatabase:
                 key_signature TEXT,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                artist_mbid TEXT,  -- when the track is credited to one artist
                 FOREIGN KEY (album_id) REFERENCES albums(id) ON DELETE CASCADE
             )
         """)

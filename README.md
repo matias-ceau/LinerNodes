@@ -231,6 +231,7 @@ services:
 
 listenbrainz:
   username: your_name
+  min_listens: 3                            # heard this often, an album or artist enters the graph
 
 notes:
   dir: ~/Sync/brain-dump/music              # shared by humans and AI
@@ -247,13 +248,17 @@ mpd:
 linernodes sync                      # beets, ListenBrainz, notes, then the kept credits
 linernodes enrich                    # ask MusicBrainz and Wikidata for what is missing
 linernodes enrich --credited         # also ask about the musicians found in the credits
+linernodes enrich --heard            # also ask about the albums and artists heard but not owned
 linernodes enrich --limit 100        # stop after 100 requests
 linernodes enrich --refresh          # ask again for what is already kept
 linernodes enrich --status           # what is kept, missing, to correct; no request
 linernodes sources sync beets        # one source only
 linernodes history import FILE.zip   # past listens, from a ListenBrainz export
 linernodes history sync              # recent listens
-linernodes history stats
+linernodes history stats             # what the history holds, and the listens not placed
+linernodes history top               # the 20 most heard artists; --limit 50 shows more
+linernodes history top --albums      # the 20 most heard albums
+linernodes history top --not-owned   # only what the library does not hold
 linernodes notes import [--apply]    # first copy of the notes
 linernodes notes check               # malformed notes, conflicts, albums not in the library
 linernodes notes credits             # which notes would get or update their credits block
