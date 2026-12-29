@@ -55,6 +55,9 @@ class SyncService:
         self._library: DatabaseManager | None = None
         # Read by the history step, for the credits step of the same run.
         self._plays: list[Plays] | None = None
+        self._heard: tuple[int, Heard] | None = (
+            None  # what they gave, at which threshold
+        )
         # Every note read so far: one whose content is the same is not parsed again.
         self._parsed: dict[Path, Note] = {}
 
@@ -143,9 +146,11 @@ class SyncService:
             ) from error
         return least
 
-    def _write_heard(self, plays: list[Plays], least: int) -> Heard:
+    def _write_heard(
+        self, plays: list[Plays], least: int, last: Heard | None = None
+    ) -> Heard:
         """Put in the graph what was heard, and how much."""
-        found = weigh(plays, self.library.db, least)
+        found = weigh(plays, self.library.db, least, last)
         with closing(KnowledgeGraphDB(self.db_path)) as graph:
             graph.replace_origin(HEARD, found.graph)
             graph.replace_listens(found.listens)
@@ -157,6 +162,7 @@ class SyncService:
         counts = match_listens(store, self.library.db)
         self._plays = read_plays(store)
         found = self._write_heard(self._plays, least)
+        self._heard = least, found
         with self.library.db.connection() as conn:
             foreign = found.graph.entities.keys() - owned_ids(conn)
         albums = sum(identity.startswith("album:") for identity in foreign)
@@ -165,6 +171,7 @@ class SyncService:
     def _count_again(self) -> None:
         """The credits and the notes may have named artists the listens count for."""
         plays, self._plays = self._plays, None
+        heard, self._heard = self._heard, None
         try:
             least = self.min_listens
         except SyncError:
@@ -175,7 +182,9 @@ class SyncService:
                 return
             with HistoryStore(path) as store:
                 plays = read_plays(store)
-        self._write_heard(plays, least)
+            heard = None
+        last = heard[1] if heard and heard[0] == least else None
+        self._write_heard(plays, least, last)
 
     def sync_history(self) -> str:
         least = self.min_listens
