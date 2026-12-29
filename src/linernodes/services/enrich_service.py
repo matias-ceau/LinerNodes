@@ -17,6 +17,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -514,9 +515,12 @@ class EnrichService:
         for answer, build in answers:
             _read(answer, build, data)
         for credited, answers in self._heard_answers(service, conn, lookups, data):
+            first = next(answers, None)
+            if first is None:
+                continue
             known = data.entities.keys() | data.relationships.keys()
             names = {key: list(found) for key, found in data.names.items()}
-            for answer, build in answers:
+            for answer, build in chain((first,), answers):
                 _read(answer, build, data)
             said = data.entities.keys() | data.relationships.keys()
             data.heard |= {(thing, ""): credited for thing in said - known}

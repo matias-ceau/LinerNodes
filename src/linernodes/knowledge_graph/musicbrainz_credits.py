@@ -191,13 +191,11 @@ def _genres(
     for genre in answer.get("genres") or []:
         name = genre.get("name")
         if name and genre.get("count", 1) > 0:
-            target = data.add_entity(
-                Genre(
-                    id=entity_id(EntityType.GENRE, name),
-                    entity_type=EntityType.GENRE,
-                    name=name,
+            target = entity_id(EntityType.GENRE, name)
+            if target not in data.entities:
+                data.add_entity(
+                    Genre(id=target, entity_type=EntityType.GENRE, name=name)
                 )
-            )
             data.link(
                 make_relationship(
                     source, target, RelationshipType.HAS_GENRE, ORIGIN, reference
@@ -242,6 +240,7 @@ class _Credits:
         return found
 
 
+@lru_cache(maxsize=1 << 12)
 def _position(track: str) -> tuple[int, ...]:
     return tuple(int(part) if part.isdigit() else 0 for part in track.split("."))
 
@@ -325,14 +324,11 @@ def _work(found: dict[str, Any], data: GraphData) -> str | None:
     mbid, title = found.get("id"), found.get("title")
     if not mbid or not title:
         return None
-    work = data.add_entity(
-        BaseEntity(
-            id=entity_id(EntityType.WORK, title, mbid),
-            entity_type=EntityType.WORK,
-            name=title,
-            mbid=mbid,
+    work = entity_id(EntityType.WORK, title, mbid)
+    if work not in data.entities:
+        data.add_entity(
+            BaseEntity(id=work, entity_type=EntityType.WORK, name=title, mbid=mbid)
         )
-    )
     for relation in found.get("relations") or []:
         writer = _artist(relation.get("artist"), data)
         if writer:

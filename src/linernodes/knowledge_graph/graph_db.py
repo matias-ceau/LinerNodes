@@ -309,6 +309,11 @@ def _lasting_fields(kind: type[BaseEntity]) -> tuple[str, ...]:
     return tuple(name for name in _extra_fields(kind) if name not in _TIMES)
 
 
+def _lasting(entity: BaseEntity) -> dict[str, Any]:
+    """All of `_extra` but the times."""
+    return {name: getattr(entity, name) for name in _lasting_fields(type(entity))}
+
+
 def _extra(entity: BaseEntity) -> dict[str, Any]:
     return {name: getattr(entity, name) for name in _extra_fields(type(entity))}
 
@@ -334,16 +339,17 @@ def check_storable(data: GraphData) -> None:
     entities, links = data.entities.values(), data.relationships.values()
     try:
         # All in one go, as nearly every answer passes.
-        said: list[Any] = [_dumps([_extra(e) for e in entities])]
+        said: list[Any] = [_dumps([_lasting(e) for e in entities])]
         said.append(_dumps([r.attributes for r in links]))
         said += [name for _, name in data.names]
         for e in entities:
             said += (e.id, e.name, e.mbid or "")
+            said += (e.created_at.isoformat(), e.updated_at.isoformat())
         for r in links:
             said += (r.id, r.source_id, r.target_id, r.role, r.reference or "")
         "\n".join(said).encode("utf-8")
         return
-    except (TypeError, ValueError):
+    except (AttributeError, TypeError, ValueError):
         pass  # look closer, to tell what is wrong
 
     def text(value: Any) -> None:
@@ -390,8 +396,7 @@ def _entity_row(entity: BaseEntity, stored: tuple[Any, ...] | None) -> tuple[Any
     """
     row = entity.id, entity.entity_type.value, entity.name, entity.mbid
     if stored:
-        lasting = _lasting_fields(type(entity))
-        said = _dumps({name: getattr(entity, name) for name in lasting})[1:]
+        said = _dumps(_lasting(entity))[1:]
         written: str = stored[4]
         if written.endswith(said) and _START.fullmatch(
             written, 0, len(written) - len(said)

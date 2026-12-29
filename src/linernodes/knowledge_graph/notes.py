@@ -743,11 +743,12 @@ def _title(note: Note) -> str:
 
 def _markdown_files(folder: Path) -> list[Path]:
     """Return the notes of a folder, without hidden folders and Syncthing conflicts."""
+    above = len(folder.parts)
     return sorted(
         path
         for path in folder.rglob("*.md")
         if ".sync-conflict-" not in path.name
-        and not any(part.startswith(".") for part in path.relative_to(folder).parts)
+        and not any(part.startswith(".") for part in path.parts[above:])
     )
 
 

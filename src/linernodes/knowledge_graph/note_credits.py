@@ -11,6 +11,7 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -201,20 +202,29 @@ class CreditsGraph:
 
 
 def _tracks(attributes: str) -> tuple[str, ...]:
-    found = json.loads(attributes).get("tracks") or []
-    return tuple(str(track) for track in found)
+    return _tracks_and_qualifiers(attributes)[0]
 
 
-def _credit(person: str, row: Any) -> Credit:
-    attributes = json.loads(row["attributes"])
+# Most links of a record say one of a few things: "on every track", for instance.
+@lru_cache(maxsize=1 << 14)
+def _tracks_and_qualifiers(stored: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The tracks of a link, and the qualifiers that hold for every one of them."""
+    attributes = json.loads(stored)
     tracks = tuple(str(track) for track in attributes.get("tracks") or [])
     qualifiers = attributes.get("qualifiers") or {}
     whole = tuple(
         name for name in sorted(qualifiers) if set(qualifiers[name]) >= set(tracks)
     )
-    return Credit(person, plain(row["role"]), tracks, whole)
+    return tracks, whole
 
 
+def _credit(person: str, row: Any) -> Credit:
+    return Credit(
+        person, plain(row["role"]), *_tracks_and_qualifiers(row["attributes"])
+    )
+
+
+@lru_cache(maxsize=1 << 16)
 def plain(text: str) -> str:
     """Text from outside, safe on one line of a note: no line break, no comment or link mark."""
     text = " ".join(text.split())
@@ -228,6 +238,7 @@ def _is_music(role: str) -> bool:
     return role not in PRODUCTION and role not in LEFT_OUT and role not in WRITERS
 
 
+@lru_cache(maxsize=1 << 12)
 def _position(track: str) -> tuple[int, ...]:
     return tuple(int(part) if part.isdigit() else 0 for part in track.split("."))
 
