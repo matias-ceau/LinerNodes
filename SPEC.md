@@ -41,6 +41,8 @@ Measured on 2026-12-29, reading only.
 - An album of the library doubled by a heard copy of itself: a listen linked to an owned track never makes an album.
 - `enrich` without `--heard` asking about anything it did not ask before this step.
 - A note written, created or changed.
+- What a note says, what `notes credits` or `notes people` would write, or the artist a people note belongs to, changed by music that is only heard: neither by a `sync`, nor after `enrich --heard`.
+- A command stopped for good by one stored listen: a listen cannot be deleted or corrected, so whatever it holds must be read or passed over.
 - A link in the graph that claims more than the listens say: a heard artist is linked to a heard album as somebody who is on it, never as its artist.
 
 ## Design
@@ -59,13 +61,28 @@ A listen that counts for neither is "not placed".
 
 Under the origin `listenbrainz`, rebuilt at each `sync` from the history alone, like every origin that can be computed again:
 
-- **An album** for each release that is not owned, has a title, and was heard at least 3 times in all (every listen that counts for it). Its identity is the release ID, the same identity MusicBrainz's answers use, so that the credits `enrich` brings are links of the same node. The node keeps the title the listens gave: an entity several origins hold is described by the first that named it, as everywhere in the graph. "Not owned" means that the library holds no such release; an album only a note knows can enter. Its title is the `release_name` its listens give most often; among equals, the first in alphabetical order. A release whose listens give no title is not an album of the graph; its listens still count for their artists.
+- **An album** for each release that is not owned, has a title, and was heard at least 3 times in all (every listen that counts for it). Its identity is the release ID, the same identity MusicBrainz's answers use, so that the credits `enrich` brings are links of the same node. The title the listens give is the weakest description there is: beets and the notes describe the album instead, whenever they name it, before or after the listens did, so that a database brought up to date and one built again describe it alike. Among the listens and the services, the node keeps the title the listens gave: the first that named it describes it, as everywhere in the graph. "Not owned" means that the library holds no such release; an album only a note knows can enter. Its title is the `release_name` its listens give most often; among equals, the first in alphabetical order. A release whose listens give no title is not an album of the graph; its listens still count for their artists.
 - **An artist** for each artist of the matches heard at least 3 times in all, and for each artist on an album that enters, owned or not by other origins. Identity: the MusicBrainz ID. The credited names the listens give are recorded as names of the weakest kind (step 2b: how one record credited somebody), each with the number of listens that give it. An artist known only from listens bears the credited name given most often; an artist another origin also knows keeps the name they had without the listens, however often the listens give another one, and also when that name is itself of the weakest kind (a library name in another script). An artist of whom the listens give no name and no other origin knows does not enter the graph.
 - **A link** from each album that enters to each artist of the listens that count for it: the graph's `contributor` relationship, with an empty role, the release ID as reference. It says the artist is on the album, nothing more. MusicBrainz's answer says who the album is by.
 
 The threshold is the setting `listenbrainz.min_listens` (default 3; 1 takes everything).
 
 The same history always gives the same graph, whatever the order the listens were imported in.
+
+### The collection, and what is only heard
+
+Since this step the graph holds two kinds of things, and several readers must tell them apart. One definition, written once in the code (a function of `knowledge_graph/graph_db.py`) and used by every reader below:
+
+- An entity is **of the collection** when beets, a note or `manual` holds it, or when the answers kept from the services say it without `--heard`: the answers `enrich` asks for without that option (about an owned or noted album, about an artist of the collection), read alone.
+- Everything else is **only heard**: what `listenbrainz` alone holds, what only the answers `--heard` brought say, or both.
+
+What is only heard exists in the graph, is counted, is shown by `history top` and can be asked about with `--heard`. For everything that concerns the notes and the default enrichment, it is as if it were not there:
+
+- **Reading the notes.** A name in a note never means somebody only heard, with or without an ID, alone of that name or not. The name means the artist of the collection it meant before, or the artist without ID the note itself makes.
+- **`notes credits`, `notes people`, `notes check`.** Somebody only heard bears no name: they own no people note, make nobody a homonym, earn no note, and no sentence of a block names them. The plans are the same as with a graph without them.
+- **`enrich` without `--heard`** asks, counts and reports as if they were not there (below).
+
+The same person may therefore be twice in the graph for a while: once from a note, without ID, once from the listens, with their ID. Only the owner joins them, by writing the ID in the note. Joining by name alone is a guess the listens are too many for.
 
 ### How much was heard
 
@@ -91,7 +108,9 @@ CREATE TABLE entity_listens (
 - `linernodes enrich --status --heard` counts them too.
 - "Only knows from listens" means: no origin but `listenbrainz` and the services holds it. A heard artist stays one once MusicBrainz or Wikidata has answered about them.
 - "After the others" holds within each kind of question (releases, artists, Wikidata), as for `--credited`. With `--refresh`, heard music that was never asked comes first, like anything never asked.
-- Without `--heard`, `enrich`, `enrich --status`, `enrich --credited` and what they ask and report are exactly as before, also once heard albums were answered: the musicians the credits of a heard album name are asked about only with `--heard`. What only the listens know is left out, as what only the services know already is.
+- Without `--heard`, `enrich`, `enrich --status`, `enrich --credited` and what they ask and report are exactly as before, also once heard albums were answered: the musicians the credits of a heard album name are asked about only with `--heard`. What only the listens know is left out, as what only the services know already is. This holds whatever the notes contain: a note naming a musician that only the credits of a heard album know adds nothing to ask, at the next `sync` or later.
+- An artist `--heard` asked about, whom `--credited` or plain `enrich` would ask about too, is theirs: `enrich --status --credited` shows the same numbers whether `--heard` ran before or not.
+- `enrich` does not count the listens again: an artist the credits of a heard album have just named has a row in `entity_listens`, and a line in `history top`, from the next `sync` on.
 - `sync` applies the kept answers as before: once MusicBrainz was asked about a heard release, its credits are in the graph like those of an owned album.
 
 ### Commands
@@ -150,13 +169,18 @@ def heard(store: HistoryStore, library: LinerDatabase, min_listens: int = MIN_LI
 - The same artist credited under two names in the listens: one artist, two names recorded.
 - `Various Artists` in a match: an artist like any other here; enrichment already never asks about it.
 - A match whose IDs are not well-formed MusicBrainz IDs: ignored, the listen is not placed by it.
+- A match, or a part of one, that is not what it should be (`artists` that is no list, an artist that is no object, an ID or a name that is no text, a match that is no object): that part is passed over as a malformed ID is, the rest of the listen is read. A stored listen that cannot be read at all counts as a listen without match. A title or a name made of spaces is no title and no name. None of this stops `sync`, `history stats`, `history top` or `database rebuild`.
+- An album a note knows by its release ID, heard under another title (`Moon Safari [Remastered] FLAC`): the node keeps the note's title, artist and year, in a database brought up to date as in one built again, and `enrich`'s report names it as before.
+- A note that names somebody the listens know with an ID and the notes without: two artists, the note's links and the people note stay with the one the notes knew (measured on the real data: 2 people notes, plus 1 that a heard homonym would have made ambiguous).
 - An empty history: the origin is empty, the table is empty, `history top` says there is nothing yet.
 - `listenbrainz.min_listens` below 1, or not a number: refused with a message that names `listenbrainz.min_listens`, by `sync` (on its history line) and by `history sync`. `heard()` called with a threshold below 1 raises `ValueError`.
 - A tune on two owned albums: after a `database rebuild`, which numbers the tracks again, its listens may count for the other album. Known limit.
+- Editions. ListenBrainz matches each recording to a release of its own choosing, so one album played through may count for several releases. Measured on the real data: 96 titles are split over 228 heard albums (`2016 - 2018` over 4, with 1,078 listens in all), and 32 heard albums are another edition of an owned one. Known limit of this step (non-goal above); MusicBrainz's release groups, which `enrich --heard` brings, are the way to join them in a later step.
+- Going back to the code of before this step with a database of this step: that code takes `listenbrainz` for an origin of the library and would ask the services about everything heard. Run `linernodes database rebuild` with the old code's own file kept aside, or do not go back.
 
 ## Done when
 
 1. `uv run pytest -q` passes, ruff and pyright are clean, and no test of the earlier steps was removed or weakened.
 2. On a copy of the real databases: `sync` twice gives the same graph; the origin holds the albums and artists the measures above lead to expect; `history top` and `history top --not-owned` read sensibly; `enrich --status` without `--heard` shows the same numbers as before this step.
-3. On a copy of the real notes with that graph: what `notes credits` and `notes people` would now write is looked at before anything is written for real. More artists in the graph can make a name ambiguous that was not.
+3. On a copy of the real notes with that graph: `notes credits` and `notes people --create` have nothing to write and skip nothing they did not skip before this step (617 and 219 notes up to date, `people/Anthony Davis.md` skipped). The first trial, on 2026-12-29, failed this: three people notes changed hands or became ambiguous, which is why the section on the collection exists.
 4. Then `sync` on the real databases.
