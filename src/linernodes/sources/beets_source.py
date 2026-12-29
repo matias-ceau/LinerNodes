@@ -52,6 +52,12 @@ def split_values(value: str | None) -> list[str]:
     return [part.strip() for part in (value or "").split(_SEPARATOR) if part.strip()]
 
 
+def _only_artist_id(item: sqlite3.Row) -> str | None:
+    """The ID of the artist of a track, None when it is credited to several."""
+    ids = split_values(item["mb_artistids"]) or [item["mb_artistid"]]
+    return ids[0] or None if len(ids) == 1 else None
+
+
 class BeetsSource(LocalSource):
     """The beets library: owned tracks, and the links its tags describe."""
 
@@ -132,7 +138,7 @@ class BeetsSource(LocalSource):
                 bpm=round(item["bpm"]) if item["bpm"] else None,
                 format=item["format"] or None,
                 mbid=item["mb_trackid"] or None,
-                artist_mbid=item["mb_artistid"] or None,
+                artist_mbid=_only_artist_id(item),
             )
 
     def graph_data(self) -> GraphData:

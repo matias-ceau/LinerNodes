@@ -258,3 +258,26 @@ def test_a_library_file_made_before_names_were_kept_gets_them(tmp_path):
     db.replace_origin("beets", named("beets", "Rich", NameRank.LIBRARY))
     assert db.names() == {"artist:x": {"Rich"}}
     db.close()
+
+
+def test_a_library_file_made_before_listens_were_counted_gains_the_table(tmp_path):
+    path = tmp_path / "music.db"
+    LinerDatabase(path)
+    with sqlite3.connect(path) as conn:
+        version = conn.execute("PRAGMA user_version").fetchone()
+        conn.execute("DROP TABLE IF EXISTS entity_listens")
+    LinerDatabase(path)
+    with sqlite3.connect(path) as conn:
+        columns = [
+            (name, kind, bool(required), bool(key))
+            for _, name, kind, required, _, key in conn.execute(
+                "PRAGMA table_info(entity_listens)"
+            )
+        ]
+        assert conn.execute("PRAGMA user_version").fetchone() == version
+    assert columns == [
+        ("entity_id", "TEXT", False, True),
+        ("listens", "INTEGER", True, False),
+        ("first_at", "INTEGER", True, False),
+        ("last_at", "INTEGER", True, False),
+    ]

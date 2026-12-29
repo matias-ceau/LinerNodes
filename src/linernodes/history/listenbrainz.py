@@ -138,16 +138,18 @@ def _read_export(archive: zipfile.ZipFile) -> Iterator[Listen]:
 
 def _to_listen(raw: dict[str, Any]) -> Listen:
     metadata = raw["track_metadata"]
-    mapping = metadata.get("mbid_mapping") or {}
-    extra = metadata.get("additional_info") or {}
+    # Whatever a listen holds is kept as it came; only what can be read is read.
+    recordings = (
+        found.get("recording_mbid")
+        for key in ("mbid_mapping", "additional_info")
+        if isinstance(found := metadata.get(key), dict)
+    )
     return Listen(
         listened_at=int(raw["listened_at"]),  # exports write it as a float
         recording_msid=raw["recording_msid"],
         artist=metadata.get("artist_name") or "",
         title=metadata.get("track_name") or "",
         release=metadata.get("release_name") or None,
-        recording_mbid=mapping.get("recording_mbid")
-        or extra.get("recording_mbid")
-        or None,
+        recording_mbid=next((x for x in recordings if x and isinstance(x, str)), None),
         raw=raw,
     )

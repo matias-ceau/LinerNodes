@@ -64,6 +64,19 @@ CREATE TABLE IF NOT EXISTS entity_names (
     uses INTEGER NOT NULL,
     PRIMARY KEY (entity_id, name, origin)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS entity_listens (
+    entity_id TEXT PRIMARY KEY,
+    listens INTEGER NOT NULL,
+    first_at INTEGER NOT NULL,
+    last_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS only_heard (
+    origin TEXT NOT NULL,
+    thing TEXT NOT NULL,
+    name TEXT NOT NULL,
+    credited INTEGER NOT NULL,
+    PRIMARY KEY (origin, thing, name)
+) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_entities_type ON entities(entity_type);
 CREATE INDEX IF NOT EXISTS idx_entities_mbid ON entities(mbid);
 CREATE INDEX IF NOT EXISTS idx_relationships_source ON relationships(source_id);
@@ -71,11 +84,19 @@ CREATE INDEX IF NOT EXISTS idx_relationships_target ON relationships(target_id);
 CREATE INDEX IF NOT EXISTS idx_relationships_origin ON relationships(origin);
 """
 
-NAMES_TABLE = next(
-    f"{statement};"
+# Tables that files of the same version may lack, being older than them.
+LATER_TABLES = tuple(
+    statement
     for statement in GRAPH_SCHEMA.split(";")
-    if "entity_names" in statement
+    if "TABLE IF NOT EXISTS entity_names" in statement
+    or "TABLE IF NOT EXISTS entity_listens" in statement
+    or "TABLE IF NOT EXISTS only_heard" in statement
 )
+
+LISTENS_ORIGIN = "listenbrainz"  # what the listening history alone says
+SERVICES = ("musicbrainz", "wikidata")
+# What these alone hold is not of the library, nor noted.
+OUTSIDE = (*SERVICES, LISTENS_ORIGIN)
 
 _CLASSES: dict[EntityType, type[BaseEntity]] = {
     EntityType.ALBUM: Album,
@@ -146,6 +167,9 @@ class GraphData:
     relationships: dict[str, Relationship] = field(default_factory=dict)
     # (entity, name) -> [rank, uses]
     names: dict[tuple[str, str], list[int]] = field(default_factory=dict)
+    # What only the answers about heard music say: (entity or link, "") or (entity, name)
+    # -> whether `enrich --credited` would have asked for such an answer too
+    heard: dict[tuple[str, str], bool] = field(default_factory=dict)
 
     def name(self, entity_id: str, name: str, rank: NameRank, uses: int = 1) -> None:
         """Record that an entity is called `name`. It will bear its strongest name."""
@@ -161,6 +185,56 @@ class GraphData:
     def link(self, relationship: Relationship) -> None:
         assert relationship.id is not None
         self.relationships.setdefault(relationship.id, relationship)
+
+
+@dataclass(frozen=True)
+class InCollection:
+    """What is of the collection. Everything else in the graph is only heard."""
+
+    # entity of the collection -> the origins that make it so
+    held_by: dict[str, set[str]]
+    heard_links: frozenset[str]
+    heard_names: frozenset[tuple[str, str, str]]  # entity, name, origin
+
+    def __contains__(self, entity: object) -> bool:
+        return entity in self.held_by
+
+
+def in_collection(conn: sqlite3.Connection, credited: bool = False) -> InCollection:
+    """Tell what is of the collection from what is only heard: the one definition of it.
+
+    Of the collection is what beets, a note or `manual` holds, and what the services say
+    without the answers only `enrich --heard` asks for. With `credited`, the answers
+    `enrich --credited` would ask for count too.
+    """
+    aside = {
+        (origin, thing, name)
+        for origin, thing, name in conn.execute(
+            "SELECT origin, thing, name FROM only_heard WHERE NOT (credited AND ?)",
+            (credited,),
+        )
+    }
+    held_by: dict[str, set[str]] = {}
+    for entity, origin in conn.execute(
+        "SELECT entity_id, origin FROM entity_origins WHERE origin != ?",
+        (LISTENS_ORIGIN,),
+    ):
+        if (origin, entity, "") not in aside:
+            held_by.setdefault(entity, set()).add(origin)
+    links = {
+        link
+        for link, origin in conn.execute(
+            "SELECT id, origin FROM relationships WHERE origin = ? "
+            "OR id IN (SELECT thing FROM only_heard)",
+            (LISTENS_ORIGIN,),
+        )
+        if origin == LISTENS_ORIGIN or (origin, link, "") in aside
+    }
+    return InCollection(
+        held_by,
+        frozenset(links),
+        frozenset((thing, name, origin) for origin, thing, name in aside if name),
+    )
 
 
 def _to_json(value: Any) -> str:
@@ -207,6 +281,21 @@ def check_storable(data: GraphData) -> None:
             text(value)
         text(link.reference or "")
         text(_details(link)[0])
+
+
+def _may_describe(
+    entity: BaseEntity, origin: str, heard: bool, others: set[str], known: bool
+) -> bool:
+    """Whether what `origin` says of an entity replaces what is stored.
+
+    The first origin to name an entity describes it, but what is only heard gives way to
+    what is of the collection. `heard` tells which of the two `origin` says, `others` who
+    else holds the entity, `known` whether one of them makes it of the collection.
+    """
+    if entity.entity_type is EntityType.ALBUM and LISTENS_ORIGIN in {origin, *others}:
+        # The first of beets and the notes, else the listens, and never the services.
+        return origin not in SERVICES and others <= set(OUTSIDE)
+    return others <= {LISTENS_ORIGIN} if heard else not known
 
 
 def _to_datetime(value: Any) -> Any:
@@ -415,10 +504,27 @@ class KnowledgeGraphDB:
                 "DELETE FROM relationships WHERE id = ?", ((i,) for i in stale)
             )
             self.conn.execute("DELETE FROM entity_origins WHERE origin = ?", (origin,))
-            for entity in data.entities.values():
-                self._write_entity(
-                    entity, origin, overwrite=self._only_from(entity.id, origin)
+            self.conn.execute("DELETE FROM only_heard WHERE origin = ?", (origin,))
+            self.conn.executemany(
+                "INSERT INTO only_heard VALUES (?, ?, ?, ?)",
+                ((origin, *said, credited) for said, credited in data.heard.items()),
+            )
+            holders: dict[str, set[str]] = {}
+            for identity, holder in self.conn.execute(
+                "SELECT entity_id, origin FROM entity_origins"
+            ):
+                holders.setdefault(identity, set()).add(holder)
+            collection = in_collection(self.conn)
+            for identity, entity in data.entities.items():
+                heard = origin == LISTENS_ORIGIN or (identity, "") in data.heard
+                overwrite = _may_describe(
+                    entity,
+                    origin,
+                    heard,
+                    holders.get(identity, set()),
+                    identity in collection,
                 )
+                self._write_entity(entity, origin, overwrite)
             self._write_relationships(
                 r for i, r in data.relationships.items() if i not in before
             )
@@ -451,12 +557,49 @@ class KnowledgeGraphDB:
                 for (entity, name), (rank, uses) in data.names.items()
             ),
         )
-        self.conn.execute(
-            "UPDATE entities SET name = ("
-            "SELECT name FROM entity_names WHERE entity_id = entities.id "
-            "GROUP BY name ORDER BY MIN(rank), SUM(uses) DESC, name LIMIT 1) "
-            "WHERE id IN (SELECT entity_id FROM entity_names)"
+        # What is only heard names nobody of the collection, and the listens nobody
+        # another origin knows.
+        ours = (
+            "origin != :listens AND NOT EXISTS (SELECT 1 FROM only_heard h WHERE "
+            "h.origin = n.origin AND h.thing = n.entity_id AND h.name = n.name)"
         )
+        collection = in_collection(self.conn)
+        for given_by, concerned in (
+            (ours, f"SELECT DISTINCT entity_id FROM entity_names n WHERE {ours}"),
+            (
+                "origin != :listens",
+                "SELECT DISTINCT entity_id FROM entity_names WHERE origin != :listens",
+            ),
+            (
+                "origin = :listens",
+                (
+                    "SELECT entity_id FROM entity_names WHERE origin = :listens "
+                    "EXCEPT SELECT entity_id FROM entity_origins WHERE origin != :listens"
+                ),
+            ),
+        ):
+            listens = {"listens": LISTENS_ORIGIN}
+            found = [row[0] for row in self.conn.execute(concerned, listens)]
+            self.conn.executemany(
+                "UPDATE entities SET name = ("
+                f"SELECT name FROM entity_names n WHERE entity_id = :id AND {given_by} "
+                "GROUP BY name ORDER BY MIN(rank), SUM(uses) DESC, name LIMIT 1) "
+                "WHERE id = :id",
+                [
+                    {"id": identity, **listens}
+                    for identity in found
+                    if given_by == ours or identity not in collection
+                ],
+            )
+
+    def replace_listens(self, listens: dict[str, tuple[int, int, int]]) -> None:
+        """Replace how much each entity was heard: listens, first and last time."""
+        with self.conn:
+            self.conn.execute("DELETE FROM entity_listens")
+            self.conn.executemany(
+                "INSERT INTO entity_listens VALUES (?, ?, ?, ?)",
+                ((entity, *found) for entity, found in sorted(listens.items())),
+            )
 
     def names(self, without: str | None = None) -> dict[str, set[str]]:
         """Every name recorded for each entity, leaving out what one origin says."""
@@ -467,13 +610,6 @@ class KnowledgeGraphDB:
         ):
             found.setdefault(entity, set()).add(name)
         return found
-
-    def _only_from(self, entity_id: str | None, origin: str) -> bool:
-        row = self.conn.execute(
-            "SELECT 1 FROM entity_origins WHERE entity_id = ? AND origin != ? LIMIT 1",
-            (entity_id, origin),
-        ).fetchone()
-        return row is None
 
     def unreferenced(self, origin: str) -> GraphData:
         """Links of `origin` that name no reference, with the entities they join.
