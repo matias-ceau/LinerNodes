@@ -15,7 +15,7 @@ from rich.markup import escape
 from rich.table import Table
 
 from ..knowledge_graph.note_credits import NO_CREDITS
-from ..knowledge_graph.note_people import SEVERAL_ARTISTS
+from ..knowledge_graph.note_people import SEVERAL_ARTISTS, UNCLEAR_ID
 from ..services.sync_service import SyncService
 
 
@@ -237,9 +237,10 @@ def notes_check() -> None:
         unlinked = credits.names_without_link()
         if unlinked:
             problems["names without a link"] = unlinked
-        several = service.note_people.plan().skipped.get(SEVERAL_ARTISTS, [])
-        if several:
-            problems[SEVERAL_ARTISTS] = several
+        people = service.note_people.plan().skipped
+        for kind in (SEVERAL_ARTISTS, UNCLEAR_ID):
+            if kind in people:
+                problems[kind] = people[kind]
     for kind, found in problems.items():
         click.echo(f"{kind} ({len(found)})")
         for item in found:

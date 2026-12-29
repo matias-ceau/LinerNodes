@@ -12,34 +12,42 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..backend.database.database import LinerDatabase
-from ..text import normalize_name
+from ..text import normalize_name, same_name_key
 from .note_credits import (
-    BREAKS_A_LINK,
     Collection,
     by_weight,
     label,
-    link_to,
     plain,
     read_collection,
     sentence,
+)
+from .note_writing import (
+    CANNOT_BE_WRITTEN,
+    EDITED,
+    NOT_WRITTEN,
+    UNREADABLE,
+    can_be_linked,
+    can_be_shown,
+    fits_every_device,
+    known_block,
+    link_to,
+    updated_note,
+    write_notes,
 )
 from .notes import (
     FOLDERS,
     Note,
     NoteError,
     ObsidianNotes,
-    block_hash,
     parse_note,
     well_formed_mbid,
     with_ai_block,
-    with_header_value,
-    write_note,
 )
 
 BLOCK = "collection"
 SOURCES = "musicbrainz,wikidata"
 SEVERAL_ARTISTS = "several artists bear this name"
-EDITED = "edited by a human, left alone"
+UNCLEAR_ID = "unclear mb_artistid"
 NOTHING_TO_SAY = "nothing to say any more, block left as it is"
 
 # Each kind of tie, whether it is read backwards, and how its sentence starts.
@@ -51,8 +59,6 @@ _SENTENCES = (
     ("influenced_by", False, "Influenced by"),
     ("influenced_by", True, "Influenced"),
 )
-_NO_LINK_TO = re.compile(r"[\[\]|#^]")  # a note so named cannot be linked
-_NO_FILE = re.compile(r'\A\.|[\[\]|#^\\/:*"<>?]')
 _YEAR = re.compile(r"(?!0000|1000)[0-9]{4}")  # both are written for an unknown year
 
 
@@ -79,31 +85,38 @@ class PeoplePlan:
 
 
 class _Owners:
-    """Whose note each people note is."""
+    """Whose note each people note is: by its ID, else by its name alone.
+
+    How many albums somebody is on never counts: a note must not pass from one artist
+    to another because a record was added.
+    """
 
     def __init__(self, found: Collection) -> None:
-        graph, links = found.graph, found.links
+        graph = found.graph
         self.of: dict[Path, str] = {}
         self.several: set[Path] = set()  # notes more than one artist could own
+        self.unclear: set[Path] = set()  # notes whose ID cannot be read
         self.notes: dict[str, list[Note]] = defaultdict(list)
         self.bearers: dict[str, set[str]] = defaultdict(set)  # name -> artists
-        by_mbid: dict[str, str] = {}
-        linked: dict[str, str] = {}
+        self._by_mbid: dict[str, str] = {}
+        self._mbids = graph.mbids
         for person in sorted(graph.people):
             for name in graph.known[person]:
                 self.bearers[normalize_name(name)].add(person)
             if mbid := graph.mbids.get(person):
-                by_mbid.setdefault(mbid, person)
-            if target := links.place(person):
-                linked[target.casefold()] = person
+                self._by_mbid.setdefault(mbid, person)
         for note in found.notes:
             if note.kind != "person":
                 continue
-            name = note.path.stem
-            if mbid := well_formed_mbid(note.header.get("mb_artistid", "")):
-                owner = by_mbid.get(mbid)
-            elif (owner := linked.get(name.casefold())) is None:
-                bearers = self.bearers.get(normalize_name(name), set())
+            try:
+                mbid = note.header_mbid("mb_artistid")
+            except NoteError:
+                self.unclear.add(note.path)
+                continue
+            if mbid:
+                owner = self._by_mbid.get(mbid)
+            else:
+                bearers = self._called(note.path.stem)
                 if len(bearers) > 1:
                     self.several.add(note.path)
                 owner = next(iter(bearers)) if len(bearers) == 1 else None
@@ -111,15 +124,24 @@ class _Owners:
                 self.of[note.path] = owner
                 self.notes[owner].append(note)
 
+    def _called(self, name: str) -> set[str]:
+        """The artists of this name: those with an ID, or else those without."""
+        bearers = self.bearers.get(normalize_name(name), set())
+        identified = {
+            self._by_mbid[self._mbids[person]]
+            for person in bearers
+            if person in self._mbids
+        }
+        return identified or bearers
+
 
 class _Pages:
     """What the block of each artist says."""
 
-    def __init__(self, found: Collection, owners: _Owners) -> None:
+    def __init__(self, found: Collection, owners: _Owners, taken: Counter[str]) -> None:
         self.graph, self.links = found.graph, found.links
         self.owners = owners
-        self.stems = Counter(note.path.stem.casefold() for note in found.notes)
-        self.stems.update(found.reserved)
+        self.taken = taken  # how many notes of the vault bear each name
         self.noted: dict[str, list[Note]] = defaultdict(list)  # album -> its notes
         for note in found.notes:
             if note.path in found.albums:
@@ -155,9 +177,9 @@ class _Pages:
     def _album(self, note: Note, album: str, person: str) -> str:
         name, written = note.path.stem, note.header.get("title", "")
         title = plain(written)
-        if _NO_LINK_TO.search(name):
+        if not can_be_linked(name):
             line = f"- {title or plain(name)}"
-        elif not title or name in (title, written) or BREAKS_A_LINK.search(title):
+        elif not title or name in (title, written) or not can_be_shown(title):
             line = f"- [[{name}]]"
         else:
             line = f"- {link_to(name, title)}"
@@ -182,11 +204,11 @@ class _Pages:
 
     def _name(self, person: str) -> str:
         shown, notes = self.graph.names[person], self.owners.notes.get(person, [])
-        if self.links.place(person) or len(notes) != 1 or BREAKS_A_LINK.search(shown):
+        if self.links.place(person) or len(notes) != 1 or not can_be_shown(shown):
             return self.links.person(person)
         name = notes[0].path.stem
         # Of two notes of one name, Obsidian could open either.
-        if _NO_LINK_TO.search(name) or self.stems[name.casefold()] > 1:
+        if not can_be_linked(name) or self.taken[same_name_key(name)] > 1:
             return shown
         return link_to(name, shown)
 
@@ -205,25 +227,30 @@ class NotePeople:
         """
         found = read_collection(self.notes, self.library)
         owners = _Owners(found)
-        pages = _Pages(found, owners)
+        taken = self.notes.names_taken()
+        pages = _Pages(found, owners, taken)
+        asked = same_name_key(only)
         plan = PeoplePlan()
         skipped: dict[str, list[str]] = defaultdict(list)
         blocks: dict[str, str] = {}
         for note in found.notes:
             relative = note.path.relative_to(self.notes.notes_dir)
-            place = str(relative)
-            if only.casefold() not in note.path.stem.casefold():
+            place = self.notes.place(note.path)
+            if asked not in same_name_key(note.path.stem):
                 continue
             if note.problem:
                 # Unreadable album notes are reported with the credits.
                 if relative.parts[0] == FOLDERS["person"] and note.kind != "album":
-                    skipped["unreadable"].append(f"{place}: {note.problem}")
+                    skipped[UNREADABLE].append(f"{place}: {note.problem}")
                 continue
             if note.kind != "person":
                 continue
-            known = next((b for b in note.blocks if b.id == BLOCK), None)
+            known = known_block(note, BLOCK)
             if known and known.edited_by_human:
                 skipped[EDITED].append(place)
+                continue
+            if note.path in owners.unclear:
+                skipped[UNCLEAR_ID].append(place)
                 continue
             if note.path in owners.several:
                 skipped[SEVERAL_ARTISTS].append(place)
@@ -234,31 +261,28 @@ class NotePeople:
                 if known:
                     skipped[NOTHING_TO_SAY].append(place)
                 continue
-            if known and known.hash == block_hash(block):
+            try:
+                text = updated_note(note, BLOCK, SOURCES, block)
+            except NoteError as error:
+                skipped[CANNOT_BE_WRITTEN].append(f"{place}: {error}")
+                continue
+            if text is None:
                 plan.same += 1
             else:
-                try:
-                    text = with_ai_block(note, BLOCK, SOURCES, block)
-                except NoteError as error:
-                    skipped["cannot be written"].append(f"{place}: {error}")
-                    continue
-                if not note.blocks:
-                    # With its first generated block, the note is no longer the owner's alone.
-                    text = with_header_value(text, "origin", "human", "mixed")
                 plan.changes.append(
                     PersonChange(place, block, text, known is None, False)
                 )
                 plan.read[place] = note.content
             blocks[place] = block
-        for person, name in _to_create(found, owners, pages, least) if create else ():
+        for person, name in _to_create(found, owners, taken, least) if create else ():
             block = pages.text(person)
-            if only.casefold() not in name.casefold() or block is None:
+            if asked not in same_name_key(name) or block is None:
                 continue
             place = f"{FOLDERS['person']}/{name}.md"
             try:
                 text = _new_note(found.graph.mbids[person], block)
             except NoteError as error:
-                skipped["cannot be written"].append(f"{place}: {error}")
+                skipped[CANNOT_BE_WRITTEN].append(f"{place}: {error}")
                 continue
             plan.changes.append(PersonChange(place, block, text, True, True))
             blocks[place] = block
@@ -268,21 +292,36 @@ class NotePeople:
         return plan
 
     def apply(self, plan: PeoplePlan) -> int:
-        """Write the planned notes, each only if it is still as it was read."""
-        plan.done = []
-        for change in plan.changes:
-            expected = None if change.created else plan.read[change.place]
-            try:
-                write_note(self.notes.notes_dir / change.place, change.text, expected)
-            except (NoteError, OSError) as error:
-                plan.skipped.setdefault("not written", []).append(str(error))
+        """Write the planned notes, each only if it is still as it was read.
+
+        The notes to create come last, once the names of the vault are read again.
+        """
+        folder = self.notes.notes_dir
+        plan.done = write_notes(
+            (
+                (change, folder / change.place, change.text, plan.read[change.place])
+                for change in plan.changes
+                if not change.created
+            ),
+            plan.skipped,
+        )
+        created = [change for change in plan.changes if change.created]
+        taken = self.notes.names_taken() if created else Counter()
+        free = []
+        for change in created:
+            path = folder / change.place
+            if taken[same_name_key(path.stem)]:
+                plan.skipped.setdefault(NOT_WRITTEN, []).append(
+                    f"{path.name} already exists"
+                )
             else:
-                plan.done.append(change)
+                free.append((change, path, change.text, None))
+        plan.done += write_notes(free, plan.skipped)
         return len(plan.done)
 
 
 def _to_create(
-    found: Collection, owners: _Owners, pages: _Pages, least: int
+    found: Collection, owners: _Owners, taken: Counter[str], least: int
 ) -> list[tuple[str, str]]:
     """The artists who earn a note, with the name it would bear."""
     links = found.links
@@ -292,10 +331,10 @@ def _to_create(
         if (
             name is None
             or len(albums) < least
-            or _NO_FILE.search(name)
+            or not fits_every_device(name)
             or not well_formed_mbid(found.graph.mbids.get(person, ""))
             or owners.notes.get(person)
-            or pages.stems[name.casefold()]
+            or taken[same_name_key(name)]
         ):
             continue
         # With a note, the credits would see two artists behind the name.

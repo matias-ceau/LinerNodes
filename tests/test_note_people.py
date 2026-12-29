@@ -1,16 +1,11 @@
 import dataclasses
+import os
 import sqlite3
+import unicodedata
 from contextlib import closing
 from pathlib import Path
 
 import pytest
-from linernodes.knowledge_graph.note_people import (
-    BLOCK,
-    SOURCES,
-    NotePeople,
-    PeoplePlan,
-    PersonChange,
-)
 
 from linernodes.knowledge_graph.graph_db import (
     GraphData,
@@ -24,7 +19,20 @@ from linernodes.knowledge_graph.models import (
     EntityType,
     RelationshipType,
 )
-from linernodes.knowledge_graph.notes import ObsidianNotes, block_hash, parse_note
+from linernodes.knowledge_graph.note_people import (
+    BLOCK,
+    SOURCES,
+    NotePeople,
+    PeoplePlan,
+    PersonChange,
+)
+from linernodes.knowledge_graph.note_writing import fits_every_device
+from linernodes.knowledge_graph.notes import (
+    ObsidianNotes,
+    block_hash,
+    parse_note,
+    write_note,
+)
 
 from .test_note_credits import (
     World,
@@ -57,6 +65,7 @@ OTHER_TONY = person("Tony Williams", mbid(110))
 
 SEVERAL = "several artists bear this name"
 EDITED = "edited by a human, left alone"
+UNCLEAR = "unclear mb_artistid"
 NOTHING = "nothing to say any more, block left as it is"
 
 HERBIE_PAGE = """\
@@ -320,11 +329,111 @@ def test_the_identifier_of_an_album_is_nobody(world):
 
 
 @pytest.mark.parametrize(
-    "value", ["", '""', "unknown", HERBIE["id"][:-1], f"{RON['id']} (to check)"]
+    "field",
+    [
+        "mb_artistid: ",
+        'mb_artistid: ""',
+        "mb_artistid:\nalias: H",
+        "mb_artistid:\n\n# a comment\nother name: H",
+        '"mb_artistid":',
+    ],
 )
-def test_a_header_field_that_holds_no_identifier_does_not_count(world, value):
-    world.somebody("Herbie Hancock", person_note("", f"mb_artistid: {value}"))
+def test_an_empty_header_field_lets_the_name_decide(world, field):
+    world.somebody("Herbie Hancock", person_note("", field))
     assert world.page("Herbie Hancock") == HERBIE_PAGE
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "mb_artistid: unknown",
+        f"mb_artistid: {HERBIE['id'][:-1]}",
+        f"mb_artistid: {HERBIE['id']} (to check)",
+        f"mb_artistid: {HERBIE['id']} # to check",
+        f"mb_artistid: https://musicbrainz.org/artist/{HERBIE['id']}",
+        f"mb_artistid: [{HERBIE['id']}]",
+        f"mb_artistid:\n  - {HERBIE['id']}",
+        f"mb_artistid:\n- {HERBIE['id']}\n- {RON['id']}",
+        f"mb_artistid:\n\n# which one?\n- {HERBIE['id']}",
+        f"MB_ArtistID:\n  - {HERBIE['id']}",
+        f"mb_artistid:\n  {HERBIE['id']}",
+        f"mb_artistid:\nhttps://musicbrainz.org/artist/{HERBIE['id']}",
+        f"mb_artistid:{HERBIE['id']}",
+        f'"mb_artistid": {HERBIE["id"]}',
+        f"mb_artistid: {HERBIE['id']}\nMB_ARTISTID: {RON['id']}",
+    ],
+)
+def test_a_header_field_that_is_not_one_identifier_is_told(world, field):
+    # The owner meant somebody: the name of the note must not decide instead.
+    path = world.somebody("Herbie Hancock", person_note("", field))
+    before = path.read_bytes()
+    plan = world.people.plan()
+    assert not plan.changes and not plan.blocks
+    assert plan.skipped == {UNCLEAR: ["people/Herbie Hancock.md"]}
+    assert world.people.apply(plan) == 0
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("key", ["mb_artistid", "MB_ARTISTID", "Mb_ArtistId"])
+@pytest.mark.parametrize("in_graph", [str.lower, str.upper])
+@pytest.mark.parametrize("in_note", [str.lower, str.upper])
+def test_neither_the_case_of_the_field_nor_that_of_the_identifier_counts(
+    world, key, in_graph, in_note
+):
+    identity = mbid(0xABCDEF)
+    world.say((HERBIE, INFLUENCED_BY, person("Bill Evans", in_graph(identity))))
+    world.somebody("The pianist", person_note("", f"{key}: {in_note(identity)}"))
+    assert world.page("The pianist") == (
+        "# in the collection\n\nInfluenced [[Herbie Hancock]]."
+    )
+
+
+def nameless(name: str) -> dict:
+    """Somebody the graph knows by name only."""
+    return {"id": None, "name": name}
+
+
+def test_an_artist_without_identifier_owns_the_note_of_that_name(world):
+    world.say((HERBIE, INFLUENCED_BY, nameless("Tony Williams")))
+    world.somebody("Tony Williams")
+    assert world.page("Tony Williams") == (
+        "# in the collection\n\nInfluenced [[Herbie Hancock]]."
+    )
+
+
+def test_an_artist_without_identifier_is_no_second_bearer_of_a_name(world):
+    world.crowd(RON)
+    world.say(
+        (HERBIE, INFLUENCED_BY, nameless("Tony Williams")),
+        (RON, INFLUENCED_BY, TONY),
+    )
+    world.somebody("Tony Williams")
+    plan = world.people.plan()
+    assert plan.skipped == {}
+    assert plan.blocks["people/Tony Williams.md"] == (
+        "# in the collection\n\nInfluenced [[Ron Carter]]."
+    )
+
+
+def test_a_person_of_the_graph_is_an_artist_too(world):
+    data = GraphData()
+    bill = data.add_entity(
+        EntityFactory.create_person(
+            "Bill Evans", id=f"artist:{BILL['id']}", mbid=BILL["id"]
+        )
+    )
+    herbie = data.add_entity(
+        EntityFactory.create_artist(
+            "Herbie Hancock", id=f"artist:{HERBIE['id']}", mbid=HERBIE["id"]
+        )
+    )
+    data.link(make_relationship(herbie, bill, INFLUENCED_BY, "wikidata", "ref"))
+    world.replace("wikidata", data)
+    world.somebody("Bill Evans")
+    page = "# in the collection\n\nInfluenced [[Herbie Hancock]]."
+    assert world.page("Bill Evans") == page
+    world.somebody("Bill Evans", person_note("", f"mb_artistid: {BILL['id']}"))
+    assert world.page("Bill Evans") == page
 
 
 def test_an_identifier_in_the_body_does_not_count(world):
@@ -332,14 +441,10 @@ def test_an_identifier_in_the_body_does_not_count(world):
     assert world.page("Herbie Hancock") == HERBIE_PAGE
 
 
-def test_of_two_artists_of_one_name_the_note_is_for_the_one_the_credits_link(empty):
-    two_drummers(empty, 1, 2)
-    empty.somebody("Tony Williams")
-    assert empty.page("Tony Williams") == bass_page(range(60, 62))
-
-
-def test_a_note_several_artists_could_own_gets_no_block(empty):
-    two_drummers(empty, 2, 2)
+@pytest.mark.parametrize(("first", "second"), [(1, 2), (2, 1), (2, 2)])
+def test_a_note_several_artists_could_own_gets_no_block(empty, first, second):
+    # Also when the credits link one of them: a number of albums never chooses.
+    two_drummers(empty, first, second)
     empty.somebody("Tony Williams")
     plan = empty.people.plan()
     assert not plan.changes and not plan.blocks
@@ -736,6 +841,36 @@ def test_how_an_album_is_linked(empty, title, link):
     assert not empty.people.plan().changes
 
 
+@pytest.mark.parametrize(
+    ("name", "title"),
+    [
+        ("Per %% cent", "Per %% cent"),  # equal as written only
+        ("One two", "One\ttwo"),  # equal once on one line only
+    ],
+)
+def test_a_title_that_says_the_name_of_the_note_is_not_repeated(empty, name, title):
+    empty.somebody("Herbie Hancock")
+    empty.shelve(3, title, [], name=name)
+    assert empty.page("Herbie Hancock") == f"# in the collection\n\n- [[{name}]]"
+
+
+def test_a_rare_line_break_in_the_name_of_a_note_is_written_once(empty):
+    empty.somebody("Herbie Hancock")
+    empty.shelve(3, "Third", [], name="Line\u2028Break")
+    assert empty.write() == 1
+    before = digests(empty)
+    plan = empty.people.plan()
+    assert (plan.changes, plan.same, plan.skipped) == ([], 1, {})
+    assert empty.people.apply(plan) == 0
+    assert digests(empty) == before
+
+
+def test_a_role_credited_twice_is_said_once(empty):
+    assert one_album(
+        empty, [plays(HERBIE, "trumpet", "guest"), plays(HERBIE, "guest trumpet")]
+    ) == ["- [[Four]]: guest trumpet"]
+
+
 @pytest.mark.parametrize("mark", ["[", "]", "|", "#", "^"])
 def test_a_note_no_link_can_name_shows_its_title(empty, mark):
     empty.somebody("Herbie Hancock")
@@ -758,6 +893,9 @@ def test_a_note_no_link_can_name_and_without_title_shows_its_name(empty):
     path = empty.shelve(3, "Third", [], name="No#1")
     path.write_text(path.read_text().replace("title: Third\n", ""))
     assert empty.page("Herbie Hancock") == "# in the collection\n\n- No#1"
+    # A name is made harmless like any text.
+    path.rename(path.with_name("No#1 %% x.md"))
+    assert empty.page("Herbie Hancock") == "# in the collection\n\n- No#1 % % x"
 
 
 # What the block says: ties
@@ -879,6 +1017,51 @@ def test_a_name_the_credits_do_not_link_leads_to_their_only_note(world, name, sa
     assert world.ties("Herbie Hancock") == [f"Influenced by {said}."]
 
 
+@pytest.mark.parametrize("mark", ["[", "]", "|"])
+def test_a_name_no_link_can_show_is_plain_text_despite_a_note(world, mark):
+    odd = person(f"Bill {mark} Evans", BILL["id"])
+    world.say((9, PERFORMED_BY, odd), origin="beets")
+    world.say((HERBIE, INFLUENCED_BY, odd))
+    world.somebody("The pianist", person_note("", f"mb_artistid: {BILL['id']}"))
+    assert world.ties("Herbie Hancock") == [f"Influenced by Bill {mark} Evans."]
+
+
+@pytest.mark.parametrize(
+    "place",
+    [
+        "music/friends/The Pianíst.md",  # in the notes folder
+        "The Pianíst.md",  # in the rest of the vault
+        "music/friends/the pianíst.md",
+        "THE PIANÍST.md",
+        unicodedata.normalize("NFD", "The Pianíst.md"),
+        "The Pianíst.MD",
+    ],
+)
+def test_a_name_two_notes_bear_is_no_place_to_link(world, place):
+    owned_influence(world)
+    world.somebody("The Pianíst", person_note("", f"mb_artistid: {BILL['id']}"))
+    linked = ["Influenced by [[The Pianíst|Bill Evans]]."]
+    assert world.ties("Herbie Hancock") == linked
+    other = world.vault / place
+    other.parent.mkdir(exist_ok=True)
+    other.write_text("---\nntype: place\n---\n")
+    assert world.ties("Herbie Hancock") == ["Influenced by Bill Evans."]
+    other.unlink()
+    assert world.ties("Herbie Hancock") == linked
+
+
+def test_a_note_several_artists_could_own_is_no_place_to_link(world):
+    owned_influence(world)
+    world.somebody("Bill Evans")
+    linked = ["Influenced by [[Bill Evans]]."]
+    # The same name without identifier is not somebody else.
+    world.say((9, PERFORMED_BY, nameless("Bill Evans")), origin="manual")
+    assert world.ties("Herbie Hancock") == linked
+    saxophonist = person("Bill Evans", mbid(111))
+    world.say((8, PERFORMED_BY, saxophonist), origin="manual")
+    assert world.ties("Herbie Hancock") == ["Influenced by Bill Evans."]
+
+
 def test_a_note_found_by_its_name_alone_is_a_place_to_link(world):
     owned_influence(world)
     world.somebody("Bill Evans")
@@ -972,6 +1155,20 @@ def test_a_name_ending_with_a_full_stop_ends_the_sentence(world):
     assert world.ties("Herbie Hancock") == [
         "Taught Sammy Davis Jr.",
         "Influenced by Sammy Davis Jr.",
+    ]
+
+
+def test_a_linked_name_ending_with_a_full_stop_ends_the_sentence_too(world):
+    quintet = person("V:S.O.P.", mbid(125))
+    junior = person("Sammy Davis Jr.", mbid(126))
+    linked = "personnel:: [[V_S.O.P.]]\n"
+    world.shelve(4, "Four", [plays(quintet, "bells")], by=MILES, extra=linked)
+    world.somebody("Sammy Davis Jr.")
+    world.crowd(junior)
+    world.say((HERBIE, MEMBER_OF, quintet), (HERBIE, INFLUENCED_BY, junior))
+    assert world.ties("Herbie Hancock") == [
+        "Member of [[V_S.O.P.|V:S.O.P.]]",
+        "Influenced by [[Sammy Davis Jr.]]",
     ]
 
 
@@ -1141,6 +1338,19 @@ def test_an_edited_block_is_told_as_such_also_without_its_artist(world):
     assert world.people.plan().skipped == {EDITED: ["people/Herbie Hancock.md"]}
 
 
+@pytest.mark.parametrize("field", ["alias: T", "mb_artistid: unknown"])
+def test_an_edited_block_is_told_as_such_whoever_could_own_the_note(empty, field):
+    empty.busy(TONY, range(50, 52))
+    path = empty.somebody("Tony Williams")
+    empty.write()
+    edited = path.read_text().replace(": bass", ": drums")
+    path.write_text(edited.replace("origin:", f"{field}\norigin:", 1))
+    empty.busy(OTHER_TONY, range(60, 62))
+    plan = empty.people.plan()
+    assert not plan.changes and not plan.blocks
+    assert plan.skipped == {EDITED: ["people/Tony Williams.md"]}
+
+
 def test_a_block_with_nothing_to_say_any_more_stays(world):
     world.write()
     before = world.read("Herbie Hancock")
@@ -1178,12 +1388,13 @@ def test_a_block_whose_note_became_nobodys_stays_and_is_told(world):
     assert path.read_text() == before
 
 
-def test_a_block_several_artists_could_now_own_stays_and_is_told(empty):
-    two_drummers(empty, 2, 1)
+@pytest.mark.parametrize("albums", [1, 2, 3])
+def test_a_block_several_artists_could_now_own_stays_and_is_told(empty, albums):
+    empty.busy(TONY, range(50, 52))
     empty.somebody("Tony Williams")
     assert empty.write() == 1
     before = empty.read("Tony Williams")
-    empty.busy(OTHER_TONY, range(61, 62))  # as many albums each from now on
+    empty.busy(OTHER_TONY, range(60, 60 + albums))
     plan = empty.people.plan()
     assert not plan.changes and not plan.blocks and plan.same == 0
     assert plan.skipped == {SEVERAL: ["people/Tony Williams.md"]}
@@ -1239,6 +1450,144 @@ def test_a_note_the_program_cannot_read_is_never_written(world, raw, reason):
     assert path.read_bytes() == raw
 
 
+def test_an_unreadable_album_note_among_the_people_is_left_to_the_credits(world):
+    text = album_note(9, "Odd") + "%% ai:begin id=x sources=y hash=00 %%\n"
+    world.note("Odd", text, kind="people")
+    assert world.people.plan().skipped == {}
+    assert list(world.credits.plan().skipped) == ["unreadable"]
+
+
+BAD = os.fsdecode(b"Ron Carter\xff.md")
+
+
+@pytest.mark.parametrize("folder", ["people", "albums"])
+def test_a_file_whose_name_is_no_text_stops_nothing(world, folder):
+    world.crowd(RON)
+    world.say((HERBIE, INFLUENCED_BY, RON))
+    before = world.ties("Herbie Hancock")
+    # Without title, the name of the album note would be what a page says.
+    text = person_note("") if folder == "people" else album_note(1, "")
+    path = world.dir / folder / BAD
+    path.write_text(text)
+    told = {"unreadable": [f"{folder}/Ron Carter\\xff.md: its name is not valid UTF-8"]}
+    plan = world.people.plan(create=True, least=1)
+    assert plan.skipped == (told if folder == "people" else {})
+    assert world.ties("Herbie Hancock") == before
+    assert world.people.apply(plan) == len(plan.changes) >= 1
+    credits = world.credits.plan()
+    assert credits.skipped == (told if folder == "albums" else {})
+    assert world.credits.apply(credits) == len(credits.changes) >= 1
+    assert path.read_text() == text
+
+
+def test_a_folder_whose_name_is_no_text_stops_nothing(world):
+    folder = world.dir / "people" / os.fsdecode(b"\xff")
+    folder.mkdir()
+    (folder / "Ron Carter.md").write_text(person_note())
+    plan = world.people.plan()
+    assert plan.skipped == {
+        "unreadable": ["people/\\xff/Ron Carter.md: its name is not valid UTF-8"]
+    }
+    assert world.people.apply(plan) == 1
+
+
+def test_a_note_whose_name_is_no_text_is_still_the_artists(world):
+    owned_influence(world)
+    path = world.dir / "people" / BAD
+    path.write_text(person_note("", f"mb_artistid: {BILL['id']}"))
+    # No link can name it.
+    assert world.ties("Herbie Hancock") == ["Influenced by Bill Evans."]
+    world.busy(BILL, range(50, 55))
+    assert world.created() == []
+    path.unlink()
+    assert world.created() == ["people/Bill Evans.md"]
+
+
+def test_a_symbolic_link_is_never_written(world):
+    world.somebody("Ron Carter")
+    path = world.dir / "people/Herbie Hancock.md"
+    real = world.vault / "Elsewhere.txt"
+    path.rename(real)
+    path.symlink_to(real)
+    before = real.read_bytes()
+    plan = world.people.plan()
+    assert places(plan) == ["people/Ron Carter.md"]
+    assert list(plan.blocks) == ["people/Ron Carter.md"]
+    assert plan.skipped == {
+        "cannot be written": ["people/Herbie Hancock.md: symbolic link"]
+    }
+    assert world.people.apply(plan) == 1
+    assert path.is_symlink() and real.read_bytes() == before
+
+
+def test_a_note_that_became_a_symbolic_link_is_not_written(world):
+    plan = world.people.plan()
+    path = world.dir / "people/Herbie Hancock.md"
+    real = world.vault / "Elsewhere.txt"
+    path.rename(real)
+    path.symlink_to(real)
+    assert world.people.apply(plan) == 0
+    assert path.is_symlink()
+    assert plan.skipped == {"not written": ["Herbie Hancock.md: symbolic link"]}
+
+
+def test_what_the_system_refuses_is_told_and_the_others_are_written(world):
+    locked = world.note("Herbie Hancock", person_note(), kind="people/locked")
+    (world.dir / "people/Herbie Hancock.md").unlink()
+    world.somebody("Ron Carter")
+    before = locked.read_bytes()
+    plan = world.people.plan()
+    blocks = dict(plan.blocks)
+    assert places(plan) == ["people/Ron Carter.md", "people/locked/Herbie Hancock.md"]
+    plan.changes.reverse()  # the refusal comes first
+    locked.parent.chmod(0o500)
+    try:
+        assert world.people.apply(plan) == 1
+    finally:
+        locked.parent.chmod(0o700)
+    assert "ai:begin" in world.read("Ron Carter")
+    assert locked.read_bytes() == before
+    (told,) = plan.skipped.pop("not written")
+    assert "Permission denied" in told and not plan.skipped
+    assert plan.blocks == blocks and len(blocks) == 2
+
+
+@pytest.mark.parametrize("error", [OSError("refused"), ValueError("refused")])
+def test_no_refusal_stops_a_command(world, monkeypatch, error):
+    world.busy(RON, range(50, 55))
+    world.busy(BILL, range(60, 65))
+    world.somebody("Ron Carter")
+
+    def refuse(path: Path, text: str, expected: bytes | None) -> None:
+        if path.stem in ("Herbie Hancock", "Bill Evans", "N50"):
+            raise error
+        write_note(path, text, expected)
+
+    monkeypatch.setattr("linernodes.knowledge_graph.note_writing.write_note", refuse)
+    plan = world.people.plan(create=True)
+    assert world.people.apply(plan) == len(plan.changes) - 2 == 1
+    assert plan.skipped == {"not written": ["refused", "refused"]}
+    credits = world.credits.plan()
+    assert world.credits.apply(credits) == len(credits.changes) - 1 > 5
+    assert credits.skipped == {"not written": ["refused"]}
+
+
+def test_places_are_told_in_order(empty):
+    # The order of paths is not that of their text: a space comes before a slash.
+    folders = ["people/x y", "people/x"]
+    for folder in folders:
+        empty.note("Unclear", person_note("", "mb_artistid: ?"), kind=folder)
+        empty.note("Ron", person_note("", f"mb_artistid: {RON['id']}"), kind=folder)
+    empty.busy(RON, range(50, 55))
+    empty.busy(BILL, range(60, 65))
+    plan = empty.people.plan(create=True)
+    ordered = ["people/Bill Evans.md", "people/x y/Ron.md", "people/x/Ron.md"]
+    assert places(plan) == list(plan.blocks) == ordered
+    assert plan.skipped == {
+        UNCLEAR: ["people/x y/Unclear.md", "people/x/Unclear.md"],
+    }
+
+
 @pytest.mark.parametrize("folder", ["albums", "pianists"])
 @pytest.mark.parametrize(
     "text",
@@ -1285,6 +1634,18 @@ def test_only_the_notes_asked_for(world):
     assert places(plan) == ["people/Ron Carter.md"]
     assert list(plan.blocks) == ["people/Ron Carter.md"]
     assert plan.skipped == {}
+
+
+@pytest.mark.parametrize("form", ["NFC", "NFD"])
+@pytest.mark.parametrize("asked", ["PÄRT", "pärt"])
+def test_neither_case_nor_unicode_form_counts_in_what_is_asked_for(empty, form, asked):
+    asked = unicodedata.normalize("NFC" if form == "NFD" else "NFD", asked)
+    part = person(unicodedata.normalize(form, "Arvo Pärt"), mbid(123))
+    empty.busy(part, range(50, 55))
+    assert len(empty.created(only=asked)) == 1
+    empty.write(create=True)
+    assert len(empty.people.plan(only=asked).blocks) == 1
+    assert not empty.people.plan(only="part").blocks
 
 
 def test_links_are_decided_with_the_whole_collection_whatever_is_asked_for(world):
@@ -1440,6 +1801,63 @@ def test_no_note_under_a_name_no_file_or_link_can_hold(empty, place):
     assert empty.created() == ["people/Ron Carter.md"]
 
 
+@pytest.mark.parametrize(
+    ("name", "fits"),
+    [
+        ("Ron\x07 Carter", False),
+        ("Ron\x7f Carter", False),
+        ("Ron Carter Jr.", False),
+        ("CON", False),
+        ("nul", False),
+        ("Lpt9", False),
+        ("Aux.1", False),  # Windows reads AUX there too
+        ("Console", True),
+        ("COM10", True),
+        ("x" * 197, True),  # 200 bytes with the extension
+        ("x" * 198, False),
+        ("é" * 99, False),
+    ],
+)
+def test_a_name_must_suit_every_device(empty, name, fits):
+    empty.busy(person(name, mbid(123)), range(50, 55))
+    plan = empty.people.plan(create=True)
+    assert places(plan) == ([f"people/{name}.md"] if fits else [])
+    assert plan.skipped == {}
+    assert empty.people.apply(plan) == fits
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["", " ", " Ron", "Ron ", ".Ron", "Ron.", "\0", "a\nb", "a\u2028b", "\udcff"]
+    + [f"COM{n}" for n in range(1, 10)]
+    + [f"lpt{n}" for n in range(1, 10)]
+    + ["con", "PRN", "Aux", "nUL"],
+)
+def test_names_no_new_note_can_bear(name):
+    assert not fits_every_device(name)
+    assert fits_every_device("Ron Carter")
+
+
+def test_no_note_for_an_identifier_that_is_none(empty):
+    empty.busy(person("Ron Carter", "not-an-identifier"), range(50, 55))
+    assert empty.created() == []
+
+
+def test_a_new_note_whose_text_would_break_its_block_is_not_created(empty):
+    empty.busy(BILL, range(60, 65))
+    empty.busy(RON, range(50, 54))
+    empty.shelve(54, "Odd", [plays(RON, "bass")], by=MILES, name="Odd %% ai:end %%")
+    plan = empty.people.plan(create=True)
+    assert places(plan) == list(plan.blocks) == ["people/Bill Evans.md"]
+    assert plan.skipped == {
+        "cannot be written": [
+            "people/Ron Carter.md: the AI text or its label would break the block format"
+        ]
+    }
+    assert empty.people.apply(plan) == 1
+    assert not (empty.dir / "people/Ron Carter.md").exists()
+
+
 def test_the_note_bears_the_name_the_credits_link(empty):
     empty.busy(person('Richard "Pistol" Allen', mbid(127)), range(50, 55))
     part = person("Arvo Pärt", mbid(123))
@@ -1516,6 +1934,54 @@ def test_no_note_under_a_name_borne_elsewhere_in_the_vault(empty, name):
     note.write_text("A plumber I know.")
     assert empty.created() == []
     note.unlink()
+    assert empty.created() == ["people/Ron Carter.md"]
+
+
+# Every way a note can already bear the name "Arvo Pärt", from the vault.
+SAME_NAME = [
+    "music/people/ARVO PÄRT.md",
+    "music/friends/arvo pärt.md",
+    "Arvo Pärt.md",
+    "Arvo Pärt.MD",
+    "music/people/Arvo Pärt.Md",
+    unicodedata.normalize("NFD", "Arvo Pärt.md"),
+    unicodedata.normalize("NFD", "music/friends/ARVO PÄRT.md"),
+]
+
+
+@pytest.mark.parametrize("place", SAME_NAME)
+def test_a_name_is_taken_whatever_its_case_and_unicode_form(empty, place):
+    empty.busy(person("Arvo Pärt", mbid(123)), range(50, 55))
+    assert empty.created() == ["people/Arvo Pärt.md"]
+    other = empty.vault / place
+    other.parent.mkdir(exist_ok=True)
+    other.write_text("Mine.")
+    assert empty.created() == []
+
+
+@pytest.mark.parametrize("place", ["music/people/Arvo Pärt.md", *SAME_NAME])
+def test_a_name_taken_since_the_plan_cancels_the_creation(empty, place):
+    empty.busy(person("Arvo Pärt", mbid(123)), range(50, 55))
+    empty.busy(BILL, range(60, 65))
+    empty.busy(HERBIE, range(70, 71))
+    empty.somebody("Herbie Hancock")
+    plan = empty.people.plan(create=True)
+    blocks = dict(plan.blocks)
+    other = empty.vault / place
+    other.parent.mkdir(exist_ok=True)
+    other.write_text("Mine, just now.")
+    before = set(digests(empty))
+    assert empty.people.apply(plan) == 2
+    assert plan.skipped == {"not written": ["Arvo Pärt.md already exists"]}
+    assert set(digests(empty)) - before == {"music/people/Bill Evans.md"}
+    assert other.read_text() == "Mine, just now."
+    assert plan.blocks == blocks
+
+
+def test_a_note_in_the_bin_of_obsidian_does_not_take_the_name(empty):
+    empty.busy(RON, range(50, 55))
+    (empty.vault / ".trash").mkdir()
+    (empty.vault / ".trash/Ron Carter.md").write_text("Deleted.")
     assert empty.created() == ["people/Ron Carter.md"]
 
 

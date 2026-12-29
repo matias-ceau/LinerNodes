@@ -346,6 +346,21 @@ def test_a_name_ending_with_a_full_stop_ends_the_sentence(world):
     assert world.block("Third") == "# credits\n\nProducer: Friends, Inc."
 
 
+def test_a_linked_name_ending_with_a_full_stop_ends_the_sentence_too(world):
+    junior, quintet = person("Sammy Davis Jr."), person("V:S.O.P.")
+    world.note("Third", album_note(3, "Third"))
+    world.note("Fourth", album_note(4, "Fourth"))
+    tunes = [tune(8, "Tune no. 8.", junior), tune(9, "Tune: no.", quintet)]
+    world.musicbrainz(answer(3, "Third", tunes), answer(4, "Fourth", tunes))
+    assert world.block("Third") == (
+        "# credits\n\n"
+        "Written by [[Sammy Davis Jr.]], [[V_S.O.P.|V:S.O.P.]]\n"
+        "Also played on other albums here: [[Tune no. 8.]], [[Tune_ no.|Tune: no.]]"
+    )
+    assert world.apply() == 2
+    assert not world.credits.plan().changes
+
+
 # Which names are links
 
 
@@ -862,6 +877,35 @@ def test_conflict_copies_and_other_files_are_left_alone(world):
         "First.sync-conflict-20261228-101010-ABCDEFG.md",
         "Second.md",
     ]
+
+
+def test_a_symbolic_link_is_never_written(world):
+    path = world.dir / "albums/First.md"
+    real = world.vault / "Elsewhere.txt"
+    path.rename(real)
+    path.symlink_to(real)
+    before = real.read_bytes()
+    plan = world.credits.plan()
+    assert plan.skipped == {"cannot be written": ["albums/First.md: symbolic link"]}
+    assert world.credits.apply(plan) == 1
+    assert path.is_symlink() and real.read_bytes() == before
+    assert "ai:begin" in world.written("Second")
+
+
+def test_what_the_system_refuses_is_told_and_the_others_are_written(world):
+    path = world.note("Locked", album_note(1, "First"), kind="albums/a")
+    before = path.read_bytes()
+    plan = world.credits.plan()
+    assert next(change.place for change in plan.changes) != "albums/Second.md"
+    path.parent.chmod(0o500)
+    try:
+        assert world.credits.apply(plan) == 2
+    finally:
+        path.parent.chmod(0o700)
+    assert path.read_bytes() == before
+    (told,) = plan.skipped["not written"]
+    assert "Permission denied" in told
+    assert "ai:begin" in world.written("Second")
 
 
 def test_only_the_notes_asked_for(world):

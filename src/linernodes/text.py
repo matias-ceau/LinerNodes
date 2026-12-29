@@ -27,6 +27,12 @@ def normalize_name(name: str) -> str:
     return key or re.sub(r"\s+", "", name.casefold())
 
 
+def same_name_key(name: str) -> str:
+    """Return a comparison key without case nor Unicode form: accents and punctuation count."""
+    folded = unicodedata.normalize("NFC", name).casefold()
+    return unicodedata.normalize("NFC", folded)
+
+
 def is_latin(name: str) -> bool:
     """Whether a name can be read by somebody who reads the Latin alphabet."""
     return all(unicodedata.name(c, "").startswith("LATIN") for c in name if c.isalpha())

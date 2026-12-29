@@ -1,3 +1,4 @@
+import os
 import sqlite3
 from contextlib import closing
 
@@ -1136,6 +1137,35 @@ def test_notes_check_tells_which_people_notes_need_a_look(service, home):  # noq
     assert lines[several + 1] == "  people/John Smith.md"
     edited = lines.index("edited AI blocks (1)")
     assert lines[edited + 1] == "  people/Herbie Hancock.md: collection"
+
+
+def test_notes_check_tells_which_identifiers_are_unclear(service, home):  # noqa: F811
+    note = with_a_people_note(home)
+    note.write_text(note.read_text().replace("---\nM", f"mb_artistid: [{HH}]\n---\nM"))
+    service.run()
+    lines = run("notes", "check").splitlines()
+    unclear = lines.index("unclear mb_artistid (1)")
+    assert lines[unclear + 1] == "  people/Herbie Hancock.md"
+    assert "Skipped, unclear mb_artistid (1)" in run("notes", "people")
+
+
+def test_a_file_whose_name_is_no_text_stops_no_notes_command(service, home):  # noqa: F811
+    note = with_a_people_note(home)
+    album = home / "dump/music/albums/Maiden Voyage.md"
+    service.run()
+    name = os.fsdecode(b"\xff.md")
+    (note.parent / name).write_text(note.read_text())
+    (album.parent / name).write_text(album.read_text().replace("title: ", "alias: "))
+    conflict = os.fsdecode(b"\xff.sync-conflict-20261228-101010-ABCDEFG.md")
+    (note.parent / conflict).write_text("")
+    why = "\\xff.md: its name is not valid UTF-8"
+    for command, folder in (("people", "people"), ("credits", "albums")):
+        output = run("notes", command, "--apply")
+        assert f"Skipped, unreadable (1)\n  {folder}/{why}\n" in output
+        assert "Written: 1 notes" in output
+    output = run("notes", "check")
+    assert f"unreadable (2)\n  albums/{why}\n  people/{why}\n" in output
+    assert "people/\\xff.sync-conflict-20261228-101010-ABCDEFG.md" in output
 
 
 def test_the_sync_service_gives_the_people_notes(service):
