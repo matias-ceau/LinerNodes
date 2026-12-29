@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime
+from functools import lru_cache
 from typing import Any
 
 from ..text import is_latin, turned_sort_name
@@ -62,9 +63,14 @@ def artist_path(mbid: str) -> str:
 
 def parse_date(value: str | None) -> datetime | None:
     """Read a MusicBrainz date, which may be only a year or a month."""
+    return _date(value or "")
+
+
+@lru_cache(maxsize=1 << 14)
+def _date(value: str) -> datetime | None:
     for pattern in ("%Y-%m-%d", "%Y-%m", "%Y"):
         try:
-            return datetime.strptime(value or "", pattern)
+            return datetime.strptime(value, pattern)
         except ValueError:
             continue
     return None

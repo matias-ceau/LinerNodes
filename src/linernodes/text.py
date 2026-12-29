@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from functools import lru_cache
 
 _VERSION_WORDS = (
     r"feat\.?|ft\.?|featuring|with|avec|"
@@ -16,6 +17,8 @@ _DASHED = re.compile(
 )
 
 
+# The same few names come back thousands of times in one sync.
+@lru_cache(maxsize=1 << 16)
 def normalize_name(name: str) -> str:
     """Return a comparison key without case, accents or punctuation.
 
@@ -35,7 +38,9 @@ def same_name_key(name: str) -> str:
 
 def is_latin(name: str) -> bool:
     """Whether a name can be read by somebody who reads the Latin alphabet."""
-    return all(unicodedata.name(c, "").startswith("LATIN") for c in name if c.isalpha())
+    return name.isascii() or all(
+        unicodedata.name(c, "").startswith("LATIN") for c in name if c.isalpha()
+    )
 
 
 def turned_sort_name(sort_name: str) -> str:
