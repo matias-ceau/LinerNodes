@@ -179,7 +179,7 @@ class _Pages:
         title = plain(written)
         if not can_be_linked(name):
             line = f"- {title or plain(name)}"
-        elif not title or name in (title, written) or not can_be_shown(title):
+        elif not title or name == written or not can_be_shown(title):
             line = f"- [[{name}]]"
         else:
             line = f"- {link_to(name, title)}"
