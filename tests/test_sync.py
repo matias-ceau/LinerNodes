@@ -585,3 +585,124 @@ def test_history_stats_counts_the_listens_not_placed(shelf, hear):  # noqa: F811
     hear(*several_years(), *plays(7, IN_2023 + 50))
     (line,) = [x for x in run("history", "stats").splitlines() if "not placed" in x]
     assert re.search(r"\b7\b", line)
+
+
+def test_history_top_prints_exactly_these_lines(shelf, hear):  # noqa: F811
+    hear(
+        *plays(1200, IN_2019, OWNED, "Maiden Voyage"),
+        play(IN_2023, OWNED, "Maiden Voyage", title="Last"),
+        # As many listens: by name, whatever the IDs.
+        *plays(4, IN_2020, match(None, (mbid(90), "Alpha"))),
+        *plays(4, IN_2020 + 10, match(None, (mbid(80), "Beta"))),
+        *(
+            listen
+            for i in range(9)
+            for listen in plays(3, IN_2020 + 100 + 10 * i, match(None, (mbid(70 - i), "Same")))
+        ),
+    )  # fmt: skip
+    lines = run("history", "top").splitlines()
+    assert lines[:4] == [
+        "  1. Herbie Hancock: 1,201 listens, 2019-2023, owned",
+        "  2. Alpha: 4 listens, 2020, not owned",
+        "  3. Beta: 4 listens, 2020, not owned",
+        "  4. Same: 3 listens, 2020, not owned",
+    ]
+    assert lines[9] == " 10. Same: 3 listens, 2020, not owned"
+    assert len(lines) == 12
+    lines = run("history", "top", "--not-owned", "--limit", "2").splitlines()
+    assert lines == [
+        "  1. Alpha: 4 listens, 2020, not owned",
+        "  2. Beta: 4 listens, 2020, not owned",
+    ]
+
+
+def test_history_top_orders_namesakes_by_id(shelf, hear):  # noqa: F811
+    hear(
+        *plays(3, IN_2023, match(None, (mbid(72), "Same"))),
+        *plays(3, IN_2019, match(None, (mbid(71), "Same")), title="Two"),
+    )
+    assert run("history", "top").splitlines() == [
+        "  1. Same: 3 listens, 2019, not owned",
+        "  2. Same: 3 listens, 2023, not owned",
+    ]
+
+
+def test_history_top_writes_one_listen_in_the_singular(shelf, hear):  # noqa: F811
+    hear(play(IN_2020, OWNED))
+    line = "  1. Maiden Voyage: 1 listen, 2020, owned\n"
+    assert run("history", "top", "--albums") == line
+    assert run("history", "top", "--albums", "--not-owned") == (
+        "Everything heard is in the library.\n"
+    )
+
+
+def test_history_top_without_anything_heard(shelf, hear):  # noqa: F811
+    hear()
+    for options in ((), ("--albums",), ("--not-owned",)):
+        assert run("history", "top", *options) == "Nothing heard yet.\n"
+
+
+@pytest.mark.parametrize("limit", ["0", "-1"])
+def test_history_top_refuses_a_limit_below_one(shelf, limit):
+    assert "--limit" in run("history", "top", "--limit", limit, code=2)
+
+
+def test_history_stats_gives_the_listens_not_placed_exactly(shelf, hear):  # noqa: F811
+    said = " listens not placed (no ListenBrainz match, no owned track)"
+    hear(play(IN_2020, OWNED))
+    assert f"0{said}" in run("history", "stats").splitlines()
+    hear(*plays(1234, IN_2020 + 1, title="Unknown"))
+    assert f"1,234{said}" in run("history", "stats").splitlines()
+
+
+@pytest.mark.parametrize("least", ["many", "2.5", 2.5, "", None, float("nan")])
+def test_a_threshold_that_is_not_a_number_is_refused(shelf, hear, least):  # noqa: F811
+    hear(play(IN_2020, MATCHED_SAFARI, "Moon Safari"))
+    ConfigManager().set("listenbrainz", "min_listens", least)
+    assert "listenbrainz.min_listens" in run("history", "sync", code=1)
+    (line,) = [x for x in run("sync", code=1).splitlines() if "✗ history" in x]
+    assert "listenbrainz.min_listens" in line
+
+
+def test_a_threshold_of_one_can_come_from_the_environment(shelf, hear, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("LINERNODES_LISTENBRAINZ_MIN_LISTENS", "1")
+    hear(play(IN_2020, MATCHED_SAFARI, "Moon Safari"))
+    assert known_as("listenbrainz") == {f"album:{SAFARI}", f"artist:{AIR}"}
+
+
+def test_importing_says_what_it_said_and_reaches_the_graph(shelf):
+    path = shelf / "listenbrainz_me_1700000050.zip"
+    heard = [*plays(3, IN_2020, MATCHED_SAFARI, "Moon Safari"), play(IN_2023, OWNED)]
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("user.json", '{"username": "me"}')
+        archive.writestr("listens/1.jsonl", "\n".join(json.dumps(x.raw) for x in heard))
+    said = "4 listens added, 4 in total, 1 of owned tracks\n"
+    assert run("history", "import", path) == said
+    assert known_as("listenbrainz") == {f"album:{SAFARI}", f"artist:{AIR}"}
+    assert set(heard_rows()) == {
+        *(f"album:{x}" for x in (SAFARI, VOYAGE)),
+        *(f"artist:{x}" for x in (AIR, HERBIE)),
+    }
+
+
+def test_a_note_does_not_mean_somebody_only_heard(shelf, hear):  # noqa: F811
+    # Else enrich would ask about them, as about anybody a note names.
+    (shelf / "PKM/Maiden Voyage.md").write_text(
+        NOTE.replace("Aunt Jo", "Air") + "personnel:: [[Air]]\n"
+    )
+    run("notes", "import", "--apply")
+    hear(*plays(3, IN_2020, MATCHED_SAFARI, "Moon Safari"))
+    run("sync")
+    assert "artist:name:air" in known_as("note")
+    assert f"artist:{AIR}" not in known_as("note")
+
+
+def test_a_file_made_before_this_step_learns_the_artist_of_each_track(shelf, hear):  # noqa: F811
+    service = SyncService()
+    with closing(sqlite3.connect(service.db_path)) as conn, conn:
+        conn.execute("ALTER TABLE tracks DROP COLUMN artist_mbid")
+    run("sources", "sync", "beets")
+    with closing(sqlite3.connect(service.db_path)) as conn:
+        rows = conn.execute("SELECT artist_mbid FROM tracks ORDER BY id").fetchall()
+    # The first is credited to two artists.
+    assert rows == [(None,), (HERBIE,), (HERBIE,)]

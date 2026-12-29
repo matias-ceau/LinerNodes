@@ -4,11 +4,11 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from linernodes.history.heard import MIN_LISTENS, ORIGIN, Heard, heard
 
 from linernodes.backend.database.models import DatabaseManager
 from linernodes.config.config_manager import ConfigManager
 from linernodes.history import HistoryStore, Listen, match_listens
+from linernodes.history.heard import MIN_LISTENS, ORIGIN, Heard, heard
 from linernodes.knowledge_graph.graph_db import (
     GraphData,
     KnowledgeGraphDB,
@@ -24,7 +24,7 @@ from linernodes.sources.beets_source import _ALBUM_COLUMNS, _ITEM_COLUMNS
 from linernodes.sources.source_manager import SourceManager
 
 from .fake_listens import ACCOUNT, match, mbid, play, plays
-from .test_beets_source import add
+from .test_beets_source import SEP, add
 
 ALSO = int(NameRank.ALSO)
 
@@ -588,3 +588,117 @@ def test_heard_only_reads(world):
     assert heard(world.store, world.manager.db).graph.entities
     assert state() == before
     assert world.store.conn.total_changes == changes
+
+
+# What the spec settled once the tests above were written
+
+
+@pytest.mark.parametrize("ids", [(None, "Air"), ("typo", "Air")])
+def test_an_owned_listen_whose_match_has_no_artist_id_counts_for_the_library_s(
+    world, ids
+):
+    matched = match(SAFARI, ids, recording=LITTLE_ONE)
+    found = world.hear(play(10, matched, "Moon Safari", title="Little One"))
+    assert found.listens == {
+        f"album:{VOYAGE}": (1, 10, 10),
+        f"artist:{RON}": (1, 10, 10),
+    }
+
+
+def test_the_id_of_a_track_tells_its_artist_whatever_the_credit(world):
+    # Two artists bear the name, and the library usually writes this one otherwise.
+    for number in (6, 7):
+        world.own_track(number, 1, f"Solo {number}", "Ronald Carter", RON, "")
+    world.own_track(8, 1, "Homonym", "Ron Carter", mbid(13), "")
+    world.own_track(9, 1, "Duet", "Ronald L. Carter", RON, "")
+    world.sync_library()
+    found = world.hear(
+        play(10, title="Little One", artist="Ron Carter"),
+        play(20, title="Homonym", artist="Ron Carter"),
+        play(30, title="Duet", artist="Ronald L. Carter"),
+    )
+    assert found.listens[f"artist:{RON}"] == (2, 10, 30)
+    assert found.listens[f"artist:{mbid(13)}"] == (1, 20, 20)
+
+
+def test_a_joint_credit_that_is_no_artist_of_the_graph_counts_for_nobody(world):
+    both = "Herbie Hancock & Ron Carter"
+    joined = f"{HERBIE}{SEP}{RON}"
+    world.own_track(6, 1, "Duet", both, joined, "")
+    with closing(sqlite3.connect(world.beets)) as conn, conn:
+        conn.execute("UPDATE items SET mb_artistid = ? WHERE id = 6", (HERBIE,))
+    world.sync_library()
+    found = world.hear(play(10, title="Duet", artist=both))
+    assert found.listens == {f"album:{VOYAGE}": (1, 10, 10)}
+    assert found.not_placed == 0
+
+
+def test_a_joint_credit_that_is_an_artist_of_the_graph_counts_for_them(world):
+    duo = EntityFactory.create_artist("Air & Friends", id=f"artist:{AIR}", mbid=AIR)
+    with closing(world.graph()) as graph:
+        graph.add_entity(duo, origin="manual")
+    world.own_track(6, 1, "Duet", "Air & Friends", f"{HERBIE}{SEP}{RON}", "")
+    world.own_track(7, 1, "Solo", "air & friends", f"{HERBIE}{SEP}{RON}", "")
+    world.sync_library()
+    found = world.hear(
+        play(10, title="Duet", artist="Air & Friends"),
+        play(20, title="Solo", artist="Air & Friends"),  # not written exactly so
+    )
+    assert found.listens[f"artist:{AIR}"] == (1, 10, 10)
+
+
+def test_an_artist_id_without_a_credited_name_counts_and_brings_no_name(world):
+    matched = {**MATCHED_SAFARI, "artist_mbids": [AIR, RON]}
+    found = world.hear(*plays(3, 10, matched, "Moon Safari"))
+    assert found.listens[f"artist:{RON}"] == (3, 10, 12)
+    assert artists(found) == {f"artist:{AIR}", f"artist:{RON}"}
+    assert {identity for identity, _ in found.graph.names} == {f"artist:{AIR}"}
+    assert {r.target_id for r in found.graph.relationships.values()} == artists(found)
+    world.write(found)
+    assert world.name_of(f"artist:{RON}") == "Ron Carter"
+
+
+def test_an_artist_nobody_can_name_does_not_enter_the_graph(world):
+    matched = {**match(SAFARI), "artist_mbids": [BETH]}
+    found = world.hear(*plays(3, 10, matched, "Moon Safari"))
+    assert set(found.graph.entities) == {f"album:{SAFARI}"}
+    assert not found.graph.relationships
+    assert found.listens == {f"album:{SAFARI}": (3, 10, 12)}
+
+
+@pytest.mark.parametrize("least", [0, -1])
+def test_a_threshold_below_one_is_no_threshold(world, least):
+    with pytest.raises(ValueError):
+        world.hear(play(10), min_listens=least)
+
+
+def test_an_artist_noted_after_they_were_heard_bears_the_name_of_the_note(world):
+    # Whichever comes first, the listens never name somebody another origin knows.
+    world.write(world.hear(*plays(50, 10, MATCHED_SAFARI, "Moon Safari")))
+    noted = GraphData()
+    noted.add_entity(
+        EntityFactory.create_artist("AIR (band)", id=f"artist:{AIR}", mbid=AIR)
+    )
+    with closing(world.graph()) as graph:
+        graph.replace_origin("note", noted)
+    assert world.name_of(f"artist:{AIR}") == "AIR (band)"
+    world.write(world.hear())
+    assert world.name_of(f"artist:{AIR}") == "AIR (band)"
+    with closing(world.graph()) as graph:
+        graph.replace_origin("note", GraphData())
+    assert world.name_of(f"artist:{AIR}") == "Air"
+
+
+def test_a_heard_album_keeps_its_title_until_the_library_holds_it(world):
+    world.write(world.hear(*plays(3, 10, MATCHED_SAFARI, "Moon Safari (heard)")))
+    answered = GraphData()
+    answered.add_entity(
+        EntityFactory.create_album("Moon Safari", id=f"album:{SAFARI}", mbid=SAFARI)
+    )
+    with closing(world.graph()) as graph:
+        graph.replace_origin("musicbrainz", answered)
+    assert world.name_of(f"album:{SAFARI}") == "Moon Safari (heard)"
+    world.own_album(5, "Moon Safari (owned)", "Air", AIR, SAFARI)
+    world.own_track(6, 5, "Talisman", "Air", AIR, "")
+    world.sync_library()
+    assert world.name_of(f"album:{SAFARI}") == "Moon Safari (owned)"
