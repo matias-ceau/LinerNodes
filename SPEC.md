@@ -1,206 +1,226 @@
-# SPEC: Step 2b, credits in the album notes
+# SPEC: Step 2c, people notes
 
-Status: APPROVED on 2026-12-29.
-Date: 2026-12-28
-Previous step: `docs/specs/step-2a-enrichment.md` (done, merged into `main`).
+Status: APPROVED in outline by the owner on 2026-12-29 (complete the existing people notes without AI, create notes for artists on at least 5 noted albums, AI-written text in a later step).
+Date: 2026-12-29
+Previous step: `docs/specs/step-2b-note-credits.md` (done, merged into `main`).
 
 ## Why
 
-Step 2a put the credits in the graph: who plays what on which album, who wrote which tune. They are only visible through `linernodes knowledge related`. The owner looks at their music in Obsidian, where an album note links to its main artist and little else.
+Step 2b made the album notes link their musicians. The links point to 1,324 artists and 1,259 of them have no note: in Obsidian they are dots without a page. The 105 people notes the owner wrote are mostly stubs: 49 are empty, 33 hold less than a line.
 
-Step 2b writes the credits into the album notes, as links. Obsidian's graph then joins two albums through the musicians and the tunes they share, and each note says who is on the record.
-
-This is the first time the program writes inside the owner's notes.
+Step 2c gives a person a page that says where they are in the collection and who they are tied to: their albums here with what they play on each, their bands, their teachers, their influences. All of it is already in the graph.
 
 ## Goals
 
-1. Each album note with credits in the graph gets one generated block: musicians and their instruments, writers, production, shared tunes.
-2. A name is a link only when it leads somewhere. The graph in Obsidian gains connections, not clutter.
+1. Each people note that stands for one artist gets one generated block: the albums of the collection the artist is on, then their bands, teachers and influences.
+2. The artists who matter most here get a note when they have none: by default those on at least 5 noted albums (155 on 2026-12-29).
 3. Human text stays byte for byte as it is.
-4. The block follows the data: it is updated when the credits change, and left alone for good once a human has edited it.
-5. Each artist is written under one name, MusicBrainz's, and linked where the owner already links them.
+4. The block follows the data, and is left alone for good once a human has edited it. Same rules as step 2b.
+5. Nothing is written without being asked: `--apply` to write blocks, `--create` to add notes.
 
 ## Non-goals
 
-- No new note. Musicians without a note are links to notes that do not exist yet, which Obsidian shows in its graph.
-- No block in the people notes. Bands, teachers and influences of an artist come with step 2c, with text and sources. Measured: only 54 of the 105 people notes point to exactly one artist, and their links are mostly a list of line-ups.
-- No AI call. The block is built from the kept MusicBrainz answers, the same way at each run.
-- No change to LinerNodes' own graph explorer. The graph view of this step is Obsidian's.
-- No change to Obsidian's settings.
-- No correction of the fields a human wrote (`personnel::`, `composer::`).
+- No AI call, no network request. Text written by an AI, with sources, is a later step: it needs an AI provider and a source of text.
+- No listening figures in the notes. They change every day: each sync would rewrite notes that Syncthing then sends to every device.
+- No note for labels, genres or tunes.
+- No change to the album notes, nor to which names are links in them.
+- No renaming, moving or deleting of any note.
+- No note is created for an artist the credits do not link (homonyms, names another note bears): step 2b already decided their name leads nowhere safe.
 
 ## Must never happen
 
 - A byte changed outside the generated block, the line end and blank line that separate it, and the value of the `origin` field.
 - A block edited by a human is overwritten or removed.
 - A note is written when it changed since it was read, when it has a malformed block, or when it is a Syncthing conflict file.
-- A link that points to someone else: two people with the same name behind one link.
-- A file created or deleted in the vault.
+- A note is created over a file that exists, or under a name another note of the vault bears, whatever the case of the letters.
+- A note is created without `--create`, or anything written without `--apply`.
+- A block in the note of somebody else: two artists behind one note.
+- A file other than a `.md` note created in the vault, or any file deleted.
 - A network request.
 - The archive `~/PKM/notes`, the beets library, `history.db` or `lookups.db` modified.
-- Notes written without `--apply`.
-
-## Approaches
-
-| Approach | Trade-off |
-|---|---|
-| **Links only for names that lead somewhere (recommended)** | Every link in the graph is a real connection: about 1,250 names. A name can become a link in an older note when a new album arrives. |
-| A link for every credited person | Each note depends only on its own album. About 3,100 musicians credited once become isolated dots around their album. |
-| A note created for each musician | Lets Obsidian hide what has no note. Adds about 1,200 files to a vault that also holds unrelated notes. |
-
-A link to someone credited on one album carries nothing the plain name does not: it has one backlink, the note it is in.
-
-## Findings that shape the design
-
-Measured on 2026-12-28, reading only.
-
-- 842 album notes, 762 match an album of the library, 617 would get a block. The others describe albums MusicBrainz has no credit for, or was never asked about.
-- A block has 9 lines at the median, 97 at most (a compilation).
-- 3,860 people are credited on these albums. 753 of them on two albums or more.
-- The hubs are technical: Rudy van Gelder is on 48 albums, Alfred Lion on 25. As links they would tie half the jazz shelf together for no musical reason.
-- 267 tunes are played on two noted albums or more.
-- A few names are borne by several artists (Bill Evans the pianist and the saxophonist, three Tony Williams).
-- The owner's links are file names: `[[Arvo Part]]`, `[[_Brother_ Jack McDuff]]`, and `[[Compilations]]` for Various Artists. They say where a link goes, not how an artist is called.
-- 24 names hold characters a file name refuses (`?uestlove`, `Richard "Pistol" Allen`).
-- 104 artists do not have the name MusicBrainz gives them. Some are right for the owner (`Midori Takada`, where MusicBrainz says `高田みどり`). Others are how one record credited them: Richard D. James is called `Rich` on 35 albums, most of them by Aphex Twin, because one album is signed "Mike & Rich".
-- 834 of the 842 notes have a `# notes` heading, after `# data` and `# tracklist`.
-- No note has a generated block yet, none is malformed, all use Unix line ends.
-- Obsidian's graph is on its default settings in `brain-dump`: links to notes that do not exist are shown.
+- What the notes tell the graph changes because a block was written or a note created.
 
 ## Design
 
+### Whose note it is
+
+A people note is a note whose header says `ntype: person`. Its artist is, in this order:
+
+1. the artist whose MusicBrainz ID is in its `mb_artistid` header field;
+2. the artist the credits blocks link to this note (step 2b's rule, which already settles homonyms: the one on the most albums);
+3. the only artist of the graph known under the note's name, by one of their usual names (step 2b: MusicBrainz's name, the library's usual name, the sort name turned around), whatever the case, accents and punctuation.
+
+When several artists are known under the name and nothing above chooses, the note gets no block and is reported as `several artists bear this name`. When nobody is, the note is simply not concerned.
+
 ### The block
 
-As it would be written for *Head Hunters* today:
+Block id `collection`, sources `musicbrainz,wikidata`, with the markers of step 1.
 
 ```markdown
-%% ai:begin id=credits sources=musicbrainz hash=f3d635bf22f7038e %%
-# credits
+%% ai:begin id=collection sources=musicbrainz,wikidata hash=… %%
+# in the collection
 
-- [[Herbie Hancock]]: Rhodes piano, clavinet, synthesizer
-- [[Bennie Maupin]]: alto flute, bass clarinet, soprano saxophone, tenor saxophone
-- [[Bill Summers]]: agogô, balafon, cabasa, congas, gankogui, percussion, shekere, surdo, tambourine, whistle
-- [[Harvey Mason]]: drums (drum set), arranger (2)
-- [[Paul Jackson]]: electric bass guitar, marímbula, bass (1)
+- [[Maiden Voyage (Blue Note, 1965)|Maiden Voyage]] (1965): piano, writer
+- [[Head Hunters (Columbia, 1973)|Head Hunters]] (1973): Rhodes piano, clavinet, synthesizer, writer
+- [[Sextant (Columbia, 1973)|Sextant]] (1973)
 
-Written by [[Herbie Hancock]], [[Bennie Maupin]], [[Harvey Mason]], [[Paul Jackson]].
-Producer: David Rubinson, Herbie Hancock.
-Also played on other albums here: [[Chameleon]].
+Member of [[Miles Davis Quintet]], [[The Headhunters]].
+Taught by Vittorio Giannini.
+Influenced by [[Bill Evans]].
 %% ai:end %%
 ```
 
-- The markers are the ones step 1 defined. Obsidian hides them in reading view.
-- **Musicians:** one line per person, the album's own artists first, then those on the most tracks. Roles are MusicBrainz's words. Track numbers follow a role only when it does not cover the whole album: every track of MusicBrainz's own track list, not only the tracks that carry a credit. `guest` or `additional` is said when it holds for the whole role.
-- **Written by:** the writers of the album's tunes.
-- **Production:** producers, engineers, mixing, mastering, remixers, programming. Always plain text, never links.
-- **Shared tunes:** only the tunes also played on another noted album.
-- Photography, design, liner notes and legal credits stay in the graph and out of the note.
-- A part with nothing to say is left out. A note whose album has no credit gets no block.
-- The same graph always gives the same text, whatever the order it was filled in.
-- A name or a role from MusicBrainz is written on one line: line breaks become a space, and `%%`, `[[` and `]]` are written apart (`% %`), so no name can end the block or make a link of its own.
+**Albums.** One line per album note of the collection on which the artist is an artist of the album, plays, sings, arranges or conducts, or wrote a tune. The notes concerned are the readable album notes that stand for an album (the same as in step 2b).
+
+- The line is `- [[<note name>|<title>]] (<year>): <roles>`.
+- `<title>` is the `title` of the note's header, written on one line like any outside text in step 2b (no line break, `%%`, `[[` and `]]` written apart). Without a title, or when the title equals the note name, the link is `[[<note name>]]`. When the title holds `[`, `]` or `|`, the link is `[[<note name>]]` too.
+- `(<year>)` is the `year` of the note's header when it is four digits other than `0000`. Otherwise it is left out.
+- `<roles>` are the artist's musical roles on that album as step 2b words them (`guest`, `co-` and the like included), without track numbers, the role on the most tracks first, then by alphabet. `writer` comes last, once, when the artist wrote a tune of the album or is credited as a writer of it. Production roles (producer, engineer, mixing…) and what step 2b leaves out of the notes (photography, design…) are not said. Without any role the line ends after the year: no colon.
+- Lines are ordered by year, then title, then note name; the notes without a year come last.
+- Two notes of one album give two lines.
+- A note whose name holds `[`, `]`, `|`, `#` or `^` cannot be linked: its line starts with the plain title instead (`- <title> (<year>): <roles>`).
+
+**Ties.** After a blank line, one sentence per kind, each on its own line, in this order, each only when it has somebody to name:
+
+```text
+Member of A, B.
+Members: A, B.
+Taught by A, B.
+Taught A, B.
+Influenced by A, B.
+Influenced A, B.
+```
+
+- The graph's `member_of`, `taught_by` and `influenced_by` links, read in both directions, whatever their origin. Somebody named by two origins is said once.
+- Only artists who are in the collection are named: on a noted album (artist of the album, musician or writer), or artist of an album of the library. A band the owner has no record of is not named.
+- Each name is written as step 2b writes it in the credits: a link when the credits link that artist, plain text otherwise, the same link place and the same shown name.
+- Names are in alphabetical order of the shown name, then by ID.
+- A sentence ends with one full stop, also after a name ending with its own.
+
+A block with no album line has no blank line before its sentences. An artist with neither album nor tie gets no block.
+
+The same graph and the same notes always give the same text.
 
 ### Where it goes
 
-Just before the `# notes` heading, so the owner's own text stays last. The heading is a line of the owner's text: not a comment of the header, not a line of another generated block, not quoted code. In the 8 notes without that heading, at the end. Once written, the block stays where it is, even if the owner moves it.
+At the end of the note, after a blank line: people notes have no heading convention. Once written, the block stays where it is.
 
-### When a name is a link
+The first generated block of a note turns `origin: human` into `origin: mixed`, in the field the reader sees, as in step 2b.
 
-A musician or a writer is a link when one of these holds:
+### New notes
 
-- the owner's notes already link them: a people note, or an `artist::` or `personnel::` link;
-- they are an artist of an album of the library;
-- they play, arrange or write on at least two noted albums.
+With `--create`, an artist gets a note when all of these hold:
 
-Otherwise the name is plain text.
+- the credits blocks link them (step 2b's rule), and the link place holds none of `[ ] | # ^`;
+- they are on at least `--least` noted albums (default 5), counted as step 2b counts them: artist of the album, musician or writer;
+- they have a MusicBrainz ID;
+- no people note is theirs yet (see "Whose note it is");
+- no note of the vault bears the name, in or out of the notes folder, whatever the case of the letters;
+- they have a block to write.
 
-The link goes where the owner's links already go, and shows the artist's name: `[[Arvo Part|Arvo Pärt]]`. One artist stays one dot in Obsidian's graph.
+The note is `people/<link place>.md` in the notes folder: the name the credits already link, so the dots of Obsidian's graph become pages and no album note changes. Its text is exactly:
 
-When several artists would share a link, the one on the most albums keeps it and the others are plain text. With as many albums each, nobody gets it. Two names that differ only by case, accents or punctuation are one name here, as they are for the notes reader. A name borne by another note, an album note or a note elsewhere in the vault, is plain text. `notes check` lists these names.
+```markdown
+---
+ntype: person
+origin: ai
+mb_artistid: <MusicBrainz ID>
+---
 
-A tune is a link when it is on two noted albums or more, and its title is not also another shared tune, a person, a note or anything the owner's notes link.
+%% ai:begin id=collection sources=musicbrainz,wikidata hash=… %%
+…
+%% ai:end %%
+```
 
-A name with characters a file name refuses is linked the way the owner already names such files, and shown as it is: `[[Richard _Pistol_ Allen|Richard "Pistol" Allen]]`.
+with Unix line ends and one line end after the last marker.
 
-### One name per artist
-
-The graph keeps every name an artist is known under, with where it comes from. The name shown is, in this order:
-
-1. MusicBrainz's own name, when it is in Latin script;
-2. the name the library uses most, when it is in Latin script;
-3. MusicBrainz's sort name turned around (`Takada, Midori` gives `Midori Takada`);
-4. any other name, the most used first.
-
-A name used on one record (`Rich`, `Mr. Lif on a MiniDisc mic`) is the artist's name only when nothing else is known. A link in a note finds its artist under any of the first three: how one record credited somebody finds nobody, a wrong tag would hand the link to somebody else. `knowledge related` and the notes show the same name.
-
-Tried on a copy of the graph: 339 artists change name. `Rich` becomes `Richard D. James`, `Ghostface` becomes `Ghostface Killah`, `Kanye West` becomes `Ye`.
-
-MusicBrainz keeps a person and their stage name as two artists (Daniel Dumile writes, MF DOOM performs). They stay two here.
-
-### Reading
-
-The notes reader ignores generated blocks. What MusicBrainz said must not come back into the graph as if the owner had written it.
-
-`sync` reads the notes once more after the credits: a musician a note names may only be known once MusicBrainz has spoken. One `sync` is enough for the graph to settle.
+A created note is then a people note like the others: its block is updated by `--apply`. If the owner deletes it, it comes back only when `--create` is asked again.
 
 ### Updates
 
-- Writing happens only with `linernodes notes credits --apply`. `sync` writes no note and says how many notes wait.
-- A second run changes nothing.
-- When the credits of an album change, its block is replaced, as long as its hash still matches.
-- A block edited by a human becomes human text. It is never touched again, and `notes check` lists it.
-- When an album loses its credits or leaves the library, its block stays and is reported. The program never removes a block.
-- The first block in a note turns `origin: human` into `origin: mixed`, in the field the reader sees: the first `origin` of the header, quoted or not. Any other value is left as it is.
-- A note that cannot be written (changed meanwhile, malformed, conflict, or a link whose place would break the block) is skipped and reported. The others are written.
-- `database rebuild` gives back the same names, also without the kept MusicBrainz answers.
+- A second run changes nothing and writes nothing.
+- When the data changes, the block is replaced, as long as its hash still matches.
+- A block edited by a human is never touched again; it is reported as `edited by a human, left alone`.
+- When an artist has nothing to say any more, the block stays and is reported as `nothing to say any more, block left as it is`. The program never removes a block.
+- A note that cannot be written (changed meanwhile, malformed, conflict, a text that would break the block) is skipped and reported; the others are written.
+- A note that appeared between the plan and the writing is never overwritten: that creation is reported as not written.
 
 ### Commands
 
 ```text
-linernodes notes credits                    what would be written, and why some notes are skipped
-linernodes notes credits --apply            write the blocks
-linernodes notes credits --album "Head"     only the notes whose name contains this
-linernodes notes credits --show "Head"      print the block of one note
-linernodes notes check                      also: edited blocks, names without a link, blocks without credits
+linernodes notes people                     what would be written, and why some notes are skipped
+linernodes notes people --apply             write the blocks of the existing people notes
+linernodes notes people --create            also plan the notes that would be created
+linernodes notes people --create --apply    create them and write every block
+linernodes notes people --least 3           the number of noted albums that earns a note (default 5)
+linernodes notes people --name "Hancock"    only the notes whose name contains this
+linernodes notes people --show "Hancock"    print the block of the notes whose name contains this
 ```
+
+Output, in the words of `notes credits`:
+
+```text
+To write: 70 notes (65 new, 5 updated)
+To create: 155 notes
+Up to date: 0
+Skipped, several artists bear this name (2)
+  people/Bill Evans.md
+Nothing written. Add --apply to write.
+```
+
+- `To create:` is shown only with `--create`. With `--apply`, the last line is `Written: N notes` (blocks written into existing notes) and, with `--create`, `Created: N notes`.
+- The exit code is 1 when a planned note could not be written or created, 0 otherwise.
+- `linernodes sync` writes no note. Its credits line ends with `N people notes wait for linernodes notes people` when existing people notes would be written (creations are not counted).
+- `linernodes notes check` also lists the people notes several artists could own, and the people blocks edited by a human.
+
+### For the builder
+
+- Module `src/linernodes/knowledge_graph/note_people.py`, beside `note_credits.py`, built on the same pieces (`with_ai_block`, `with_header_value`, `write_note`, the graph and link reading of `note_credits`, which may be made importable). No new dependency.
+- Public surface, so that tests can be written from this document:
+
+```python
+BLOCK = "collection"
+SOURCES = "musicbrainz,wikidata"
+
+@dataclass(frozen=True)
+class PersonChange:
+    place: str      # the note, from the notes folder: "people/Herbie Hancock.md"
+    block: str      # the block text, without markers
+    text: str       # the whole note once written
+    new: bool       # the note had no such block (always True for a created note)
+    created: bool   # the note itself does not exist yet
+
+@dataclass
+class PeoplePlan:
+    changes: list[PersonChange]      # ordered by place
+    same: int                        # notes whose block is already right
+    skipped: dict[str, list[str]]    # reason -> places
+    blocks: dict[str, str]           # place -> block text, for every note with something to say
+
+class NotePeople:
+    def __init__(self, notes: ObsidianNotes, library: LinerDatabase) -> None: ...
+    def plan(self, only: str = "", create: bool = False, least: int = 5) -> PeoplePlan: ...
+    def apply(self, plan: PeoplePlan) -> int: ...   # notes written or created; failures go to plan.skipped["not written"]
+```
+
+- `SyncService.note_people` gives a `NotePeople`, as `note_credits` does.
+- Reasons used in `skipped`: `several artists bear this name`, `edited by a human, left alone`, `nothing to say any more, block left as it is`, `unreadable`, `cannot be written`, `not written`.
 
 ## Edge cases
 
-- Two notes for the same album (two pressings): each gets the block.
-- A note without header, or not valid UTF-8: skipped, reported.
-- A person credited under two names on one album: one line, by ID.
-- A person who is both musician and producer: linked in the musicians' line, plain in the production line.
-- The owner deletes the block: it is written again at the next `--apply`. To keep a note without block, the owner leaves the markers with their own text inside.
-- The owner renames a people note: the links of the blocks follow, Obsidian updates them, and each such block now counts as edited by a human. This is reported, not undone.
-- A name becomes a link in 30 notes because a new album arrives: 30 notes are updated at the next `--apply`, and the plan says so first.
-- Syncthing delivers a newer version of a note between reading and writing: the write is abandoned for that note.
-- Windows line ends in a note: the block uses them too.
-- The owner only adds or removes blank space at the very start or end of the block: this is not seen as an edit (the step 1 hash ignores it), and the next change of the credits replaces the block.
+- A people note without header, or not valid UTF-8: skipped, reported as `unreadable`, as in step 2b.
+- A people note named after a band: bands are artists, the block says `Members:`.
+- Two people notes for one artist (one named, one with `mb_artistid`): both get the block.
+- The owner renames a people note: it stays the artist's note only if the credits or the name still lead to it, or if it holds `mb_artistid`. Created notes hold it, so they can be renamed freely.
+- An artist renamed by MusicBrainz: the shown name changes in the album notes; the note keeps its name and its place in the links.
+- A name that differs from a note outside the notes folder only by case: no note is created.
+- Windows line ends in an existing note: the block uses them too.
+- `--least 0` or a negative number: refused by the command.
 
 ## Done when
 
-On the owner's real data:
+On the real data, with a copy of `music/` taken outside the vault first:
 
-- `notes credits` lists about 617 notes and changes no file (checksums of all notes identical);
-- a copy of `music/` is taken outside the vault before the first real write, and its place is told to the owner;
-- after `--apply`, each written note, with its block taken out and the `origin` value put back, is identical to its copy;
-- the notes without block are byte for byte identical to their copy, and no file was added or removed;
-- *Head Hunters* shows Bennie Maupin with `bass clarinet` as a link, and Rudy van Gelder is a link nowhere;
-- the notes that credit Richard D. James say his name, not `Rich`;
-- a second `--apply` writes nothing;
-- `sync` and `database rebuild` give the same links as before, apart from the names corrected by this step;
-- `ruff`, `pyright` and `pytest` pass. Tests write only in temporary folders and make no network request.
-
-## Order of work
-
-1. One name per artist, in the graph.
-2. The block text for one album, from the graph.
-3. Which names are links.
-4. Placing, updating and skipping in a note, the reader ignoring blocks.
-5. Commands, `sync` and `notes check`.
-6. Real-data run and documentation.
-
-Work happens on `dev/note-credits`, with a commit at each green state.
-
-## Left to the builder
-
-How roles are sorted between musicians, production and left out; the order of people and roles in a line; the wording of the plan and of the reports; module split.
+1. `uv run pytest -q` passes, ruff and pyright are clean, and no test of the earlier steps was removed or weakened.
+2. On a copy of the notes: `notes people --create --apply` writes the blocks and creates the notes; a second run writes nothing; outside the blocks no byte of an existing note changed except `origin`; no existing file was replaced; what the notes tell the graph is the same before and after; `notes credits` still finds every album note up to date.
+3. Then the same on the real notes.
