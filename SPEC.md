@@ -231,6 +231,7 @@ class NotePeople:
 - Two people notes for one artist (one named, one with `mb_artistid`): both get the block.
 - The owner renames a people note: it stays the artist's note only if the name still leads to them alone, or if it holds `mb_artistid`. Created notes hold it, so they can be renamed freely.
 - A second artist of the same name enters the graph after a block was written: the block stays as it is and the note is reported, until the owner adds `mb_artistid`.
+- Known limit: a note without `mb_artistid` whose artist leaves the graph altogether while one other artist with an ID bears the same name becomes that artist's note, and its block is rewritten for them. The block does not say for whom it was written; saying it would change the block format of step 1. Created notes hold `mb_artistid` and are not concerned.
 - An artist renamed by MusicBrainz: the shown name changes in the album notes; the note keeps its name and its place in the links.
 - A name that differs from a note outside the notes folder only by case: no note is created.
 - Windows line ends in an existing note: the block uses them too.
