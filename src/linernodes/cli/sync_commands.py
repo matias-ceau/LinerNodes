@@ -28,6 +28,14 @@ def _clear_errors() -> Iterator[None]:
         raise click.ClickException(str(error)) from error
 
 
+def _date(at: int, pattern: str) -> str:
+    """A time of the history, which cannot be corrected when it is none."""
+    try:
+        return datetime.fromtimestamp(at).strftime(pattern)
+    except (ValueError, OverflowError, OSError):
+        return "?"
+
+
 @click.command()
 def sync() -> None:
     """Synchronize beets, ListenBrainz, then the notes."""
@@ -84,7 +92,7 @@ def history_stats() -> None:
     share = 100 * counts["owned_listens"] / counts["listens"]
     console.print(
         f"{counts['listens']:,} listens of {counts['recordings']:,} recordings, "
-        f"from {datetime.fromtimestamp(first):%Y-%m-%d} to {datetime.fromtimestamp(last):%Y-%m-%d}"
+        f"from {_date(first, '%Y-%m-%d')} to {_date(last, '%Y-%m-%d')}"
     )
     console.print(
         f"{counts['owned_listens']:,} listens ({share:.0f}%) are of tracks in the library"
@@ -129,9 +137,7 @@ def history_top(albums: bool, not_owned: bool, limit: int) -> None:
     if not shown:
         click.echo("Everything heard is in the library.")
     for rank, row in enumerate(shown[:limit], 1):
-        first, last = (
-            datetime.fromtimestamp(row[at]).year for at in ("first_at", "last_at")
-        )
+        first, last = (_date(row[at], "%Y") for at in ("first_at", "last_at"))
         click.echo(
             f"{rank:>3}. {' '.join(row['name'].split())}: "
             f"{row['listens']:,} {'listen' if row['listens'] == 1 else 'listens'}, "

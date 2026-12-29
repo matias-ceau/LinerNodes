@@ -11,6 +11,7 @@ from linernodes.cli.commands import cli
 from linernodes.config.config_manager import ConfigManager
 from linernodes.history import HistoryError, HistoryStore, Listen, ListenBrainzHistory
 from linernodes.history.base import HistoryPage
+from linernodes.history.heard import read_plays
 from linernodes.knowledge_graph.graph_db import (
     GraphData,
     KnowledgeGraphDB,
@@ -20,6 +21,7 @@ from linernodes.knowledge_graph.models import EntityFactory, RelationshipType
 from linernodes.services.sync_service import SyncError, SyncService
 
 from .fake_listens import (
+    ACCOUNT,
     IN_2019,
     IN_2020,
     IN_2023,
@@ -706,3 +708,85 @@ def test_a_file_made_before_this_step_learns_the_artist_of_each_track(shelf, hea
         rows = conn.execute("SELECT artist_mbid FROM tracks ORDER BY id").fetchall()
     # The first is credited to two artists.
     assert rows == [(None,), (HERBIE,), (HERBIE,)]
+
+
+# A stored listen cannot be corrected: whatever it holds stops no command
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "{bad",
+        *(
+            json.dumps({"track_metadata": {"mbid_mapping": matched}})
+            for matched in (
+                5,
+                {"artists": 5},
+                {"artists": True},
+                {"artist_mbids": 3},
+                {"artists": [{"artist_mbid": AIR, "artist_credit_name": 7}]},
+                {"artists": [None, 5, "Air"]},
+                {"release_mbid": {}, "artists": [{"artist_mbid": 5}]},
+            )
+        ),
+    ],
+)
+def test_a_malformed_listen_stops_no_command(shelf, hear, raw):  # noqa: F811
+    run("notes", "import", "--apply")
+    hear(*several_years(), play(IN_2023 + 50, title="Odd"))
+    with HistoryStore() as store, store.conn:
+        store.conn.execute("UPDATE listens SET raw = ? WHERE title = 'Odd'", (raw,))
+    output = run("sync")
+    assert output.count("✓") == 4
+    assert "listens not placed" in run("history", "stats")
+    assert top("--albums")[0][1] == "Maiden Voyage"
+    assert "Rebuilt" in run("database", "rebuild")
+    assert heard_rows()[f"album:{SAFARI}"] == (4, IN_2020, IN_2020 + 3)
+
+
+def test_a_time_that_is_none_stops_no_command(shelf, hear):  # noqa: F811
+    hear(play(IN_2020 * 1_000_000_000, MATCHED_SAFARI), play(IN_2020, OWNED))
+    assert " to ?" in run("history", "stats")
+    hear(play(IN_2020 * 1_000_000_000, OWNED, title="Two"))
+    assert run("history", "top") == ("  1. Herbie Hancock: 2 listens, 2020-?, owned\n")
+
+
+def test_the_credits_step_leaves_the_counts_alone_when_the_threshold_is_none(
+    shelf,
+    hear,  # noqa: F811
+):
+    hear(*several_years())
+    before = heard_rows(), known_as("listenbrainz")
+    ConfigManager().set("listenbrainz", "min_listens", 0)
+    results = {result.name: result for result in SyncService().sync()}
+    assert not results["history"].ok
+    assert results["credits"].ok, results["credits"].message
+    assert (heard_rows(), known_as("listenbrainz")) == before
+
+
+def test_the_credits_step_without_a_history_makes_none(shelf, hear):  # noqa: F811
+    hear(*several_years())
+    before = heard_rows()
+    history = SyncService().db_path.with_name("history.db")
+    history.unlink()
+    SyncService().sync_credits()
+    assert not history.exists()
+    assert heard_rows() == before
+
+
+def test_the_graph_is_drawn_again_once_the_heard_music_is_written(shelf, hear):  # noqa: F811
+    hear()
+    service = SyncService()
+    cache = service.library.get_graph_cache_path()
+    service.library.get_graph_data_bulk_cached()
+    assert cache.exists()
+    with HistoryStore() as store:
+        store.add(ACCOUNT, several_years())
+        service._write_heard(read_plays(store), 3)
+    assert not cache.exists()
+
+
+def test_history_top_writes_a_name_on_one_line(shelf, hear):  # noqa: F811
+    hear(*plays(3, IN_2020, match(None, (AIR, "Air\n  and\tothers"))))
+    line = "  1. Air and others: 3 listens, 2020, not owned\n"
+    assert run("history", "top") == line

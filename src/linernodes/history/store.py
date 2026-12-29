@@ -88,8 +88,10 @@ class HistoryStore:
                 " recording_mbid, raw) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (account, listened_at, recording_msid) DO UPDATE SET "
                 "recording_mbid = excluded.recording_mbid, "
-                "raw = json_set(listens.raw, '$.track_metadata.mbid_mapping', "
+                "raw = CASE WHEN json_valid(listens.raw) AND json_valid(excluded.raw) "
+                "THEN json_set(listens.raw, '$.track_metadata.mbid_mapping', "
                 "json(json_extract(excluded.raw, '$.track_metadata.mbid_mapping'))) "
+                "ELSE listens.raw END "
                 "WHERE listens.recording_mbid IS NULL AND excluded.recording_mbid IS NOT NULL",
                 (
                     (

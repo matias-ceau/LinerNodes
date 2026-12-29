@@ -22,6 +22,7 @@ from ..knowledge_graph.graph_db import (
     make_relationship,
 )
 from ..knowledge_graph.models import EntityFactory, EntityType, RelationshipType
+from ..knowledge_graph.notes import is_utf8
 from ..knowledge_graph.wikidata import is_mbid
 from .store import HistoryStore
 
@@ -62,36 +63,59 @@ def read_plays(store: HistoryStore) -> list[Plays]:
     path = "$.track_metadata.mbid_mapping"
     with closing(
         store.conn.execute(
-            "SELECT recording_msid, release, "
-            "CASE json_type(raw, :path) WHEN 'object' THEN json_extract(raw, :path) END AS matched, "
-            "COUNT(*), MIN(listened_at), MAX(listened_at) FROM listens GROUP BY 1, 2, 3",
+            # A listen can be neither corrected nor deleted: SQLite must not stop at one
+            # that it cannot read. Python may still read it: it writes NaN, for one.
+            "SELECT recording_msid, release, json_valid(raw) AS valid, "
+            "CASE WHEN json_valid(raw) THEN "
+            "CASE json_type(raw, :path) WHEN 'object' THEN json_extract(raw, :path) END "
+            "ELSE raw END AS stored, COUNT(*), MIN(listened_at), MAX(listened_at) "
+            "FROM listens GROUP BY 1, 2, 3, 4",
             {"path": path},
         )
     ) as rows:
         found = []
-        for recording, title, matched, times, first, last in rows:
-            release, artists = _read_match(json.loads(matched) if matched else {})
-            title = title if title and title.strip() else None
+        for recording, title, valid, stored, times, first, last in rows:
+            matched = _json(stored)
+            for key in () if valid else path.split(".")[1:]:
+                matched = matched.get(key) if isinstance(matched, dict) else None
+            release, artists = _read_match(matched)
+            title = _text(title)
             found.append(Plays(recording, title, release, artists, times, first, last))
         return found
 
 
-def _read_match(matched: dict[str, Any]) -> tuple[str | None, dict[str, set[str]]]:
-    """The release and the artists of a match, leaving out what is no MusicBrainz ID."""
+def _json(stored: str | bytes | None) -> Any:
+    try:
+        return json.loads(stored) if stored else None
+    except (ValueError, RecursionError):  # also a number or a nesting Python refuses
+        return None
+
+
+def _read_match(matched: Any) -> tuple[str | None, dict[str, set[str]]]:
+    """The release and the artists of a match, passing over whatever is not what it should be."""
+    if not isinstance(matched, dict):
+        return None, {}
     artists: dict[str, set[str]] = {}
-    for artist in matched.get("artists") or []:
-        if not isinstance(artist, dict):
-            continue
-        mbid = _mbid(artist.get("artist_mbid"))
-        if mbid:
+    for artist in _list(matched.get("artists")):
+        if isinstance(artist, dict) and (mbid := _mbid(artist.get("artist_mbid"))):
             names = artists.setdefault(mbid, set())
-            name = artist.get("artist_credit_name")
-            if name and name.strip():
+            if name := _text(artist.get("artist_credit_name")):
                 names.add(name)
-    for identifier in matched.get("artist_mbids") or []:
+    for identifier in _list(matched.get("artist_mbids")):
         if mbid := _mbid(identifier):
             artists.setdefault(mbid, set())
     return _mbid(matched.get("release_mbid")), artists
+
+
+def _list(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _text(value: Any) -> str | None:
+    """A title or a name, if that is what it is and it can be stored."""
+    if not isinstance(value, str) or not value.strip() or not is_utf8(value):
+        return None
+    return value
 
 
 def _mbid(value: Any) -> str | None:
