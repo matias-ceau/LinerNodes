@@ -26,13 +26,8 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.util.Log;
 import android.view.KeyEvent;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.text.SimpleDateFormat;
@@ -56,7 +51,7 @@ public final class HostService extends Service {
     private static final long AGAIN_AFTER = 1800_000L; // the same piece, on the same phone
     private static final long FRESH = 60_000L;
     private static final long BEGINNING = 10_000L; // later in a track, it is no introduction
-    private static final String SPOTIFY = "com.spotify.music";
+    static final String SPOTIFY = "com.spotify.music";
 
     // What the screen shows.
     static volatile boolean running;
@@ -388,9 +383,9 @@ public final class HostService extends Service {
     private void refresh(String now) {
         askedAt = System.currentTimeMillis();
         try {
-            byte[] text = ask("/program.json", null);
+            byte[] text = Home.ask(this, "/program.json", null);
             Program found = new Program(new String(text, StandardCharsets.UTF_8));
-            write(new File(getFilesDir(), "program.json"), text);
+            Home.write(new File(getFilesDir(), "program.json"), text);
             program = found;
             Set<String> wanted = new HashSet<>();
             if (now != null) {
@@ -428,44 +423,7 @@ public final class HostService extends Service {
     }
 
     private void fetch(String name) throws IOException {
-        File place = voice(name);
-        if (!place.exists()) write(place, ask("/voices/" + name, null));
-    }
-
-    private static void write(File place, byte[] what) throws IOException {
-        File folder = place.getParentFile();
-        if (folder != null) folder.mkdirs();
-        File part = new File(folder, place.getName() + ".part");
-        try (FileOutputStream out = new FileOutputStream(part)) {
-            out.write(what);
-        }
-        if (!part.renameTo(place)) throw new IOException("cannot write " + place);
-    }
-
-    private byte[] ask(String path, byte[] body) throws IOException {
-        String server = kept(this).getString("server", "");
-        if (server.isEmpty()) throw new IOException("no server");
-        HttpURLConnection link = (HttpURLConnection) new URL(server + path).openConnection();
-        try {
-            link.setConnectTimeout(4000);
-            link.setReadTimeout(8000);
-            if (body != null) {
-                link.setDoOutput(true);
-                link.setRequestProperty("X-LinerNodes", "1");
-                link.getOutputStream().write(body);
-            }
-            if (link.getResponseCode() != 200) {
-                throw new IOException("HTTP " + link.getResponseCode());
-            }
-            ByteArrayOutputStream got = new ByteArrayOutputStream();
-            try (InputStream in = link.getInputStream()) {
-                byte[] some = new byte[16384];
-                for (int n = in.read(some); n >= 0; n = in.read(some)) got.write(some, 0, n);
-            }
-            return got.toByteArray();
-        } finally {
-            link.disconnect();
-        }
+        Home.fetch(this, "/voices/" + name, voice(name));
     }
 
     private void say(String says) {
@@ -478,7 +436,7 @@ public final class HostService extends Service {
         web.execute(() -> {
             try {
                 String body = new JSONObject().put("id", track.id).put("says", says).toString();
-                ask("/say", body.getBytes(StandardCharsets.UTF_8));
+                Home.ask(this, "/say", body.getBytes(StandardCharsets.UTF_8));
                 tell((BAN.equals(says) ? "Plus jamais : " : "Aimé : ") + track.title);
             } catch (IOException | JSONException error) {
                 note("not said: " + error);
@@ -508,7 +466,7 @@ public final class HostService extends Service {
             }
             if (text.isEmpty()) return;
             try {
-                ask("/log", text.getBytes(StandardCharsets.UTF_8));
+                Home.ask(this, "/log", text.getBytes(StandardCharsets.UTF_8));
                 synchronized (journal) {
                     if (journal.indexOf(text) == 0) journal.delete(0, text.length());
                 }

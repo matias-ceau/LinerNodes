@@ -1,4 +1,4 @@
-"""What the phone needs to let the host speak between the tracks of Spotify.
+"""What the phone needs: the host between the tracks of Spotify, and the radio's own files.
 
 The Android app of `android/` asks here for the program and the voices, and sends back what
 the owner says of a track. Only this machine is listened to: `tailscale serve`, or another
@@ -10,7 +10,10 @@ from __future__ import annotations
 import html
 import json
 import re
+import shutil
+import subprocess
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -18,16 +21,21 @@ from urllib.parse import quote
 
 from ..backend.database.database import default_db_path
 from .chooser import Choice
+from .local import Item, Local
 from .playlist import Spoken
 
 PROGRAM, APP = "program.json", "linernodes.apk"
 SAYS = ("like", "ban")
 MARK = "X-LinerNodes"  # a page of the web cannot send it without being allowed to
 _VOICE = re.compile(r"/voices/([0-9a-f]{16}\.mp3)")
+_LOCAL = re.compile(r"/(sounds|covers)/([0-9a-f]{16})")
+_RANGE = re.compile(r"bytes=(\d+)-(\d*)")
 _HOST = re.compile(r"[\w.:-]+")
 
 Say = Callable[[str, str], None]  # an ID of the program, "like" or "ban"
 Tell = Callable[[str], None]
+# A track of the radio's own files: when it began, how many seconds of it, and if skipped.
+Heard = Callable[[Item, int, int, bool], None]
 
 
 def default_folder() -> Path:
@@ -40,6 +48,7 @@ def save(
     spoken: Mapping[int, Spoken],
     texts: Mapping[int, str],
     made_at: int,
+    playlist: str = "",  # its address on Spotify
 ) -> None:
     """Write the program, then take away the voices of the one before."""
     tracks = []
@@ -61,7 +70,7 @@ def save(
         )
     folder.mkdir(parents=True, exist_ok=True)
     new = folder / f".{PROGRAM}.new"
-    program = {"made_at": made_at, "tracks": tracks}
+    program = {"made_at": made_at, "playlist": playlist, "tracks": tracks}
     new.write_text(json.dumps(program, ensure_ascii=False), encoding="utf-8")
     new.replace(folder / PROGRAM)
     kept = {t["voice"] for t in tracks}
@@ -71,11 +80,17 @@ def save(
 
 
 def server(
-    folder: Path, port: int, say: Say, tell: Tell = lambda line: None
+    folder: Path,
+    port: int,
+    say: Say,
+    tell: Tell = lambda line: None,
+    local: Local | None = None,
+    heard: Heard = lambda item, at, seconds, skipped: None,
 ) -> ThreadingHTTPServer:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             voice = _VOICE.fullmatch(self.path)
+            own = _LOCAL.fullmatch(self.path)
             if self.path == "/":
                 self._answer(200, "text/html; charset=utf-8", self._page())
             elif self.path == f"/{PROGRAM}":
@@ -84,6 +99,26 @@ def server(
                 self._file(folder / APP, "application/vnd.android.package-archive")
             elif voice:
                 self._file(folder / "voices" / voice[1], "audio/mpeg")
+            elif self.path == "/radios.json":
+                known = local.catalog() if local else {"radios": []}
+                body = json.dumps(known, ensure_ascii=False).encode()
+                self._answer(200, "application/json", body)
+            elif own and local:
+                self._own(local, *own.groups())
+            else:
+                self._answer(404)
+
+        def _own(self, local: Local, what: str, identity: str) -> None:
+            item = local.find(identity)
+            try:
+                if item and what == "sounds":
+                    return self._file(*local.sound(item))
+                cover = local.cover(item) if item else None
+            except (OSError, subprocess.SubprocessError) as error:
+                tell(f"cannot be made lighter: {identity}: {error}")
+                return self._answer(500)
+            if cover:
+                self._file(cover, "image/jpeg")
             else:
                 self._answer(404)
 
@@ -92,7 +127,9 @@ def server(
                 size = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 size = -1
-            if self.path not in ("/say", "/log") or not self.headers.get(MARK):
+            if self.path not in ("/say", "/log", "/heard") or not self.headers.get(
+                MARK
+            ):
                 return self._answer(404)
             if not 0 < size <= 20_000:
                 return self._answer(400)
@@ -102,7 +139,18 @@ def server(
                 return self._answer(200, "application/json", b"{}")
             try:
                 asked = json.loads(self.rfile.read(size))
-                identity, says = asked["id"], asked["says"]
+                identity = asked["id"]
+                item = local.find(identity) if local else None
+                if self.path == "/heard":
+                    at, seconds = int(asked["at"]), int(asked["seconds"])
+                    if not item or not item.path or at < 0 or seconds < 0:
+                        return self._answer(400)
+                    heard(item, at, seconds, asked["skipped"] is True)
+                    return self._answer(200, "application/json", b"{}")
+                says = asked["says"]
+                if item and item.path and says in SAYS:
+                    say(item.path, says)
+                    return self._answer(200, "application/json", b"{}")
                 known = {t["id"] for t in _program(folder)["tracks"]}
             except (ValueError, KeyError, TypeError, OSError):
                 return self._answer(400)
@@ -118,13 +166,41 @@ def server(
             local = place.startswith(("127.0.0.1", "localhost"))
             address = f"{'http' if local else 'https'}://{place}"
             link = f"linernodes://open?server={quote(address, safe='')}"
-            return _PAGE.format(app=APP, link=html.escape(link)).encode()
+            spotify = ""
+            with suppress(OSError, ValueError):
+                spotify = _program(folder).get("playlist") or ""
+            if spotify:
+                spotify = f'<a href="{html.escape(spotify)}">Ouvrir dans Spotify</a>'
+            page = _PAGE.format(app=APP, link=html.escape(link), spotify=spotify)
+            return page.encode()
 
         def _file(self, path: Path, kind: str) -> None:
+            """A player asks for a part of a sound, to go straight to a moment of it."""
             try:
-                self._answer(200, kind, path.read_bytes())
+                sound = path.open("rb")
             except FileNotFoundError:
-                self._answer(404)
+                return self._answer(404)
+            with sound:
+                size = sound.seek(0, 2)
+                part = _RANGE.fullmatch(self.headers.get("Range") or "")
+                first = int(part[1]) if part else 0
+                last = min(int(part[2]), size - 1) if part and part[2] else size - 1
+                if part and (first >= size or last < first):
+                    return self._answer(416)
+                sound.seek(first)
+                self.send_response(206 if part else 200)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(last - first + 1))
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                if part:
+                    self.send_header("Content-Range", f"bytes {first}-{last}/{size}")
+                self.end_headers()
+                with suppress(ConnectionError):  # the player has enough, or went on
+                    if last == size - 1:
+                        shutil.copyfileobj(sound, self.wfile, 1 << 18)
+                    else:
+                        self.wfile.write(sound.read(last - first + 1))
 
         def _answer(
             self, status: int, kind: str = "text/plain", body: bytes = b""
@@ -155,5 +231,6 @@ border:1px solid;border-radius:.75rem;text-align:center;font-weight:600}}</style
 <p>1. Installer l'app sur ce téléphone.</p><a href="/{app}">Télécharger l'app</a>
 <p>2. La relier à cette radio.</p><a href="{link}">Ouvrir l'app</a>
 <p>3. Dans l'app, autoriser l'accès au lecteur du téléphone, puis lancer la playlist dans
-Spotify.</p>
+Spotify.</p>{spotify}
+<p>L'app joue aussi, elle-même, les radios faites de vos propres fichiers.</p>
 """

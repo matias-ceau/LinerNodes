@@ -4,10 +4,14 @@ import threading
 from contextlib import contextmanager
 
 import pytest
+from click.testing import CliRunner
 
+from linernodes.cli.commands import cli
+from linernodes.config.config_manager import ConfigManager
 from linernodes.radio import live
 from linernodes.radio.chooser import Choice
 from linernodes.radio.host import subjects
+from linernodes.radio.local import Item
 from linernodes.radio.playlist import Spoken
 from linernodes.radio.store import RadioStore
 
@@ -24,8 +28,8 @@ def program(folder) -> dict:
 
 
 @contextmanager
-def serving(folder, say=lambda identity, says: None, tell=lambda line: None):
-    running = live.server(folder, 0, say, tell)
+def serving(folder, say=lambda identity, says: None, **more):
+    running = live.server(folder, 0, say, **more)
     thread = threading.Thread(target=running.serve_forever, daemon=True)
     thread.start()
 
@@ -111,6 +115,39 @@ def test_the_host_of_spotify(on_air):
     run("spotify", "--tracks", 1, "--discover", 0)
     assert program(on_air)["tracks"][0]["voice"] is None
     assert not list((on_air / "voices").iterdir())
+
+
+def test_the_page_opens_the_playlist(on_air):
+    run("spotify", "--tracks", 1, "--discover", 0)
+    address = program(on_air)["playlist"]
+    assert address.startswith("https://open.spotify.com/playlist/")
+    with serving(on_air) as ask:
+        assert f'href="{address}"'.encode() in ask("GET", "/")[1]
+
+
+def test_the_player_of_the_app_teaches_the_radio(home, tmp_path, monkeypatch):  # noqa: F811
+    """The command joins the server to the store."""
+    lists = tmp_path / "lists"
+    lists.mkdir()
+    config = ConfigManager()
+    config.set("navidrome", "playlists", str(lists))
+    config.set("navidrome", "music", "/library")
+    given = []
+
+    def answer(folder, port, say, tell, local, heard):
+        given.extend((say, local, heard))
+        raise RuntimeError("enough")
+
+    monkeypatch.setattr(live, "server", answer)
+    CliRunner().invoke(cli, ["radio", "serve"])
+    say, local, heard = given
+    one = track(shelf_of(), "First 1")
+    say(one.path, "like")
+    heard(Item("x", lists, one.path, "", "Why.", 200), 5, 9, True)
+    assert local.folder == lists / "linernodes"
+    with RadioStore() as store:
+        assert store.opinions() == {one.recording: "like"}
+        assert store.skips() == {one.recording: 1}
 
 
 def test_the_album_of_a_listen_has_its_story(listened):  # noqa: F811

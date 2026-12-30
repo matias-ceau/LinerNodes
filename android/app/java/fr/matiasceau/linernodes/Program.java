@@ -14,11 +14,13 @@ final class Program {
     }
 
     final long madeAt;
+    final String playlist; // its address on Spotify
     final List<Track> tracks = new ArrayList<>();
 
     Program(String text) throws JSONException {
         JSONObject said = new JSONObject(text);
         madeAt = said.getLong("made_at");
+        playlist = text(said, "playlist");
         JSONArray found = said.getJSONArray("tracks");
         for (int i = 0; i < found.length(); i++) {
             JSONObject one = found.getJSONObject(i);

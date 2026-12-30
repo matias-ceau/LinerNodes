@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import random
 import re
 import signal
@@ -36,6 +37,7 @@ from ..radio.host import (
     subjects,
     write,
 )
+from ..radio.local import Item, Local
 from ..radio.locate import Locator
 from ..radio.navidrome import last_played, opinions
 from ..radio.openrouter import OpenRouter, OpenRouterError, find_key
@@ -626,7 +628,7 @@ def radio_spotify(
                 else ({}, [])
             )
             texts = dict(zip(pieces, (one["text"] for one in said), strict=True))
-            live.save(folder, choices, pieces, texts, int(time.time()))
+            live.save(folder, choices, pieces, texts, int(time.time()), address)
             _print_said(said, as_json)
             last = f"{len(choices)} tracks: {address}"
             _print(shelf, choices, as_json, last, playlist=address, host=said)
@@ -859,21 +861,41 @@ def radio_taste(as_json: bool) -> None:
 @radio.command("serve")
 @click.option("--port", default=8379, show_default=True, type=click.IntRange(1, 65535))
 def radio_serve(port: int) -> None:
-    """Give the host to the app of the phone, until Ctrl-C. Listens to this machine only."""
+    """Give the host and the radio's files to the app of the phone, until Ctrl-C.
+
+    Listens to this machine only.
+    """
+
+    config = ConfigManager()
+    playlists, served = (config.get("navidrome", key) for key in ("playlists", "music"))
+    local = None
+    if playlists and served:
+        folder = Path(playlists).expanduser() / "linernodes"
+        cache = Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser()
+        local = Local(folder, served, list(_folders()), cache / "linernodes" / "sounds")
 
     def say(identity: str, says: str) -> None:
         with RadioStore() as store:
             known = store.given(identity)
+            if not known and (track := _shelf().by_path.get(identity)):
+                identity, known = track.recording, (track.artist, track.title)
             if known:
                 opinion: Opinion = "like" if says == "like" else "ban"
                 store.say(int(time.time()), identity, *known, opinion)
+
+    def heard(item: Item, at: int, seconds: int, skipped: bool) -> None:
+        track = _shelf().by_path.get(item.path)
+        if track:
+            named = track.recording, track.artist, track.title
+            with RadioStore() as store:
+                store.played(at, *named, "app", item.why, seconds, skipped)
 
     def tell(line: str) -> None:
         print(f"phone {line}", flush=True)
 
     with (
         _clear_errors(),
-        live.server(live.default_folder(), port, say, tell) as server,
+        live.server(live.default_folder(), port, say, tell, local, heard) as server,
     ):
         click.echo(f"http://127.0.0.1:{port}")
         with suppress(KeyboardInterrupt):

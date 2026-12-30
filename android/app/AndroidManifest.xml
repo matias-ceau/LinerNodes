@@ -23,6 +23,11 @@
                 <data android:scheme="linernodes" android:host="open" />
             </intent-filter>
         </activity>
+        <activity android:name=".PlayerActivity" android:exported="false" android:launchMode="singleTask" />
+        <service
+            android:name=".PlayerService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
         <service
             android:name=".HostService"
             android:exported="false"

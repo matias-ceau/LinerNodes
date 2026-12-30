@@ -11,7 +11,7 @@ description: Make playlists from the owner's own music and habits with the Liner
 
 | Asked for | Command |
 | --- | --- |
-| Music on the phone (Symfonium) or the Navidrome page | `linernodes radio navidrome --json` |
+| Music on the phone (the app LinerNodes, or Symfonium) or the Navidrome page | `linernodes radio navidrome --json` |
 | The same with a host who speaks between the tracks | add `--host` (1 to 3 minutes: run it in the background; about 5 cents) |
 | The host on Spotify, on the phone | `linernodes radio spotify --host --json`: the app LinerNodes of the phone lets the host speak between the tracks. It must be open once, and the playlist played in its order |
 | Something calm, or lively | add `--mood calm` or `--mood lively` |

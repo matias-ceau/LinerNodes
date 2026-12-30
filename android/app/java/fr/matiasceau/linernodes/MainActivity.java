@@ -3,6 +3,7 @@ package fr.matiasceau.linernodes;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.net.Uri;
@@ -17,12 +18,15 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import java.text.DateFormat;
 import java.util.Date;
+import java.util.List;
 
-/** One screen: is the host ready, and a voice to try. */
+/** The two ways to listen: Spotify with its host, or the radio's own files. */
 public final class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private TextView state;
-    private Button onOff, tryIt, allow, app;
+    private Button onOff, tryIt, allow, app, spotify;
+    private LinearLayout radios;
+    private List<Radio> shown;
 
     @Override
     protected void onCreate(Bundle before) {
@@ -53,6 +57,13 @@ public final class MainActivity extends Activity {
         app.setOnClickListener(v -> startActivity(new Intent(
                 Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 Uri.fromParts("package", getPackageName(), null))));
+        spotify = new Button(this);
+        spotify.setText("Ouvrir la playlist dans Spotify");
+        spotify.setOnClickListener(v -> openSpotify());
+        radios = new LinearLayout(this);
+        radios.setOrientation(LinearLayout.VERTICAL);
+        all.addView(spotify);
+        all.addView(radios);
         all.addView(state);
         all.addView(allow);
         all.addView(app);
@@ -90,6 +101,7 @@ public final class MainActivity extends Activity {
     private void use(String server) {
         HostService.kept(this).edit().putString("server", server).apply();
         start("");
+        new Thread(() -> PlayerService.refresh(this)).start();
     }
 
     private void start(String action) {
@@ -100,7 +112,50 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (HostService.running && !HostService.allowed) start(""); // back from the settings
+        new Thread(() -> PlayerService.refresh(this)).start();
         refresh();
+    }
+
+    private void openSpotify() {
+        Program program = HostService.program;
+        if (program == null || program.playlist == null) return;
+        if (!HostService.running) start(""); // or nobody would speak
+        Intent open = new Intent(Intent.ACTION_VIEW, Uri.parse(program.playlist));
+        try {
+            startActivity(new Intent(open).setPackage(HostService.SPOTIFY));
+        } catch (ActivityNotFoundException absent) {
+            startActivity(open);
+        }
+    }
+
+    private void play(Radio radio) {
+        Radio now = PlayerService.radio;
+        if (now == null || !now.id.equals(radio.id) || now.madeAt != radio.madeAt) {
+            startForegroundService(new Intent(this, PlayerService.class)
+                    .setAction(PlayerService.PLAY).putExtra("radio", radio.id)
+                    .putExtra("index", PlayerService.last(this, radio)));
+        }
+        startActivity(new Intent(this, PlayerActivity.class));
+    }
+
+    private void list(List<Radio> found) {
+        shown = found;
+        radios.removeAllViews();
+        if (found.isEmpty()) return;
+        TextView head = new TextView(this);
+        head.setTextSize(18);
+        head.setText("Vos fichiers, joués ici :");
+        radios.addView(head);
+        for (Radio radio : found) {
+            Button one = new Button(this);
+            int tracks = radio.tracks(), voices = radio.items.size() - tracks;
+            one.setText("▶ " + radio.name + "\n" + tracks + " titres"
+                    + (voices > 0 ? ", " + voices + " interventions" : ""));
+            one.setAllCaps(false);
+            one.setOnClickListener(v -> play(radio));
+            radios.addView(one);
+        }
+        radios.setPadding(0, state.getPaddingBottom(), 0, state.getPaddingBottom());
     }
 
     @Override
@@ -140,6 +195,9 @@ public final class MainActivity extends Activity {
             if (!HostService.status.isEmpty()) text.append("\n\n").append(HostService.status);
         }
         state.setText(text);
+        spotify.setVisibility(program != null && program.playlist != null
+                && !program.playlist.isEmpty() ? View.VISIBLE : View.GONE);
+        if (PlayerService.radios != shown) list(PlayerService.radios);
         onOff.setText(HostService.running ? "Arrêter" : "Démarrer");
         onOff.setEnabled(linked);
         int ask = linked && HostService.running && !HostService.allowed ? View.VISIBLE : View.GONE;

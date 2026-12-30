@@ -352,6 +352,9 @@ For an agent: `--json` on `plan`, `playlist`, `navidrome`, `spotify`, `now`, `la
 `--track ID` on `like`, `ban` and `forget`. [A skill](docs/agents/linernodes-radio/SKILL.md)
 tells it the rest.
 
+The same app plays the playlists of `radio navidrome` itself, the host included, and opens the
+one of Spotify. What you skip or like there teaches the radio.
+
 `radio spotify` needs an access to your account, once every 180 days, through an app of your
 own (<https://developer.spotify.com/dashboard>, redirect URI `http://127.0.0.1:8888/callback`):
 
