@@ -140,6 +140,11 @@ class Shelf:
                 )
                 if group
             }
+            for album, group in conn.execute(
+                "SELECT source_id, target_id FROM relationships "
+                "WHERE relationship_type = 'edition_of'"
+            ):
+                self.groups.setdefault(album, group.removeprefix("release_group:"))
             matched: dict[int, list[str]] = defaultdict(list)
             for msid, track in conn.execute(
                 "SELECT recording_msid, track_id FROM listen_tracks"

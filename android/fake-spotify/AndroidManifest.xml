@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Never on a real phone: it takes the name of Spotify, to test the app in an emulator. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.spotify.music">
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <application android:label="Fake Spotify">
+        <activity android:name=".Fake" android:exported="true" android:launchMode="singleTask" />
+        <service android:name=".Playing" android:exported="false" android:foregroundServiceType="mediaPlayback" />
+    </application>
+</manifest>

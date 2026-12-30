@@ -11,7 +11,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext, suppress
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +25,7 @@ from ..history import HistoryStore
 from ..history.store import default_history_path
 from ..knowledge_graph.lookups import LookupStore, default_lookups_path
 from ..knowledge_graph.polite_client import PoliteClient, ServiceError
-from ..radio import sound, stories
+from ..radio import live, sound, stories
 from ..radio.chooser import Choice, Chooser, NothingToPlay
 from ..radio.host import (
     HostError,
@@ -143,6 +143,20 @@ def _options(command: Callable[..., None]) -> Callable[..., None]:
     ):
         command = option(command)
     return command
+
+
+def _hosted(command: Callable[..., None]) -> Callable[..., None]:
+    every = click.option(
+        "--every",
+        default=4,
+        show_default=True,
+        type=click.IntRange(2),
+        help="How many tracks between two words of the host, about.",
+    )
+    host = click.option(
+        "--host", is_flag=True, help="With a host, who tells what ties the tracks."
+    )
+    return host(every(command))
 
 
 _json = click.option("--json", "as_json", is_flag=True, help="For a program to read.")
@@ -371,16 +385,7 @@ def radio_playlist(file: Path, tracks: int, as_json: bool, **options: Any) -> No
     "--tracks", default=40, show_default=True, type=click.IntRange(1), help="How many."
 )
 @click.option("--name", help="Of the playlist. Another name is another playlist.")
-@click.option(
-    "--host", is_flag=True, help="With a host, who tells what ties the tracks."
-)
-@click.option(
-    "--every",
-    default=4,
-    show_default=True,
-    type=click.IntRange(2),
-    help="How many tracks between two words of the host, about.",
-)
+@_hosted
 @_json
 @_options
 def radio_navidrome(
@@ -425,11 +430,14 @@ def radio_navidrome(
         for old in voices.glob("*.mp3"):
             if old.name not in kept:
                 old.unlink()
-        if not as_json:
-            for one in said:
-                click.echo(f"Before {one['before']}: {one['text']}\n")
+        _print_said(said, as_json)
         last = f'{len(choices)} tracks in Navidrome, playlist "{name}"'
         _print(shelf, choices, as_json, last, playlist=name, host=said)
+
+
+def _print_said(said: list[dict[str, str]], as_json: bool) -> None:
+    for one in () if as_json else said:
+        click.echo(f"Before {one['before']}: {one['text']}\n")
 
 
 def _present(
@@ -588,10 +596,16 @@ def radio_login(address: str | None, client_id: str | None) -> None:
     help="How much of what you never heard at all, in percent.",
 )
 @click.option("--new", is_flag=True, help="Make another playlist, if you deleted it.")
+@_hosted
 @_json
 @_options
-def radio_spotify(tracks: int, new: bool, as_json: bool, **options: Any) -> None:
-    """Write a playlist on Spotify, from what you heard there and what it leads to."""
+def radio_spotify(
+    tracks: int, new: bool, host: bool, every: int, as_json: bool, **options: Any
+) -> None:
+    """Write a playlist on Spotify, from what you heard there and what it leads to.
+
+    With --host, the app of the phone pauses Spotify, lets the host speak, and goes on.
+    """
     with _clear_errors():
         spotify = Spotify()
         liked = spotify.liked()
@@ -604,8 +618,18 @@ def radio_spotify(tracks: int, new: bool, as_json: bool, **options: Any) -> None
             choices = _several(chooser, start, tracks)
             address = spotify.write([c.track.uri for c in choices], new)
             _remember(store, choices)
+            folder = live.default_folder()
+            voices = folder / "voices"
+            pieces, said = (
+                _present(shelf, choices, store, voices, "Spotify", every)
+                if host
+                else ({}, [])
+            )
+            texts = dict(zip(pieces, (one["text"] for one in said), strict=True))
+            live.save(folder, choices, pieces, texts, int(time.time()))
+            _print_said(said, as_json)
             last = f"{len(choices)} tracks: {address}"
-            _print(shelf, choices, as_json, last, playlist=address)
+            _print(shelf, choices, as_json, last, playlist=address, host=said)
         if spotify.is_public():
             click.echo(
                 "Anyone with this link can open it: Spotify lets only its app make a "
@@ -830,3 +854,21 @@ def radio_taste(as_json: bool) -> None:
                 click.echo(f"Learned, {kind} {word}: {names}")
     if not said and not any(learned.values()):
         click.echo("Nothing yet: linernodes radio like, ban or advise")
+
+
+@radio.command("serve")
+@click.option("--port", default=8379, show_default=True, type=click.IntRange(1, 65535))
+def radio_serve(port: int) -> None:
+    """Give the host to the app of the phone, until Ctrl-C. Listens to this machine only."""
+
+    def say(identity: str, says: str) -> None:
+        with RadioStore() as store:
+            known = store.given(identity)
+            if known:
+                opinion: Opinion = "like" if says == "like" else "ban"
+                store.say(int(time.time()), identity, *known, opinion)
+
+    with _clear_errors(), live.server(live.default_folder(), port, say) as server:
+        click.echo(f"http://127.0.0.1:{port}")
+        with suppress(KeyboardInterrupt):
+            server.serve_forever()

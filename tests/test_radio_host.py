@@ -283,7 +283,7 @@ def studio(server, monkeypatch):  # noqa: F811
     """A writer, a voice and a recorder that need nothing outside."""
 
     def record(sound, text, title, folder):
-        folder.mkdir(exist_ok=True)
+        folder.mkdir(parents=True, exist_ok=True)
         name = f"{text.split()[1]}{time.monotonic_ns()}.mp3"
         (folder / name).write_bytes(sound)
         return Spoken(f"{folder.name}/{name}", title, 12)

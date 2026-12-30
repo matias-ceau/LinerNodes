@@ -42,4 +42,4 @@ linernodes radio last [--json]
 
 ## Not here
 
-The host on Spotify (its policy forbids it) or on `radio play`.
+The host on Spotify (step 6) or on `radio play`.

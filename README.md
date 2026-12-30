@@ -336,6 +336,18 @@ linernodes config set host language English
 linernodes config set host voice "en-US-Harper:MAI-Voice-2.1-Flash"
 ```
 
+`radio spotify --host` does the same between the tracks of Spotify on an Android phone: a small
+app pauses Spotify, plays the piece, and lets Spotify go on. Spotify's developer policy does not
+want its music mixed with other sounds: it is up to you.
+
+```bash
+android/build.sh app ~/.local/share/linernodes/host/linernodes.apk   # JDK 17, Android SDK 35
+linernodes radio serve                                    # on this machine only, port 8379
+tailscale serve --bg --https=8444 http://127.0.0.1:8379   # for your own devices
+```
+
+Then open `https://MACHINE.TAILNET.ts.net:8444` on the phone, and follow the three steps.
+
 For an agent: `--json` on `plan`, `playlist`, `navidrome`, `spotify`, `now`, `last` and `taste`, and
 `--track ID` on `like`, `ban` and `forget`. [A skill](docs/agents/linernodes-radio/SKILL.md)
 tells it the rest.
