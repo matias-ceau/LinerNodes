@@ -141,6 +141,7 @@ class FakeSpotify:
         self.liked: list[str] = []
         self.refuse: dict[str, tuple[int, dict]] = {}
         self.tokens = 0
+        self.public = True  # whatever was asked, as the real one
 
     def __call__(self, host, method, path, headers, body):
         assert host in ("accounts.spotify.com", "api.spotify.com")
@@ -175,6 +176,8 @@ class FakeSpotify:
             self.playlists[name] = []
             return 201, json.dumps({"id": name}).encode()
         tracks = self.playlists[path.split("/")[3]]
+        if method == "GET":
+            return 200, json.dumps({"public": self.public}).encode()
         if method == "PUT":
             tracks.clear()
         assert len(sent["uris"]) <= 100
@@ -282,6 +285,12 @@ def test_the_command_writes_the_choices_and_remembers_them(account):
     # What was given is not given again, as long as something else is left.
     run("spotify", "--tracks", 1)
     assert not set(first) & set(account.playlists["list0"])
+
+
+def test_a_playlist_that_is_not_private_is_said(account):
+    assert "Anyone with this link" in run("spotify", "--tracks", 1)
+    account.public = False
+    assert "Anyone with this link" not in run("spotify", "--tracks", 1)
 
 
 def test_a_heart_on_the_phone_is_a_like(account, monkeypatch):

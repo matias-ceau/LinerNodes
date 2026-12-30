@@ -226,7 +226,7 @@ def radio_playlist(file: Path, tracks: int, **options: Any) -> None:
 @click.argument("address", required=False)
 @click.option("--client-id", help="Of your own Spotify app, the first time.")
 def radio_login(address: str | None, client_id: str | None) -> None:
-    """Give access to one private playlist on Spotify, and to your Liked Songs.
+    """Give access to one playlist on Spotify, and to your Liked Songs.
 
     Without ADDRESS: show the page to open. The browser then ends on an address that does
     not load: give it back as ADDRESS, between quotes.
@@ -247,7 +247,7 @@ def radio_login(address: str | None, client_id: str | None) -> None:
 @click.option("--new", is_flag=True, help="Make another playlist, if you deleted it.")
 @_options
 def radio_spotify(tracks: int, new: bool, **options: Any) -> None:
-    """Write a private playlist on Spotify, among what you heard there."""
+    """Write a playlist on Spotify, among what you heard there."""
     console = Console(highlight=False)
     with _clear_errors():
         spotify = Spotify()
@@ -270,6 +270,13 @@ def radio_spotify(tracks: int, new: bool, **options: Any) -> None:
             for choice in choices:
                 _tell(console, shelf, choice.track, choice.why)
     console.print(f"{len(choices)} tracks: {address}", soft_wrap=True)
+    with _clear_errors():
+        if spotify.is_public():
+            console.print(
+                "Anyone with this link can open it: Spotify lets only its app make a "
+                "playlist private (the ... menu of the playlist, once).",
+                soft_wrap=True,
+            )
 
 
 def _current(shelf: Shelf, mpd: Any) -> Track:

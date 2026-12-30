@@ -1,4 +1,4 @@
-"""The owner's Spotify account: one private playlist to write, their likes to read."""
+"""The owner's Spotify account: one playlist to write, their likes to read."""
 
 from __future__ import annotations
 
@@ -170,6 +170,14 @@ class Spotify:
             method = "POST" if start else "PUT"  # the first replaces, the others add
             self._call(method, items, {"uris": uris[start : start + AT_ONCE]})
         return f"https://open.spotify.com/playlist/{playlist}"
+
+    def is_public(self) -> bool:
+        """Whether anyone with the link can open the playlist of the radio.
+
+        Spotify takes `public: false` without an error, and may not follow it: seen on
+        2026-12-30, at the creation as with a later change. Only its app is sure to.
+        """
+        return self._call("GET", f"/playlists/{self.kept['playlist']}")["public"]
 
 
 def _json(answer: bytes) -> dict[str, Any]:

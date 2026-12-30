@@ -1,6 +1,6 @@
 # SPEC: Step 3b, the radio on Spotify
 
-Status: IN PROGRESS, 2026-12-29. The owner asked for it after step 3a.
+Status: DONE, 2026-12-30. The owner asked for it after step 3a.
 
 ## Why
 
@@ -8,7 +8,7 @@ Most of what the owner listens to is on Spotify, and not owned. Measured on 2026
 
 ## What it does
 
-`linernodes radio spotify` writes one private playlist, `LinerNodes radio`, on the owner's account: the choices of the radio, among all they heard on Spotify. It is replaced at each run, and is played wherever they listen, the phone included.
+`linernodes radio spotify` writes one playlist, `LinerNodes radio`, on the owner's account: the choices of the radio, among all they heard on Spotify. It is replaced at each run, and is played wherever they listen, the phone included.
 
 It is a playlist, and not tracks played between the owned files, because Spotify's developer policy forbids to run its tracks together with other audio.
 
@@ -25,6 +25,7 @@ linernodes radio plan --spotify             the same choices, written nowhere; n
 - **The links, weights and rules** are those of step 3a. All this music was heard at least once: "new" means heard once or twice. What is only heard counts here, for links and reasons, and still not for the notes nor for `radio play`.
 - **What was already given.** `radio.db` gains `offered`: what each playlist held, which is not given again for 14 days.
 - **Likes.** The newest 1,000 of the owner's Liked Songs count as likes: a heart on the phone is enough. A ban still wins.
+- **Who can see it.** The playlist is asked to be private, but Spotify accepts this without following it (seen on 2026-12-30, at the creation and with a later change). So its real state is read after each run, and the command says when anyone with the link can open it. The owner makes it private in the Spotify app, once.
 - **Access.** The owner's own Spotify app, by the PKCE flow, without its secret. Two rights only: change private playlists, read Liked Songs. The tokens are in `spotify.json` beside `radio.db`, readable by the owner alone. Spotify ends an access after 180 days: the command then says to log in again.
 
 ## Must never happen
