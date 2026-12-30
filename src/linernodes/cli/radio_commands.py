@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import random
 import re
 import signal
@@ -22,18 +23,30 @@ from ..config.config_manager import ConfigManager
 from ..history import HistoryStore
 from ..history.store import default_history_path
 from ..knowledge_graph.lookups import LookupStore, default_lookups_path
-from ..knowledge_graph.polite_client import PoliteClient
-from ..radio import sound
+from ..knowledge_graph.polite_client import PoliteClient, ServiceError
+from ..radio import sound, stories
 from ..radio.chooser import Choice, Chooser, NothingToPlay
+from ..radio.host import (
+    HostError,
+    by_agy,
+    material,
+    places,
+    record,
+    subjects,
+    write,
+)
 from ..radio.locate import Locator
-from ..radio.navidrome import opinions
+from ..radio.navidrome import last_played, opinions
+from ..radio.openrouter import OpenRouter, OpenRouterError, find_key
 from ..radio.player import Radio, connect
-from ..radio.playlist import write_playlist
+from ..radio.playlist import Spoken, check_owned, write_playlist
 from ..radio.shelf import Shelf, Track
 from ..radio.spotify import Spotify
 from ..radio.spotify_shelf import SpotifyShelf
-from ..radio.store import Opinion, RadioStore
+from ..radio.store import Advice, Opinion, RadioStore
+from ..radio.taste import Taste, kind_of, votes
 from ..sources.beets_source import BeetsSource
+from ..text import normalize_name
 from .sync_commands import _clear_errors
 
 
@@ -108,6 +121,13 @@ def _options(command: Callable[..., None]) -> Callable[..., None]:
                 help="How much of what you never or hardly heard, in percent.",
             ),
             click.option(
+                "--surprise",
+                default=20,
+                show_default=True,
+                type=click.IntRange(0, 100),
+                help="How often to forget your tastes, in percent.",
+            ),
+            click.option(
                 "--longest",
                 default=15,
                 show_default=True,
@@ -145,6 +165,7 @@ def _chooser(
     explore: int,
     longest: int,
     seed: int | None,
+    surprise: int = 0,
     spotify: bool = False,
     liked: Iterable[str] = (),
     discover: int = 0,
@@ -182,6 +203,7 @@ def _chooser(
                 shelf,
                 store,
                 explore=explore / 100,
+                surprise=surprise / 100,
                 among=among,
                 rng=rng,
                 liked=[t.recording for t in shelf.tracks if hearts & {t.uri, t.path}],
@@ -241,6 +263,7 @@ def _facts(shelf: Shelf, track: Track, why: str = "") -> dict[str, Any]:
         "year": track.year,
         "seconds": track.seconds,
         "why": why,
+        "labels": sorted(map(shelf.name, track.labels)),
         "about": shelf.about(track),
         "genres": sorted(map(shelf.name, track.genres)),
         "times_heard": track.heard,
@@ -254,7 +277,9 @@ def _print(
     shelf: Shelf, choices: list[Choice], as_json: bool, last: str = "", **more: Any
 ) -> None:
     if as_json:
-        tracks = [_facts(shelf, c.track, c.why) for c in choices]
+        tracks = [
+            {**_facts(shelf, c.track, c.why), "surprise": c.surprise} for c in choices
+        ]
         click.echo(json.dumps({**more, "tracks": tracks}, ensure_ascii=False))
         return
     console = Console(highlight=False)
@@ -342,10 +367,25 @@ def radio_playlist(file: Path, tracks: int, as_json: bool, **options: Any) -> No
     "--tracks", default=40, show_default=True, type=click.IntRange(1), help="How many."
 )
 @click.option("--name", help="Of the playlist. Another name is another playlist.")
+@click.option(
+    "--host", is_flag=True, help="With a host, who tells what ties the tracks."
+)
+@click.option(
+    "--every",
+    default=4,
+    show_default=True,
+    type=click.IntRange(2),
+    help="How many tracks between two words of the host, about.",
+)
 @_json
 @_options
 def radio_navidrome(
-    tracks: int, name: str | None, as_json: bool, **options: Any
+    tracks: int,
+    name: str | None,
+    host: bool,
+    every: int,
+    as_json: bool,
+    **options: Any,
 ) -> None:
     """Write a playlist into Navidrome, for its page and the apps of the phone.
 
@@ -369,10 +409,113 @@ def radio_navidrome(
         choices = _several(chooser, start, tracks)
         path = place / "linernodes" / f"{file}.m3u"
         path.parent.mkdir(exist_ok=True)
-        write_playlist(path, choices, shelf.music, name, music)
+        check_owned(path)
+        voices = path.parent / f"{path.stem} voices"
+        pieces, said = (
+            _present(shelf, choices, store, voices, name, every) if host else ({}, [])
+        )
+        write_playlist(path, choices, shelf.music, name, music, pieces)
         _remember(store, choices)
+        # What was said stays in the store. The sound of the playlist before is of no use.
+        kept = {Path(piece.file).name for piece in pieces.values()}
+        for old in voices.glob("*.mp3"):
+            if old.name not in kept:
+                old.unlink()
+        if not as_json:
+            for one in said:
+                click.echo(f"Before {one['before']}: {one['text']}\n")
         last = f'{len(choices)} tracks in Navidrome, playlist "{name}"'
-        _print(shelf, choices, as_json, last, playlist=name)
+        _print(shelf, choices, as_json, last, playlist=name, host=said)
+
+
+def _present(
+    shelf: Shelf,
+    choices: list[Choice],
+    store: RadioStore,
+    folder: Path,
+    playlist: str,
+    every: int,
+) -> tuple[dict[int, Spoken], list[dict[str, str]]]:
+    """What the host says, by the number of the track it comes before.
+
+    A radio without its host is still a radio: what fails is told, and left out.
+    """
+    config, now = ConfigManager(), int(time.time())
+    spoken: dict[int, Spoken] = {}
+    said: list[dict[str, str]] = []
+    try:
+        month = float(config.get("host", "month", 2.0))
+        reserve = float(config.get("host", "reserve", 3.0))
+        file = config.get("host", "key_file")
+        paid = OpenRouter(find_key(Path(file) if file else None))
+        first = int(time.mktime((*time.localtime(now)[:2], 1, 0, 0, 0, 0, 0, -1)))
+
+        def check() -> None:
+            spent = store.spent(first)
+            if spent >= month:
+                raise HostError(f"{spent:.2f} dollars this month, {month:.2f} allowed")
+
+        check()
+        if paid.left() < reserve:
+            raise HostError(f"less than {reserve:.2f} dollars are left on OpenRouter")
+
+        def writer(prompt: str) -> str:
+            try:
+                return by_agy(config.get("host", "agy", "gemini-4-neon-medium"))(prompt)
+            except HostError as error:
+                click.echo(f"{error}: writing with OpenRouter", err=True)
+            check()
+            model = config.get("host", "writer", "google/gemini-3.8-flash")
+            text, cost = paid.write(model, prompt)
+            store.spoke(now, playlist, "", "", cost)
+            return text
+
+        where = places(choices, every)
+        _ask_stories(shelf, [choices[n] for n in where], config)
+        with LookupStore(default_lookups_path()) as lookups:
+            given = material(
+                shelf, choices, where, lambda mbid: stories.text(lookups, mbid)
+            )
+        advice = [a.name for a in store.advice(now) if a.kind == "host"]
+        pieces = write(
+            writer,
+            given,
+            config.get("host", "language", "French"),
+            advice,
+            store.last_said(30),
+        )
+        model = config.get("host", "model", "microsoft/mai-voice-2.1-flash")
+        voice = config.get("host", "voice", "fr-FR-Marc:MAI-Voice-2.1-Flash")
+        for piece in pieces:
+            check()
+            track = choices[piece.place].track
+
+            def say(text: str, recording: str = track.recording) -> bytes:
+                sound_, cost = paid.speak(model, voice, text)
+                store.spoke(now, playlist, recording, text, cost)
+                return sound_
+
+            title = f"Radio: {track.artist}, {track.title}"
+            spoken[piece.place] = record(say, piece.text, title, folder)
+            said.append(
+                {"before": track.title, "id": track.recording, "text": piece.text}
+            )
+    except (HostError, OpenRouterError, ServiceError) as error:
+        click.echo(f"The host is cut short: {error}", err=True)
+    return spoken, said
+
+
+def _ask_stories(shelf: Shelf, choices: list[Choice], config: ConfigManager) -> None:
+    contact = config.get("services", "contact") or config.get("listenbrainz", "contact")
+    try:
+        with LookupStore() as lookups:
+            stories.ask(
+                lookups,
+                subjects(shelf, choices),
+                lambda place: PoliteClient(place, contact, 0.5, attempts=3),
+            )
+    except ServiceError as error:
+        click.echo(f"No new story: {error}", err=True)
 
 
 @radio.command("sound")
@@ -519,3 +662,152 @@ def radio_ban(wanted: str | None) -> None:
 def radio_forget(wanted: str | None) -> None:
     """Take back the like or the ban of the current track."""
     _say("none", "Forgotten", wanted)
+
+
+@radio.command("last")
+@click.option("--tracks", default=5, show_default=True, type=click.IntRange(1))
+@_json
+def radio_last(tracks: int, as_json: bool) -> None:
+    """Show the last tracks played from Navidrome, on its page or the phone."""
+    config = ConfigManager()
+    database, music = (config.get("navidrome", key) for key in ("database", "music"))
+    if not database or not music:
+        raise click.ClickException(
+            "The database of Navidrome is not known: "
+            "linernodes config set navidrome database FILE"
+        )
+    with _clear_errors():
+        shelf = _shelf()
+        played = [
+            (shelf.by_path[file], at)
+            for file, at in last_played(Path(database), str(music), tracks)
+            if file in shelf.by_path
+        ]
+    if as_json:
+        found = [{**_facts(shelf, t), "played_at": _moment(at)} for t, at in played]
+        click.echo(json.dumps({"tracks": found}, ensure_ascii=False))
+        return
+    for track, at in played:
+        click.echo(f"{_moment(at)}  {track.title} – {track.artist}")
+
+
+def _moment(at: int) -> str:
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(at))
+
+
+@radio.command("advise")
+@click.argument("says", type=click.Choice(["more", "less", "never", "forget", "host"]))
+@click.argument("name")
+@click.option(
+    "--kind",
+    type=click.Choice(["artist", "album", "genre", "host"]),
+    help="What NAME is, when it could be several things.",
+)
+@click.option("--days", type=click.IntRange(1), help="For so many days only.")
+def radio_advise(says: str, name: str, kind: str | None, days: int | None) -> None:
+    """Tell the radio what to play more, less or never, or tell the host how to speak.
+
+    NAME is an artist, an album or a genre. For one track: like and ban.
+    """
+    now = int(time.time())
+    name = " ".join(name.split())
+    if not name:
+        raise click.ClickException("NAME is empty.")
+    with _clear_errors(), RadioStore() as store:
+        if says == "host":
+            kind, says = "host", "so"
+        elif kind == "host" and says != "forget":
+            raise click.ClickException(
+                "For the host: linernodes radio advise host TEXT"
+            )
+        elif says == "forget":
+            same = [
+                a
+                for a in store.advice(now)
+                if normalize_name(a.name) == normalize_name(name)
+                and kind in (None, a.kind)
+            ]
+            if not same:
+                raise click.ClickException(
+                    f"Nothing was said of {name!r}: linernodes radio taste"
+                )
+            for one in same:
+                # Also what holds for some days, and what it paused.
+                store.advise(Advice(one.kind, one.name, "none", None, now))
+            click.echo(f"Forgotten: {name}")
+            return
+        elif kind is None:
+            kind = kind_of(_shelf(), name) or _kind_elsewhere(name)
+            if kind is None:
+                raise click.ClickException(
+                    f"No artist, album or genre is named {name!r}. For one track: "
+                    "linernodes radio ban --track ID"
+                )
+        until = now + days * 86_400 if days else None
+        store.advise(Advice(kind, name, says, until, now))
+    how = {"so": "The host is told", "more": "More of", "less": "Less of"}
+    during = f", for {days} days" if days else ""
+    click.echo(f"{how.get(says, 'Never again')} ({kind}): {name}{during}")
+
+
+def _kind_elsewhere(name: str) -> str | None:
+    """What a name is in the music heard and not owned."""
+    if not default_history_path().exists():
+        return None
+    try:
+        return kind_of(_spotify_shelf(15, True), name)
+    except click.ClickException:
+        return None
+
+
+@radio.command("taste")
+@_json
+def radio_taste(as_json: bool) -> None:
+    """Show what you said to the radio, and what it learned from your likes and bans."""
+    now = int(time.time())
+    with _clear_errors(), RadioStore() as store:
+        shelf = _shelf()
+        liked, banned = (
+            {shelf.by_path[f].recording for f in files if f in shelf.by_path}
+            for files in _said_in_navidrome()
+        )
+        advice = store.advice(now)
+        taste = Taste(
+            shelf, advice, votes(store.opinions(), store.skips(), liked, banned)
+        )
+    said = [
+        {
+            "says": a.says,
+            "kind": a.kind,
+            "name": a.name,
+            "days_left": math.ceil((a.until - now) / 86_400) if a.until else None,
+        }
+        for a in advice
+    ]
+    learned = {
+        kind: [
+            {"name": shelf.name(key), "score": round(score, 1)}
+            for key, score in sorted(scores.items(), key=lambda s: (-s[1], s[0]))
+            if round(score, 1)
+        ]
+        for kind, scores in (("artists", taste.artists), ("genres", taste.genres))
+    }
+    if as_json:
+        click.echo(json.dumps({"said": said, "learned": learned}, ensure_ascii=False))
+        return
+    for one in said:
+        left = f" ({one['days_left']} days left)" if one["days_left"] else ""
+        says = (
+            "to the host" if one["kind"] == "host" else f"{one['says']} {one['kind']}"
+        )
+        click.echo(f"You said, {says}: {one['name']}{left}")
+    for kind, found in learned.items():
+        for word, some in (
+            ("liked", [f for f in found if f["score"] > 0][:10]),
+            ("disliked", [f for f in found if f["score"] < 0][::-1][:10]),
+        ):
+            if some:
+                names = ", ".join(f"{f['name']} ({f['score']:+})" for f in some)
+                click.echo(f"Learned, {kind} {word}: {names}")
+    if not said and not any(learned.values()):
+        click.echo("Nothing yet: linernodes radio like, ban or advise")

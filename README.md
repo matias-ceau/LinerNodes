@@ -205,7 +205,7 @@ uv run linernodes interface web
 |---|---|---|
 | `music.db` | albums, tracks, and the graph: artists, genres, labels and their links | Yes: `linernodes database rebuild` |
 | `history.db` | every listen, kept forever | **No.** Back it up. |
-| `radio.db` | what the radio played, skipped, and your likes and bans | **No.** Back it up. |
+| `radio.db` | what the radio played, skipped and said, your likes, bans and advice | **No.** Back it up. |
 | `spotify.json` | the access to your Spotify account; keep it to yourself | Yes: `linernodes radio login` |
 | `lookups.db` | every answer from MusicBrainz and Wikidata, as received; the measures of AcousticBrainz | Yes, by asking again for an hour: `linernodes enrich`. Never deleted by the program. |
 
@@ -281,7 +281,7 @@ linernodes notes people --show Hanc  # print the block of the notes whose name c
 ### Radio
 
 Your own music, one track leading to the next: a shared musician, tune, writer, band, teacher
-or genre. It plays through the MPD named by `mpd.host` and `mpd.port`, so any MPD client can
+label or genre. It plays through the MPD named by `mpd.host` and `mpd.port`, so any MPD client can
 pause or skip.
 
 ```bash
@@ -293,6 +293,8 @@ linernodes radio sound               # ask how your music sounds, once, for calm
 linernodes radio plan --tracks 20    # what it would play, and why; plays nothing
 linernodes radio playlist ~/music/radio.m3u     # the same as a playlist, for a phone
 linernodes radio navidrome           # write a playlist into Navidrome, for its page and the phone
+linernodes radio navidrome --host    # with a host, who tells aloud what ties the tracks
+linernodes radio last                # the last tracks played from Navidrome, phone included
 linernodes radio spotify             # write a Spotify playlist, among all you heard there
 linernodes radio spotify --discover 50  # more of what you never heard at all (default 25)
 linernodes radio plan --spotify      # the same choices, written nowhere
@@ -300,6 +302,10 @@ linernodes radio now                 # what is known of the current track
 linernodes radio like                # hear it more often
 linernodes radio ban                 # never again, and skip it
 linernodes radio forget              # take back a like or a ban
+linernodes radio advise more "Bill Evans"       # or less, never, forget: artist, album or genre
+linernodes radio advise less rock --days 7      # for some days only
+linernodes radio advise host "Shorter pieces"   # how the host speaks
+linernodes radio taste               # what you said, and what it learned
 ```
 
 `radio navidrome` needs to know where Navidrome reads. The database is optional: with it, a
@@ -312,7 +318,25 @@ linernodes config set navidrome music /music            # the music folder, as N
 linernodes config set navidrome database ~/navidrome/data/navidrome.db
 ```
 
-For an agent: `--json` on `plan`, `playlist`, `navidrome`, `spotify` and `now`, and
+The radio learns from your likes, hearts, bans and skips: they lean its choices towards or away
+from the same artists and genres, by 4 times at most. One choice in five forgets all of it
+(`--surprise 20`), so that it keeps surprising you.
+
+`--host` puts short spoken pieces between the tracks: who plays, the label, a story. The facts
+come from your library, MusicBrainz and Wikipedia; what they do not say is taken out. The text
+is written with `agy` (Antigravity) when it is installed, else on OpenRouter; the voice is
+OpenRouter's, about 5 cents for 40 tracks, and needs `ffmpeg`. The key is read from
+`OPENROUTER_API_KEY`, else from a file. All settings are optional:
+
+```bash
+linernodes config set host key_file ~/.env     # a file with a line OPENROUTER_API_KEY=...
+linernodes config set host month 2             # dollars it may spend in a month
+linernodes config set host reserve 3           # it stops when less is left on the account
+linernodes config set host language English
+linernodes config set host voice "en-US-Harper:MAI-Voice-2.1-Flash"
+```
+
+For an agent: `--json` on `plan`, `playlist`, `navidrome`, `spotify`, `now`, `last` and `taste`, and
 `--track ID` on `like`, `ban` and `forget`. [A skill](docs/agents/linernodes-radio/SKILL.md)
 tells it the rest.
 

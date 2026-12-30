@@ -60,6 +60,7 @@ class Track:
     players: dict[str, list[str]] = field(default_factory=dict)  # person -> roles
     tunes: frozenset[str] = frozenset()
     writers: frozenset[str] = frozenset()
+    labels: frozenset[str] = frozenset()
     heard: int = 0
     last_at: int = 0
     owned: bool = True
@@ -122,6 +123,23 @@ class Shelf:
             ):
                 genres[album].add(genre)
                 self.genre_names[genre] = name
+            self.labels: dict[str, set[str]] = defaultdict(set)
+            self.label_names: dict[str, str] = {}
+            for album, label, name in conn.execute(
+                "SELECT r.source_id, e.id, e.name FROM relationships r "
+                "JOIN entities e ON e.id = r.target_id "
+                "WHERE r.relationship_type = 'released_by'"
+            ):
+                if not name.startswith("["):  # [no label]
+                    self.labels[album].add(label)
+                    self.label_names[label] = name
+            self.groups = {
+                album: group
+                for album, group in conn.execute(
+                    "SELECT entity_id, release_group_mbid FROM albums"
+                )
+                if group
+            }
             matched: dict[int, list[str]] = defaultdict(list)
             for msid, track in conn.execute(
                 "SELECT recording_msid, track_id FROM listen_tracks"
@@ -189,6 +207,7 @@ class Shelf:
             players=players,
             tunes=tunes,
             writers=writers,
+            labels=frozenset(self.labels.get(album, ())),
         )
 
     def credits(
@@ -213,6 +232,7 @@ class Shelf:
         self.by_artist: dict[str, list[Track]] = defaultdict(list)
         self.by_writer: dict[str, list[Track]] = defaultdict(list)
         self.of_genre: dict[str, list[Track]] = defaultdict(list)
+        self.on_label: dict[str, list[Track]] = defaultdict(list)
         for track in self.tracks:
             for keys, index in (
                 (track.tunes, self.on_tune),
@@ -220,12 +240,17 @@ class Shelf:
                 (track.artists, self.by_artist),
                 (track.writers, self.by_writer),
                 (track.genres, self.of_genre),
+                (track.labels, self.on_label),
             ):
                 for key in keys:
                     index[key].append(track)
 
     def name(self, identity: str) -> str:
-        return self.graph.names.get(identity) or self.genre_names.get(identity, "?")
+        return (
+            self.graph.names.get(identity)
+            or self.genre_names.get(identity)
+            or self.label_names.get(identity, "?")
+        )
 
     def links(self, track: Track) -> Iterator[Link]:
         """Every link that leaves a track. The tracks it leads to include the track itself."""
@@ -242,6 +267,11 @@ class Shelf:
         for writer in sorted(track.writers):
             others = [t for t in self.by_writer[writer] if not t.tunes & track.tunes]
             yield Link("writer", writer, 1, tuple(others))
+        for label in sorted(track.labels):
+            others = [t for t in self.on_label[label] if not t.artists & track.artists]
+            # Two records of a small label have more in common than two of a major.
+            rare = math.log(1 + len(self.tracks) / max(1, len(others)))
+            yield Link("label", label, rare**2, tuple(others))
         for genre in sorted(track.genres):
             found = self.of_genre[genre]
             rare = math.log(1 + len(self.tracks) / max(1, len(found)))
@@ -287,6 +317,8 @@ class Shelf:
             return link.also
         if link.kind == "writer":
             return f"{name} wrote both."
+        if link.kind == "label":
+            return f"Both came out on {name}."
         if link.kind == "genre":
             shared = sorted(
                 before.genres & after.genres - {link.through},

@@ -174,6 +174,7 @@ class SpotifyShelf(Shelf):
             players=players,
             tunes=tunes,
             writers=writers,
+            labels=frozenset(self.labels.get(album, ())),
             owned=False,
         )
 

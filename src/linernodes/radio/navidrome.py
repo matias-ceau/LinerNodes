@@ -8,6 +8,7 @@ from pathlib import Path
 
 LIKED = 4  # stars, or more
 BANNED = 1
+_FILES = "rtrim(l.path, '/') || '/' || m.path"
 
 
 def opinions(database: Path, music: str) -> tuple[set[str], set[str]]:
@@ -15,11 +16,9 @@ def opinions(database: Path, music: str) -> tuple[set[str], set[str]]:
 
     `music` is that folder as Navidrome sees it.
     """
-    # A file name may hold what an address gives a meaning to.
-    where = f"{database.expanduser().absolute().as_uri()}?mode=ro"
-    with closing(sqlite3.connect(where, uri=True, timeout=10)) as conn:
+    with closing(_open(database)) as conn:
         rows = conn.execute(
-            "SELECT rtrim(l.path, '/') || '/' || m.path, a.starred, a.rating "
+            f"SELECT {_FILES}, a.starred, a.rating "
             "FROM annotation a JOIN media_file m ON m.id = a.item_id "
             "JOIN library l ON l.id = m.library_id "
             "WHERE a.item_type = 'media_file' AND (a.starred OR a.rating > 0)"
@@ -34,3 +33,23 @@ def opinions(database: Path, music: str) -> tuple[set[str], set[str]]:
             elif starred or (rating or 0) >= LIKED:
                 liked.add(file)
     return liked, banned
+
+
+def last_played(database: Path, music: str, count: int) -> list[tuple[str, int]]:
+    """The last files played, from the music folder, with when. The latest comes first."""
+    folder = music.rstrip("/") + "/"
+    with closing(_open(database)) as conn:
+        rows = conn.execute(
+            f"SELECT {_FILES} AS file, s.submission_time FROM scrobbles s "
+            "JOIN media_file m ON m.id = s.media_file_id "
+            "JOIN library l ON l.id = m.library_id "
+            "WHERE substr(file, 1, ?) = ? ORDER BY s.submission_time DESC LIMIT ?",
+            (len(folder), folder, count),
+        ).fetchall()
+    return [(file.removeprefix(folder), at) for file, at in rows]
+
+
+def _open(database: Path) -> sqlite3.Connection:
+    # A file name may hold what an address gives a meaning to.
+    where = f"{database.expanduser().absolute().as_uri()}?mode=ro"
+    return sqlite3.connect(where, uri=True, timeout=10)

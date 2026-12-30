@@ -6,11 +6,21 @@ import sqlite3
 from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Literal, Self
+from typing import Literal, NamedTuple, Self
 
 from ..backend.database.database import default_db_path
+from ..text import normalize_name
 
 Opinion = Literal["like", "ban", "none"]
+
+
+class Advice(NamedTuple):
+    kind: str  # "artist", "album" or "genre", else "host": how to speak
+    name: str  # for the host, what they were told
+    says: str  # "more", "less", "never", "so" for the host, "none" once taken back
+    until: int | None = None
+    at: int = 0
+
 
 # Numbered steps that only add.
 MIGRATIONS = (
@@ -53,6 +63,28 @@ MIGRATIONS = (
     CREATE INDEX idx_offered_recording ON offered(recording);
     CREATE TRIGGER offered_is_kept BEFORE DELETE ON offered
     BEGIN SELECT RAISE(ABORT, 'what was offered is never deleted'); END;
+    """,
+    """
+    CREATE TABLE advice (
+        id INTEGER PRIMARY KEY,
+        given_at INTEGER NOT NULL,
+        until INTEGER,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        says TEXT NOT NULL
+    );
+    CREATE TRIGGER advice_is_kept BEFORE DELETE ON advice
+    BEGIN SELECT RAISE(ABORT, 'advice is never deleted'); END;
+    CREATE TABLE said (
+        id INTEGER PRIMARY KEY,
+        said_at INTEGER NOT NULL,
+        playlist TEXT NOT NULL,
+        recording TEXT NOT NULL,
+        text TEXT NOT NULL,
+        cost REAL NOT NULL
+    );
+    CREATE TRIGGER said_is_kept BEFORE DELETE ON said
+    BEGIN SELECT RAISE(ABORT, 'what the host said is never deleted'); END;
     """,
 )
 
@@ -139,6 +171,48 @@ class RadioStore:
                 "VALUES (?, ?, ?, ?, ?, ?)",
                 ((at, *one) for one in given),
             )
+
+    def advise(self, advice: Advice) -> None:
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO advice (kind, name, says, until, given_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                advice,
+            )
+
+    def advice(self, now: float) -> list[Advice]:
+        """What holds now: the last word on each subject."""
+        rows = self.conn.execute(
+            "SELECT kind, name, says, until, given_at FROM advice ORDER BY id"
+        )
+        last: dict[tuple[str, str], Advice] = {}
+        for one in map(Advice._make, rows):
+            # Some days of "less" pause what was said before, they do not replace it.
+            if one.until is None or one.until > now:
+                last[one.kind, normalize_name(one.name)] = one
+        return [one for one in last.values() if one.says != "none"]
+
+    def spoke(
+        self, at: int, playlist: str, recording: str, text: str, cost: float
+    ) -> None:
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO said (said_at, playlist, recording, text, cost) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (at, playlist, recording, text, cost),
+            )
+
+    def spent(self, since: int) -> float:
+        """What the host cost, in dollars."""
+        return self.conn.execute(
+            "SELECT TOTAL(cost) FROM said WHERE said_at >= ?", (since,)
+        ).fetchone()[0]
+
+    def last_said(self, count: int) -> list[str]:
+        rows = self.conn.execute(
+            "SELECT text FROM said WHERE text != '' ORDER BY id DESC LIMIT ?", (count,)
+        )
+        return [text for (text,) in rows]
 
     def given(self, recording: str) -> tuple[str, str] | None:
         """The artist and title of a recording played or put in a playlist before."""

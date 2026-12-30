@@ -8,12 +8,21 @@ import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from statistics import fmean
 
 from .shelf import Link, Shelf, Track
 from .store import RadioStore
+from .taste import Taste, votes
 
 DAY = 86_400
-WEIGHTS = {"tune": 4.0, "musician": 6.0, "tie": 4.0, "writer": 2.0, "genre": 3.0}
+WEIGHTS = {
+    "tune": 4.0,
+    "musician": 6.0,
+    "tie": 4.0,
+    "writer": 2.0,
+    "label": 2.0,
+    "genre": 3.0,
+}
 ARTIST_GAP = 5  # tracks before the same artist comes back
 AGAIN_AFTER = 14 * DAY  # before the radio plays a recording again
 TRIES = 6  # to find on Spotify something never heard
@@ -29,6 +38,7 @@ class Choice:
     track: Track
     kind: str  # of the link, "start" or "favourite" without one
     why: str
+    surprise: bool = False  # chosen without the tastes
 
 
 class NothingToPlay(RuntimeError):
@@ -49,12 +59,13 @@ class Chooser:
         clock: Callable[[], float] = time.time,
         discover: float = 0,  # how often to give what was never heard
         locate: Callable[[Track], bool] = lambda track: True,  # can it be played?
+        surprise: float = 0,  # how often to forget the tastes
     ) -> None:
         self.shelf, self.store, self.explore = shelf, store, explore
         allowed = set(shelf.tracks if among is None else among)
         self.fresh = {t for t in allowed if t.new}
         self.among = allowed - self.fresh
-        self.discover, self.locate = discover, locate
+        self.discover, self.locate, self.surprise = discover, locate, surprise
         self.rng, self.clock = rng or random.Random(), clock
         self.chosen: list[Track] = []
         self.liked, self.banned = frozenset(liked), frozenset(banned)
@@ -63,6 +74,8 @@ class Chooser:
         self._opinions: dict[str, str] = {}
         self._skips: dict[str, int] = {}
         self._recent: set[str] = set()
+        self.taste = Taste(shelf)
+        self._surprising = False
 
     def first(self, tracks: list[Track] | None = None) -> Choice:
         """A favourite, or one of the tracks asked for."""
@@ -80,6 +93,15 @@ class Chooser:
     def after(self, before: Track) -> Choice:
         """What follows a track."""
         self._read_store()
+        self._surprising = bool(
+            self.surprise and self.taste and self.rng.random() < self.surprise
+        )
+        try:
+            return self._after(before)
+        finally:
+            self._surprising = False
+
+    def _after(self, before: Track) -> Choice:
         links = list(self.shelf.links(before))
         strong = [link for link in links if link.kind != "genre"]
         # No draw without need: the same seed keeps giving the same choices.
@@ -93,7 +115,7 @@ class Chooser:
                 if self.locate(found[1]):
                     return self._followed(before, *found)
                 self.fresh.discard(found[1])
-        new = self.rng.random() < self.explore
+        new = self._surprising or self.rng.random() < self.explore
         # What the owner knows best is often what has the fewest credits. Half of the time,
         # a true link counts more than having the wanted sort.
         if self.rng.random() < 0.5:
@@ -136,7 +158,10 @@ class Chooser:
         names = sorted(kinds)
         kind = self.rng.choices(names, [WEIGHTS[k] for k in names])[0]
         ways = kinds[kind]
-        link, tracks = self.rng.choices(ways, [way.weight for way, _ in ways])[0]
+        weights = [
+            way.weight * fmean(self._liking(t) for t in open_) for way, open_ in ways
+        ]
+        link, tracks = self.rng.choices(ways, weights)[0]
         if kind == "genre" and before.year:
             # Jazz of 1959 is closer to jazz of 1962 than to jazz of 2015.
             near = [t for t in tracks if t.year and abs(t.year - before.year) <= 12]
@@ -172,6 +197,7 @@ class Chooser:
             and t.recording not in self._recordings
             and self._opinions.get(t.recording) != "ban"
             and t.recording not in self.banned
+            and not self.taste.never(t)
             and (again or t.recording not in self._recent)
             and not t.artists & artists
             and t.song[0] not in names
@@ -180,6 +206,9 @@ class Chooser:
 
     def _draw(self, tracks: list[Track]) -> Track:
         return self.rng.choices(tracks, [self._weight(t) for t in tracks])[0]
+
+    def _liking(self, track: Track) -> float:
+        return 1.0 if self._surprising else self.taste.weight(track)
 
     def _weight(self, track: Track) -> float:
         now = self.clock()
@@ -195,13 +224,14 @@ class Chooser:
             or self._opinions.get(track.recording) == "like"
         ):
             weight *= 3
+        weight *= self._liking(track)
         return weight * 0.5 ** min(self._skips.get(track.recording, 0), 20)
 
     def _take(self, track: Track, kind: str, why: str) -> Choice:
         self.chosen.append(track)
         self._recordings.add(track.recording)
         self._songs.add(track.song)
-        return Choice(track, kind, why)
+        return Choice(track, kind, why, self._surprising)
 
     def _read_store(self) -> None:
         """Read again each time: a like may come from another terminal."""
@@ -209,5 +239,9 @@ class Chooser:
             return
         self._opinions = self.store.opinions()
         self._skips = self.store.skips()
+        self.taste = self.taste.updated(
+            self.store.advice(self.clock()),
+            votes(self._opinions, self._skips, self.liked, self.banned),
+        )
         since = self.clock() - AGAIN_AFTER
         self._recent = {r for r, at in self.store.last_given().items() if at > since}
