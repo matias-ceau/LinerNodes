@@ -18,8 +18,15 @@ from typing import Any
 from .playlist import MARK
 
 COVERS = ("cover.jpg", "cover.png", "cover.jpeg", "folder.jpg")
-LIGHT = ".mp3"  # goes as it is: every phone reads it, and it is small enough
-SLOWEST = 300  # seconds to make one lighter
+# Android reads these: the phone gets the very file of the owner.
+READ = {
+    ".flac": "audio/flac",
+    ".mp3": "audio/mpeg",
+    ".ogg": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".wav": "audio/wav",
+}
+SLOWEST = 300  # seconds to put one in another box
 
 
 @dataclass(frozen=True)
@@ -81,11 +88,13 @@ class Local:
         return None
 
     def sound(self, item: Item) -> tuple[Path, str]:
-        """A file light enough for a phone far from home, and its kind."""
-        if item.file.suffix.lower() == LIGHT:
-            return item.file, "audio/mpeg"
-        made = self._make(item, item.file, "m4a", *_OPUS)
-        return made, "audio/mp4"
+        """The file as it is. What Android cannot read becomes FLAC, which loses nothing."""
+        ending = item.file.suffix.lower()
+        if ending in READ:
+            return item.file, READ[ending]
+        if ending == ".m4a" and _codec(item.file) == "aac":
+            return item.file, "audio/mp4"
+        return self._make(item, item.file, "flac", *_FLAC), "audio/flac"
 
     def cover(self, item: Item) -> Path | None:
         """The one of the folder, else the one inside the file."""
@@ -163,9 +172,7 @@ class Local:
         return None, ""
 
 
-# In an MP4 that begins with its index, a phone knows the length and can go to any moment.
-_OPUS = ("-map", "0:a:0", "-map_chapters", "-1", "-c:a", "libopus", "-b:a", "160k")
-_OPUS += ("-movflags", "+faststart", "-f", "mp4")
+_FLAC = ("-map", "0:a:0", "-c:a", "flac", "-f", "flac")
 _SMALL = (
     "-map",
     "0:v:0",
@@ -176,6 +183,16 @@ _SMALL = (
     "-f",
     "mjpeg",
 )
+
+
+def _codec(file: Path) -> str:
+    """An M4A holds AAC, or ALAC that Android does not read."""
+    call = ["ffprobe", "-v", "error", "-select_streams", "a:0"]
+    call += ["-show_entries", "stream=codec_name", "-of", "csv=p=0", f"file:{file}"]
+    done = subprocess.run(
+        call, check=True, capture_output=True, text=True, timeout=SLOWEST
+    )
+    return done.stdout.strip()
 
 
 def _id(file: Path) -> str:

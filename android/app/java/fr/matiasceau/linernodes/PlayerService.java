@@ -371,7 +371,7 @@ public final class PlayerService extends Service {
     }
 
     private File sound(Radio.Item item) {
-        return new File(new File(getCacheDir(), "sounds"), item.id);
+        return new File(new File(getCacheDir(), "originals"), item.id);
     }
 
     /** The cover, then the next sounds, one after the other, until the track changes. */
@@ -381,14 +381,14 @@ public final class PlayerService extends Service {
         List<Radio.Item> next = playing.items.subList(Math.max(0, from - 1),
                 Math.min(playing.items.size(), from + AHEAD + 1));
         for (Radio.Item one : next) wantedHere.add(one.id);
-        File[] here = new File(getCacheDir(), "sounds").listFiles();
+        File[] here = new File(getCacheDir(), "originals").listFiles();
         for (File old : here == null ? new File[0] : here) {
             if (!wantedHere.contains(old.getName())) old.delete();
         }
         if (!item.host) {
             File picture = new File(new File(getCacheDir(), "covers"), item.id);
             try {
-                Home.fetch(this, "/covers/" + item.id, picture);
+                Home.fetch(this, "/covers/" + item.id, picture, () -> true);
             } catch (IOException none) {
                 Log.i(HostService.TAG, "no cover: " + none.getMessage());
             }
@@ -402,8 +402,11 @@ public final class PlayerService extends Service {
         for (int i = from + 1; i <= from + AHEAD && i < playing.items.size(); i++) {
             if (turn != asked) return;
             Radio.Item one = playing.items.get(i);
+            int place = i;
             try {
-                Home.fetch(this, "/sounds/" + one.id, sound(one));
+                // A whole FLAC is heavy: what the owner went past leaves the network to the rest.
+                Home.fetch(this, "/sounds/" + one.id, sound(one), () -> radio == playing
+                        && place > index && place <= index + AHEAD);
             } catch (IOException later) {
                 Log.i(HostService.TAG, "not ahead: " + later.getMessage());
             }

@@ -115,7 +115,7 @@ def server(
                     return self._file(*local.sound(item))
                 cover = local.cover(item) if item else None
             except (OSError, subprocess.SubprocessError) as error:
-                tell(f"cannot be made lighter: {identity}: {error}")
+                tell(f"cannot be given: {identity}: {error}")
                 return self._answer(500)
             if cover:
                 self._file(cover, "image/jpeg")

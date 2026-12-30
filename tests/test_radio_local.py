@@ -74,7 +74,49 @@ def test_a_sound_is_given_whole_or_in_part(local, tmp_path):
         assert ask("GET", place)[0] == 404
 
 
-def test_a_heavy_file_is_made_lighter_once(local, tmp_path, monkeypatch):
+def test_the_phone_gets_the_file_of_the_owner(local, tmp_path, monkeypatch):
+    def never(call, **_):
+        raise AssertionError(call)
+
+    monkeypatch.setattr(subprocess, "run", never)
+    two = items(local)[2]
+    with serving(tmp_path, local=local) as ask:
+        assert ask("GET", f"/sounds/{two['id']}") == (200, b"big")
+    assert local.sound(local.find(two["id"]))[1] == "audio/flac"
+
+
+@pytest.mark.parametrize(
+    ("ending", "codec", "kind"),
+    [("m4a", "aac", None), ("m4a", "alac", "flac"), ("ape", "", "flac")],
+)
+def test_only_what_android_cannot_read_becomes_flac(
+    local, tmp_path, monkeypatch, ending, codec, kind
+):
+    made = []
+
+    def run(call, **_):
+        if call[0] == "ffprobe":
+            return subprocess.CompletedProcess(call, 0, stdout=f"{codec}\n")
+        made.append(call)
+        with open(call[-1].removeprefix("file:"), "wb") as out:
+            out.write(b"flac")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    name = f"two.{ending}"
+    (tmp_path / "music" / "B" / name).write_bytes(b"own")
+    lists = tmp_path / "lists" / "radio.m3u"
+    lists.write_text(LIST.replace("two.flac", name))
+    two = items(local)[2]
+    with serving(tmp_path, local=local) as ask:
+        for _ in range(2):
+            got = ask("GET", f"/sounds/{two['id']}")
+            assert got == (200, b"flac" if kind else b"own")
+    assert len(made) == (1 if kind else 0)
+    if kind:
+        assert made[0][made[0].index("-c:a") + 1] == "flac"
+
+
+def test_a_cover_is_made_small_once(local, tmp_path, monkeypatch):
     calls = []
 
     def ffmpeg(call, **_):
@@ -88,11 +130,10 @@ def test_a_heavy_file_is_made_lighter_once(local, tmp_path, monkeypatch):
     old.write_bytes(b"of a playlist before")
     two = items(local)[2]
     with serving(tmp_path, local=local) as ask:
-        for _ in range(2):
-            assert ask("GET", f"/sounds/{two['id']}") == (200, b"light")
         (tmp_path / "music" / "B" / "cover.png").write_bytes(b"picture")
-        assert ask("GET", f"/covers/{two['id']}") == (200, b"light")
-    assert len(calls) == 2
+        for _ in range(2):
+            assert ask("GET", f"/covers/{two['id']}") == (200, b"light")
+    assert len(calls) == 1
     assert not old.exists()
 
 
@@ -103,6 +144,9 @@ def test_a_file_that_cannot_be_read_is_an_error_and_not_the_end(
         raise subprocess.CalledProcessError(1, call)
 
     monkeypatch.setattr(subprocess, "run", ffmpeg)
+    (tmp_path / "music" / "B" / "two.ape").write_bytes(b"own")
+    lists = tmp_path / "lists" / "radio.m3u"
+    lists.write_text(LIST.replace("two.flac", "two.ape"))
     lines = []
     with serving(tmp_path, local=local, tell=lines.append) as ask:
         two = items(local)[2]["id"]

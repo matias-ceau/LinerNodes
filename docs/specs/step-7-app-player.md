@@ -16,7 +16,7 @@ The owner has one app for the host on Spotify. Their own files needed another on
 
 - **The M3U files are the only source.** `radio serve` reads them at each request: there is nothing else to keep in step, and Navidrome still plays them.
 - **Only what they name can be asked for.** A sound has an ID, never a path.
-- **Light enough for a phone far from home.** An MP3 goes as it is. The others become Opus at 160 kbit/s, kept in `~/.cache/linernodes/sounds` while a playlist names them.
+- **The owner's files, untouched.** FLAC, MP3 and AAC reach the phone byte for byte. What Android cannot read (ALAC, APE, WavPack, AIFF) becomes FLAC, with no loss, kept in `~/.cache/linernodes/sounds` while a playlist names it. Nothing is ever made lighter.
 - **Three tracks ahead.** They are on the phone before their turn. What is said or heard without network waits there, and goes home later.
 - A banned track stays in the playlist until the next one is written: the app passes over it.
 

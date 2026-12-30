@@ -9,10 +9,11 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.function.BooleanSupplier;
 
 /** The radio at home: what is asked of it, and what is kept of its answers. */
 final class Home {
-    private static final int LONG = 120_000; // it may have to make a sound lighter first
+    private static final int LONG = 120_000; // it may have to turn a sound into FLAC first
 
     private Home() {}
 
@@ -24,16 +25,17 @@ final class Home {
 
     static byte[] ask(Context context, String path, byte[] body) throws IOException {
         ByteArrayOutputStream got = new ByteArrayOutputStream();
-        ask(context, path, body, 8000, got);
+        ask(context, path, body, 8000, got, () -> true);
         return got.toByteArray();
     }
 
-    /** Get a file, whole or not at all. */
-    static void fetch(Context context, String path, File place) throws IOException {
+    /** Get a file, whole or not at all, as long as it is of use. */
+    static void fetch(Context context, String path, File place, BooleanSupplier useful)
+            throws IOException {
         if (place.exists()) return;
         File part = part(place);
         try (FileOutputStream out = new FileOutputStream(part)) {
-            ask(context, path, null, LONG, out);
+            ask(context, path, null, LONG, out, useful);
         }
         if (!part.renameTo(place)) throw new IOException("cannot write " + place);
     }
@@ -53,7 +55,7 @@ final class Home {
     }
 
     private static void ask(Context context, String path, byte[] body, int wait,
-            OutputStream out) throws IOException {
+            OutputStream out, BooleanSupplier useful) throws IOException {
         HttpURLConnection link =
                 (HttpURLConnection) new URL(address(context, path)).openConnection();
         try {
@@ -71,6 +73,7 @@ final class Home {
             try (InputStream in = link.getInputStream()) {
                 byte[] some = new byte[16384];
                 for (int n = in.read(some); n >= 0; n = in.read(some)) {
+                    if (!useful.getAsBoolean()) throw new IOException("no more of use");
                     out.write(some, 0, n);
                     had += n;
                 }

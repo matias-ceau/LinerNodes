@@ -423,7 +423,7 @@ public final class HostService extends Service {
     }
 
     private void fetch(String name) throws IOException {
-        Home.fetch(this, "/voices/" + name, voice(name));
+        Home.fetch(this, "/voices/" + name, voice(name), () -> true);
     }
 
     private void say(String says) {
