@@ -292,6 +292,7 @@ linernodes radio play --mood calm    # or lively
 linernodes radio sound               # ask how your music sounds, once, for calm and lively
 linernodes radio plan --tracks 20    # what it would play, and why; plays nothing
 linernodes radio playlist ~/music/radio.m3u     # the same as a playlist, for a phone
+linernodes radio navidrome           # write a playlist into Navidrome, for its page and the phone
 linernodes radio spotify             # write a Spotify playlist, among all you heard there
 linernodes radio spotify --discover 50  # more of what you never heard at all (default 25)
 linernodes radio plan --spotify      # the same choices, written nowhere
@@ -300,6 +301,20 @@ linernodes radio like                # hear it more often
 linernodes radio ban                 # never again, and skip it
 linernodes radio forget              # take back a like or a ban
 ```
+
+`radio navidrome` needs to know where Navidrome reads. The database is optional: with it, a
+heart or 4 stars given in Navidrome or on the phone bring a track back more often, and one star
+never again.
+
+```bash
+linernodes config set navidrome playlists ~/playlists   # its playlists folder, as seen here
+linernodes config set navidrome music /music            # the music folder, as Navidrome sees it
+linernodes config set navidrome database ~/navidrome/data/navidrome.db
+```
+
+For an agent: `--json` on `plan`, `playlist`, `navidrome`, `spotify` and `now`, and
+`--track ID` on `like`, `ban` and `forget`. [A skill](docs/agents/linernodes-radio/SKILL.md)
+tells it the rest.
 
 `radio spotify` needs an access to your account, once every 180 days, through an app of your
 own (<https://developer.spotify.com/dashboard>, redirect URI `http://127.0.0.1:8888/callback`):

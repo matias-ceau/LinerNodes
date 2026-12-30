@@ -45,6 +45,7 @@ class Chooser:
         among: Iterable[Track] | None = None,
         rng: random.Random | None = None,
         liked: Iterable[str] = (),  # recordings, beside the opinions of the store
+        banned: Iterable[str] = (),
         clock: Callable[[], float] = time.time,
         discover: float = 0,  # how often to give what was never heard
         locate: Callable[[Track], bool] = lambda track: True,  # can it be played?
@@ -56,7 +57,7 @@ class Chooser:
         self.discover, self.locate = discover, locate
         self.rng, self.clock = rng or random.Random(), clock
         self.chosen: list[Track] = []
-        self.liked = frozenset(liked)
+        self.liked, self.banned = frozenset(liked), frozenset(banned)
         self._songs: set[tuple[str, str]] = set()
         self._recordings: set[str] = set()
         self._opinions: dict[str, str] = {}
@@ -170,6 +171,7 @@ class Chooser:
             if t in among
             and t.recording not in self._recordings
             and self._opinions.get(t.recording) != "ban"
+            and t.recording not in self.banned
             and (again or t.recording not in self._recent)
             and not t.artists & artists
             and t.song[0] not in names

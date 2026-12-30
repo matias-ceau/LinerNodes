@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import random
+import re
 import signal
+import sqlite3
 import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, contextmanager, nullcontext
@@ -23,6 +26,7 @@ from ..knowledge_graph.polite_client import PoliteClient
 from ..radio import sound
 from ..radio.chooser import Choice, Chooser, NothingToPlay
 from ..radio.locate import Locator
+from ..radio.navidrome import opinions
 from ..radio.player import Radio, connect
 from ..radio.playlist import write_playlist
 from ..radio.shelf import Shelf, Track
@@ -117,6 +121,22 @@ def _options(command: Callable[..., None]) -> Callable[..., None]:
     return command
 
 
+_json = click.option("--json", "as_json", is_flag=True, help="For a program to read.")
+
+
+def _said_in_navidrome() -> tuple[set[str], set[str]]:
+    """The files liked and banned from the phone or the page of Navidrome."""
+    config = ConfigManager()
+    database = config.get("navidrome", "database")
+    if not database:
+        return set(), set()
+    try:
+        return opinions(Path(database), str(config.get("navidrome", "music", "")))
+    except sqlite3.Error as error:
+        click.echo(f"The hearts of Navidrome cannot be read: {error}", err=True)
+        return set(), set()
+
+
 @contextmanager
 def _chooser(
     start: str | None,
@@ -153,6 +173,8 @@ def _chooser(
         first = shelf.find(start) if start else None
         if first == []:
             raise click.ClickException(f"Nothing named {start!r} can be played.")
+        liked_files, banned_files = _said_in_navidrome()
+        hearts |= liked_files
         rng = random.Random(seed)
         yield (
             shelf,
@@ -162,7 +184,12 @@ def _chooser(
                 explore=explore / 100,
                 among=among,
                 rng=rng,
-                liked=[t.recording for t in shelf.tracks if t.uri in hearts],
+                liked=[t.recording for t in shelf.tracks if hearts & {t.uri, t.path}],
+                banned=[
+                    shelf.by_path[file].recording
+                    for file in banned_files
+                    if file in shelf.by_path
+                ],
                 **found,
             ),
             store,
@@ -204,6 +231,49 @@ def _tell(console: Console, shelf: Shelf, track: Track, why: str = "") -> None:
         console.print(f"  {escape(said)}", soft_wrap=True)
 
 
+def _facts(shelf: Shelf, track: Track, why: str = "") -> dict[str, Any]:
+    """What `_tell` shows, for a program."""
+    return {
+        "id": track.recording,
+        "title": track.title,
+        "artist": track.artist,
+        "album": track.album,
+        "year": track.year,
+        "seconds": track.seconds,
+        "why": why,
+        "about": shelf.about(track),
+        "genres": sorted(map(shelf.name, track.genres)),
+        "times_heard": track.heard,
+        "owned": track.owned,
+        "file": track.path if track.owned else None,
+        "spotify": track.uri or None,
+    }
+
+
+def _print(
+    shelf: Shelf, choices: list[Choice], as_json: bool, last: str = "", **more: Any
+) -> None:
+    if as_json:
+        tracks = [_facts(shelf, c.track, c.why) for c in choices]
+        click.echo(json.dumps({**more, "tracks": tracks}, ensure_ascii=False))
+        return
+    console = Console(highlight=False)
+    for choice in choices:
+        _tell(console, shelf, choice.track, choice.why)
+    if last:
+        console.print(escape(last), soft_wrap=True)
+
+
+def _remember(store: RadioStore, choices: list[Choice]) -> None:
+    store.offered(
+        int(time.time()),
+        [
+            (c.track.recording, c.track.artist, c.track.title, c.kind, c.why)
+            for c in choices
+        ],
+    )
+
+
 @click.group()
 def radio() -> None:
     """A radio of your own music, where each track follows from the one before."""
@@ -238,13 +308,12 @@ def radio_play(**options: Any) -> None:
     "--tracks", default=10, show_default=True, type=click.IntRange(1), help="How many."
 )
 @click.option("--spotify", is_flag=True, help="Among what you heard on Spotify.")
+@_json
 @_options
-def radio_plan(tracks: int, **options: Any) -> None:
+def radio_plan(tracks: int, as_json: bool, **options: Any) -> None:
     """Show what the radio would play, and why. Plays nothing."""
-    console = Console(highlight=False)
     with _chooser(**options) as (shelf, chooser, _, start):
-        for choice in _several(chooser, start, tracks):
-            _tell(console, shelf, choice.track, choice.why)
+        _print(shelf, _several(chooser, start, tracks), as_json)
 
 
 @radio.command("playlist")
@@ -252,16 +321,58 @@ def radio_plan(tracks: int, **options: Any) -> None:
 @click.option(
     "--tracks", default=40, show_default=True, type=click.IntRange(1), help="How many."
 )
+@_json
 @_options
-def radio_playlist(file: Path, tracks: int, **options: Any) -> None:
+def radio_playlist(file: Path, tracks: int, as_json: bool, **options: Any) -> None:
     """Write what the radio would play to FILE, as an M3U playlist."""
     with _chooser(**options) as (shelf, chooser, _, start):
         choices = _several(chooser, start, tracks)
         write_playlist(file, choices, shelf.music)
+        if as_json:
+            _print(shelf, choices, True, playlist=str(file))
+            return
         minutes = sum(choice.track.seconds for choice in choices) // 60
         click.echo(
             f"{len(choices)} tracks, {minutes // 60} h {minutes % 60:02}: {file}"
         )
+
+
+@radio.command("navidrome")
+@click.option(
+    "--tracks", default=40, show_default=True, type=click.IntRange(1), help="How many."
+)
+@click.option("--name", help="Of the playlist. Another name is another playlist.")
+@_json
+@_options
+def radio_navidrome(
+    tracks: int, name: str | None, as_json: bool, **options: Any
+) -> None:
+    """Write a playlist into Navidrome, for its page and the apps of the phone.
+
+    From there, a heart or 4 stars bring a track back more often, and one star never again.
+    """
+    config = ConfigManager()
+    folder, music = (config.get("navidrome", key) for key in ("playlists", "music"))
+    if not folder or not music:
+        raise click.ClickException(
+            "Where Navidrome reads is not known. Its playlists folder, as seen here: "
+            "linernodes config set navidrome playlists FOLDER. The music folder, as "
+            "Navidrome sees it: linernodes config set navidrome music FOLDER"
+        )
+    place = Path(folder).expanduser()
+    if not place.is_dir():
+        raise click.ClickException(f"There is no folder {place}")
+    mood = options["mood"]
+    name = name or "LinerNodes radio" + (f", {mood}" if mood != "any" else "")
+    file = re.sub(r"[^\w ,.-]", "_", name).strip(" .") or "radio"
+    with _chooser(**options) as (shelf, chooser, store, start):
+        choices = _several(chooser, start, tracks)
+        path = place / "linernodes" / f"{file}.m3u"
+        path.parent.mkdir(exist_ok=True)
+        write_playlist(path, choices, shelf.music, name, music)
+        _remember(store, choices)
+        last = f'{len(choices)} tracks in Navidrome, playlist "{name}"'
+        _print(shelf, choices, as_json, last, playlist=name)
 
 
 @radio.command("sound")
@@ -315,10 +426,10 @@ def radio_login(address: str | None, client_id: str | None) -> None:
     help="How much of what you never heard at all, in percent.",
 )
 @click.option("--new", is_flag=True, help="Make another playlist, if you deleted it.")
+@_json
 @_options
-def radio_spotify(tracks: int, new: bool, **options: Any) -> None:
+def radio_spotify(tracks: int, new: bool, as_json: bool, **options: Any) -> None:
     """Write a playlist on Spotify, from what you heard there and what it leads to."""
-    console = Console(highlight=False)
     with _clear_errors():
         spotify = Spotify()
         liked = spotify.liked()
@@ -330,22 +441,14 @@ def radio_spotify(tracks: int, new: bool, **options: Any) -> None:
         ):
             choices = _several(chooser, start, tracks)
             address = spotify.write([c.track.uri for c in choices], new)
-            store.offered(
-                int(time.time()),
-                [
-                    (c.track.recording, c.track.artist, c.track.title, c.kind, c.why)
-                    for c in choices
-                ],
-            )
-            for choice in choices:
-                _tell(console, shelf, choice.track, choice.why)
-    console.print(f"{len(choices)} tracks: {address}", soft_wrap=True)
-    with _clear_errors():
+            _remember(store, choices)
+            last = f"{len(choices)} tracks: {address}"
+            _print(shelf, choices, as_json, last, playlist=address)
         if spotify.is_public():
-            console.print(
+            click.echo(
                 "Anyone with this link can open it: Spotify lets only its app make a "
                 "playlist private (the ... menu of the playlist, once).",
-                soft_wrap=True,
+                err=as_json,
             )
 
 
@@ -360,36 +463,59 @@ def _current(shelf: Shelf, mpd: Any) -> Track:
 
 
 @radio.command("now")
-def radio_now() -> None:
-    """Show what is playing and what is known of it."""
+@_json
+def radio_now(as_json: bool) -> None:
+    """Show what MPD is playing and what is known of it."""
     with _clear_errors(), closing(_player()) as mpd:
         shelf = _shelf()
-        _tell(Console(highlight=False), shelf, _current(shelf, mpd))
+        track = _current(shelf, mpd)
+        if as_json:
+            click.echo(json.dumps(_facts(shelf, track), ensure_ascii=False))
+        else:
+            _tell(Console(highlight=False), shelf, track)
 
 
-def _say(opinion: Opinion, message: str) -> None:
-    with _clear_errors(), closing(_player()) as mpd, RadioStore() as store:
-        track = _current(_shelf(), mpd)
-        at = int(time.time())
-        store.say(at, track.recording, track.artist, track.title, opinion)
-        if opinion == "ban":
-            mpd.next()
-    click.echo(f"{message}: {track.title} – {track.artist}")
+_track = click.option(
+    "--track", "wanted", metavar="ID", help="Not the current one: an id of --json."
+)
+
+
+def _say(opinion: Opinion, message: str, wanted: str | None) -> None:
+    with _clear_errors(), RadioStore() as store:
+        if wanted:
+            shelf = _shelf()
+            track = shelf.by_recording.get(wanted) or shelf.by_path.get(wanted)
+            known = (track.artist, track.title) if track else store.given(wanted)
+            if not known:
+                raise click.ClickException(f"No track has the id {wanted}")
+            recording = track.recording if track else wanted
+            store.say(int(time.time()), recording, *known, opinion)
+        else:
+            with closing(_player()) as mpd:
+                track = _current(_shelf(), mpd)
+                known = track.artist, track.title
+                store.say(int(time.time()), track.recording, *known, opinion)
+                if opinion == "ban":
+                    mpd.next()
+    click.echo(f"{message}: {known[1]} – {known[0]}")
 
 
 @radio.command("like")
-def radio_like() -> None:
+@_track
+def radio_like(wanted: str | None) -> None:
     """Play the current track more often."""
-    _say("like", "Liked")
+    _say("like", "Liked", wanted)
 
 
 @radio.command("ban")
-def radio_ban() -> None:
+@_track
+def radio_ban(wanted: str | None) -> None:
     """Never play the current track again, and go to the next one."""
-    _say("ban", "Never again")
+    _say("ban", "Never again", wanted)
 
 
 @radio.command("forget")
-def radio_forget() -> None:
+@_track
+def radio_forget(wanted: str | None) -> None:
     """Take back the like or the ban of the current track."""
-    _say("none", "Forgotten")
+    _say("none", "Forgotten", wanted)

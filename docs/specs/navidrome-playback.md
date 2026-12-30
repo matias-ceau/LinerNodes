@@ -1,6 +1,6 @@
 # SPEC — Navidrome (Subsonic) source & remote playback
 
-Status: ON HOLD. Playback will be decided with the radio (step 3, see `docs/specs/step-1-foundations.md`).
+Status: REPLACED by `docs/specs/step-4-navidrome.md`.
 
 ## Context
 

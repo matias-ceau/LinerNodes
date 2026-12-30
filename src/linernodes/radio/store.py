@@ -140,6 +140,14 @@ class RadioStore:
                 ((at, *one) for one in given),
             )
 
+    def given(self, recording: str) -> tuple[str, str] | None:
+        """The artist and title of a recording played or put in a playlist before."""
+        return self.conn.execute(
+            "SELECT artist, title FROM offered WHERE recording = ? "
+            "UNION ALL SELECT artist, title FROM plays WHERE recording = ? LIMIT 1",
+            (recording, recording),
+        ).fetchone()
+
     def last_given(self) -> dict[str, int]:
         """When each recording was last played, or put in a playlist on Spotify."""
         rows = self.conn.execute(
