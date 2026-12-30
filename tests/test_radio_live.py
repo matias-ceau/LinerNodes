@@ -24,8 +24,8 @@ def program(folder) -> dict:
 
 
 @contextmanager
-def serving(folder, say=lambda identity, says: None):
-    running = live.server(folder, 0, say)
+def serving(folder, say=lambda identity, says: None, tell=lambda line: None):
+    running = live.server(folder, 0, say, tell)
     thread = threading.Thread(target=running.serve_forever, daemon=True)
     thread.start()
 
@@ -77,11 +77,20 @@ def test_the_server_gives_only_what_the_app_needs(home, tmp_path):  # noqa: F811
         good = json.dumps({"id": "rec11", "says": "ban"})
         assert ask("POST", "/say", good)[0] == 404  # as a page of the web would
         mark = {live.MARK: "1"}
-        for bad in ("", "no", "[]", '{"id": "rec11", "says": "x"}', '{"id": "z", "says": "ban"}', "x" * 3000):  # fmt: skip
+        for bad in ("", "no", "[]", '{"id": "rec11", "says": "x"}', '{"id": "z", "says": "ban"}', "x" * 30_000):  # fmt: skip
             assert ask("POST", "/say", bad, **mark)[0] == 400
         assert not said
         assert ask("POST", "/say", good, **mark)[0] == 200
     assert said == [("rec11", "ban")]
+
+
+def test_the_journal_of_the_phone(tmp_path):
+    lines = []
+    with serving(tmp_path, tell=lines.append) as ask:
+        text = "16:00 begins: Été\n16:01 \x1b[31mred".encode()
+        assert ask("POST", "/log", text)[0] == 404
+        assert ask("POST", "/log", text, **{live.MARK: "1"})[0] == 200
+    assert lines == ["16:00 begins: Été", "16:01 [31mred"]
 
 
 @pytest.fixture

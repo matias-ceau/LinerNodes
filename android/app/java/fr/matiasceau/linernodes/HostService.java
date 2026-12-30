@@ -6,6 +6,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.BroadcastReceiver;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -14,7 +15,11 @@ import android.content.pm.ServiceInfo;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
+import android.media.MediaMetadata;
 import android.media.MediaPlayer;
+import android.media.session.MediaController;
+import android.media.session.MediaSessionManager;
+import android.media.session.PlaybackState;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -30,7 +35,12 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -43,14 +53,18 @@ public final class HostService extends Service {
     static final String STOP = "stop", LIKE = "like", BAN = "ban", PASS = "pass", TRY = "try";
     private static final String METADATA = "com.spotify.music.metadatachanged";
     private static final String STATE = "com.spotify.music.playbackstatechanged";
-    private static final long AGAIN_AFTER = 6 * 3600_000L; // the same piece, on the same phone
+    private static final long AGAIN_AFTER = 1800_000L; // the same piece, on the same phone
     private static final long FRESH = 60_000L;
+    private static final long BEGINNING = 10_000L; // later in a track, it is no introduction
+    private static final String SPOTIFY = "com.spotify.music";
 
     // What the screen shows.
     static volatile boolean running;
     static volatile String status = "";
     static volatile long spotifyAt;
+    static volatile boolean allowed; // to see the player of the phone
     static volatile Program program;
+    static volatile String next = ""; // the track before which the host speaks
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService web = Executors.newSingleThreadExecutor();
@@ -59,6 +73,24 @@ public final class HostService extends Service {
     private MediaPlayer player;
     private String uri, title, artist, uriBefore, titleBefore;
     private long askedAt;
+    private MediaSessionManager sessions;
+    private MediaController remote; // the player of Spotify, when it may be seen
+    private final StringBuilder journal = new StringBuilder(); // not sent yet
+
+    private final MediaSessionManager.OnActiveSessionsChangedListener players = this::follow;
+
+    private final MediaController.Callback ears = new MediaController.Callback() {
+        @Override
+        public void onMetadataChanged(MediaMetadata said) {
+            heard(said);
+        }
+
+        @Override
+        public void onSessionDestroyed() {
+            note("the player of Spotify is gone");
+            remote = null;
+        }
+    };
 
     private final BroadcastReceiver spotify = new BroadcastReceiver() {
         @Override
@@ -68,6 +100,7 @@ public final class HostService extends Service {
                 return;
             }
             spotifyAt = System.currentTimeMillis();
+            if (remote != null) return; // the player says it better
             if (METADATA.equals(said.getAction())) {
                 begins(said.getStringExtra("id"), said.getStringExtra("track"),
                         said.getStringExtra("artist"));
@@ -89,7 +122,9 @@ public final class HostService extends Service {
         wanted.addAction(STATE);
         wanted.addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
         registerReceiver(spotify, wanted, Context.RECEIVER_EXPORTED);
+        sessions = getSystemService(MediaSessionManager.class);
         running = true;
+        listen();
         web.execute(() -> {
             readKept();
             refresh(null);
@@ -104,7 +139,10 @@ public final class HostService extends Service {
             case LIKE, BAN -> say(action);
             case PASS -> finish(true);
             case TRY -> web.execute(this::tryVoice);
-            default -> web.execute(() -> refresh(null));
+            default -> {
+                listen();
+                web.execute(() -> refresh(null));
+            }
         }
         // Started again by the system, it would not be allowed any sound.
         return START_NOT_STICKY;
@@ -115,6 +153,9 @@ public final class HostService extends Service {
         running = false;
         unregisterReceiver(spotify);
         finish(true);
+        sessions.removeOnActiveSessionsChangedListener(players);
+        if (remote != null) remote.unregisterCallback(ears);
+        remote = null;
         web.shutdownNow();
     }
 
@@ -125,20 +166,83 @@ public final class HostService extends Service {
 
     // --- What plays
 
+    /** Follow the player of Spotify, if the owner allowed it. */
+    private void listen() {
+        ComponentName us = new ComponentName(this, Ears.class);
+        try {
+            sessions.removeOnActiveSessionsChangedListener(players);
+            sessions.addOnActiveSessionsChangedListener(players, us, main);
+            allowed = true;
+            follow(sessions.getActiveSessions(us));
+        } catch (SecurityException refused) {
+            allowed = false;
+            note("the player may not be seen: waiting for what Spotify announces");
+        }
+    }
+
+    private void follow(List<MediaController> found) {
+        for (MediaController one : found == null ? List.<MediaController>of() : found) {
+            if (!SPOTIFY.equals(one.getPackageName())) continue;
+            if (remote != null && remote.getSessionToken().equals(one.getSessionToken())) return;
+            if (remote != null) remote.unregisterCallback(ears);
+            remote = one;
+            remote.registerCallback(ears, main);
+            note("following the player of Spotify");
+            heard(one.getMetadata());
+            return;
+        }
+    }
+
+    private void heard(MediaMetadata said) {
+        if (said == null) return;
+        String name = said.getString(MediaMetadata.METADATA_KEY_TITLE);
+        String who = said.getString(MediaMetadata.METADATA_KEY_ARTIST);
+        String id = said.getString(MediaMetadata.METADATA_KEY_MEDIA_ID);
+        if (name == null || name.isEmpty()) return;
+        spotifyAt = System.currentTimeMillis();
+        // The same track is said several times, as its picture comes: one name for all.
+        boolean real = id != null && id.startsWith("spotify:");
+        begins(real ? id : "name:" + name + "|" + who, name, who);
+    }
+
+    private long position() {
+        PlaybackState state = remote == null ? null : remote.getPlaybackState();
+        if (state == null) return 0;
+        long since = state.getState() == PlaybackState.STATE_PLAYING
+                ? android.os.SystemClock.elapsedRealtime() - state.getLastPositionUpdateTime() : 0;
+        return state.getPosition() + since;
+    }
+
+    private boolean elsewhere() {
+        return remote != null && remote.getPlaybackInfo().getPlaybackType()
+                == MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE;
+    }
+
     private void begins(String nowUri, String nowTitle, String nowArtist) {
         // The same track is said again after each pause, ours included. An ad is no track.
         if (nowUri == null || nowUri.equals(uri) || nowUri.startsWith("spotify:ad")) return;
+        // Told by its name first and by its ID next, it is still the same track.
+        if (nowTitle != null && nowTitle.equals(title) && Objects.equals(nowArtist, artist)) {
+            uri = nowUri;
+            return;
+        }
         if (player != null) finish(false); // the owner went on
         uriBefore = uri;
         titleBefore = title;
         uri = nowUri;
         title = nowTitle;
         artist = nowArtist;
+        note("begins: " + nowTitle + " / " + nowArtist + " / " + nowUri);
         show("");
+        // What is on the phone does not wait for the radio, which may be far or asleep.
+        Program.Track track = current();
+        boolean ready = track != null && (track.voice == null || voice(track.voice).exists());
+        if (ready) present();
         web.execute(() -> {
             if (System.currentTimeMillis() - askedAt > FRESH) refresh(nowUri);
+            if (ready) return;
             main.post(() -> {
-                if (nowUri.equals(uri)) present();
+                if (Objects.equals(nowTitle, title)) present();
             });
         });
     }
@@ -151,21 +255,25 @@ public final class HostService extends Service {
     private void present() {
         Program.Track track = current();
         show("");
+        if (track == null) note("not in the program");
         if (track == null || track.voice == null) return;
         if (!Program.holds(track, uriBefore, titleBefore)) {
-            Log.i(TAG, "another order: silent before " + track.title);
+            note("another order: silent before " + track.title + ", after " + titleBefore);
             return;
         }
         String key = "said:" + track.voice;
-        if (System.currentTimeMillis() - kept(this).getLong(key, 0) < AGAIN_AFTER) return;
-        File voice = voice(track.voice);
-        if (!voice.exists()) {
-            Log.w(TAG, "no voice yet for " + track.title);
+        if (System.currentTimeMillis() - kept(this).getLong(key, 0) < AGAIN_AFTER) {
+            note("said not long ago");
             return;
         }
-        String expected = uri;
+        File voice = voice(track.voice);
+        if (!voice.exists()) {
+            note("no voice yet for " + track.title);
+            return;
+        }
+        String expected = title;
         whenHeard(15, () -> {
-            if (expected.equals(uri) && player == null && speak(voice)) {
+            if (Objects.equals(expected, title) && player == null && speak(voice)) {
                 kept(this).edit().putLong(key, System.currentTimeMillis()).apply();
             }
         });
@@ -173,8 +281,13 @@ public final class HostService extends Service {
 
     /** Spotify may play on another device: then this phone stays silent. */
     private void whenHeard(int tries, Runnable then) {
-        if (audio.isMusicActive()) then.run();
-        else if (tries > 0) main.postDelayed(() -> whenHeard(tries - 1, then), 200);
+        // The position may still be the one of the track before, for a moment.
+        boolean heard = audio.isMusicActive() && !elsewhere();
+        if (heard && position() < BEGINNING) then.run();
+        else if (tries == 0) {
+            note(heard ? "too late in the track: " + position() : "nothing is heard on this phone");
+        }
+        else main.postDelayed(() -> whenHeard(tries - 1, then), 200);
     }
 
     // --- The voice
@@ -189,7 +302,7 @@ public final class HostService extends Service {
                     if (change < 0) finish(false); // a call, or the owner pressed play
                 }, main).build();
         if (audio.requestAudioFocus(asked) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-            Log.w(TAG, "the sound was refused");
+            note("the sound was refused");
             return false;
         }
         focus = asked;
@@ -206,11 +319,13 @@ public final class HostService extends Service {
             player.prepare();
             player.start();
         } catch (IOException | IllegalStateException error) {
-            Log.w(TAG, "the voice cannot be played", error);
+            note("the voice cannot be played: " + error);
             finish(true);
             return false;
         }
-        Log.i(TAG, "speaking");
+        note("speaking");
+        // The track then begins again from its first note.
+        if (remote != null && position() < BEGINNING) remote.getTransportControls().seekTo(0);
         show("L'animateur parle");
         return true;
     }
@@ -220,18 +335,21 @@ public final class HostService extends Service {
         player.release();
         player = null;
         audio.abandonAudioFocusRequest(focus);
-        Log.i(TAG, "spoke");
+        note("spoke");
         show("");
         // Spotify goes on by itself when it gets the sound back. If not, press play for it.
         if (goOn) {
             main.postDelayed(() -> {
-                if (player == null && !audio.isMusicActive()) press(KeyEvent.KEYCODE_MEDIA_PLAY);
+                if (player != null || audio.isMusicActive()) return;
+                note("Spotify did not go on: pressing play");
+                if (remote != null) remote.getTransportControls().play();
+                else press(KeyEvent.KEYCODE_MEDIA_PLAY);
             }, 2000);
         }
     }
 
     private void press(int key) {
-        Log.i(TAG, "pressing " + KeyEvent.keyCodeToString(key));
+        note("pressing " + KeyEvent.keyCodeToString(key));
         audio.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, key));
         audio.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, key));
     }
@@ -262,7 +380,7 @@ public final class HostService extends Service {
             byte[] text = Files.readAllBytes(new File(getFilesDir(), "program.json").toPath());
             program = new Program(new String(text, StandardCharsets.UTF_8));
         } catch (IOException | JSONException nothing) {
-            Log.i(TAG, "no program yet");
+            note("no program yet");
         }
     }
 
@@ -287,7 +405,7 @@ public final class HostService extends Service {
             web.execute(() -> fetchAll(wanted));
             tell("");
         } catch (IOException | JSONException | IllegalArgumentException error) {
-            Log.w(TAG, "the radio does not answer: " + error);
+            note("the radio does not answer: " + error);
             tell(program == null ? "La radio ne répond pas. Tailscale est-il activé ?"
                     : "Radio injoignable, dernier programme gardé");
         }
@@ -297,7 +415,7 @@ public final class HostService extends Service {
         try {
             for (String name : wanted) fetch(name);
         } catch (IOException error) {
-            Log.w(TAG, "a voice is missing: " + error);
+            note("a voice is missing: " + error);
             askedAt = 0; // ask again with the next track
         }
         File[] here = new File(getFilesDir(), "voices").listFiles();
@@ -353,18 +471,52 @@ public final class HostService extends Service {
     private void say(String says) {
         Program.Track track = current();
         if (track == null) return;
-        if (BAN.equals(says)) press(KeyEvent.KEYCODE_MEDIA_NEXT);
+        if (BAN.equals(says)) {
+            if (remote != null) remote.getTransportControls().skipToNext();
+            else press(KeyEvent.KEYCODE_MEDIA_NEXT);
+        }
         web.execute(() -> {
             try {
                 String body = new JSONObject().put("id", track.id).put("says", says).toString();
                 ask("/say", body.getBytes(StandardCharsets.UTF_8));
                 tell((BAN.equals(says) ? "Plus jamais : " : "Aimé : ") + track.title);
             } catch (IOException | JSONException error) {
-                Log.w(TAG, "not said: " + error);
+                note("not said: " + error);
                 tell("Non transmis, la radio ne répond pas : " + track.title);
             }
         });
     }
+
+    /** Kept for the log of the phone, and for the radio at home, to find what went wrong. */
+    private void note(String what) {
+        Log.i(TAG, what);
+        String at = new SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(new Date());
+        synchronized (journal) {
+            journal.append(at).append(' ').append(what.replace('\n', ' ')).append('\n');
+            if (journal.length() > 6000) journal.delete(0, journal.length() - 6000);
+        }
+        main.removeCallbacks(sendJournal);
+        main.postDelayed(sendJournal, 5000);
+    }
+
+    private final Runnable sendJournal = () -> {
+        if (!running) return;
+        this.web.execute(() -> {
+            String text;
+            synchronized (journal) {
+                text = journal.toString();
+            }
+            if (text.isEmpty()) return;
+            try {
+                ask("/log", text.getBytes(StandardCharsets.UTF_8));
+                synchronized (journal) {
+                    if (journal.indexOf(text) == 0) journal.delete(0, text.length());
+                }
+            } catch (IOException | IllegalArgumentException later) {
+                Log.i(TAG, "the journal waits: " + later);
+            }
+        });
+    };
 
     // --- The notification
 
@@ -374,6 +526,8 @@ public final class HostService extends Service {
 
     private void show(String what) {
         status = what;
+        Program known = program;
+        next = known == null ? "" : known.next(current());
         if (running) getSystemService(NotificationManager.class).notify(1, notification());
     }
 

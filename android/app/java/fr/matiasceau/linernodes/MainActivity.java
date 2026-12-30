@@ -3,11 +3,14 @@ package fr.matiasceau.linernodes;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
+import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -19,7 +22,7 @@ import java.util.Date;
 public final class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private TextView state;
-    private Button onOff, tryIt;
+    private Button onOff, tryIt, allow, app;
 
     @Override
     protected void onCreate(Bundle before) {
@@ -39,7 +42,20 @@ public final class MainActivity extends Activity {
         tryIt = new Button(this);
         tryIt.setText("Essayer la voix");
         tryIt.setOnClickListener(v -> start(HostService.TRY));
+        allow = new Button(this);
+        allow.setText("1. Autoriser l'accès");
+        allow.setOnClickListener(v -> startActivity(new Intent(
+                Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(
+                Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                new ComponentName(this, Ears.class).flattenToString())));
+        app = new Button(this);
+        app.setText("2. Si Android refuse : infos de l'appli");
+        app.setOnClickListener(v -> startActivity(new Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", getPackageName(), null))));
         all.addView(state);
+        all.addView(allow);
+        all.addView(app);
         all.addView(onOff);
         all.addView(tryIt);
         ScrollView screen = new ScrollView(this);
@@ -83,6 +99,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (HostService.running && !HostService.allowed) start(""); // back from the settings
         refresh();
     }
 
@@ -111,14 +128,23 @@ public final class MainActivity extends Activity {
                         .append(" : ").append(program.tracks.size()).append(" titres, ")
                         .append(voices).append(" interventions.");
             }
+            if (!HostService.next.isEmpty()) {
+                text.append("\n\nIl parlera avant « ").append(HostService.next).append(" ».");
+            }
             text.append(HostService.spotifyAt > 0 ? "\n\nSpotify : relié."
-                    : "\n\nSpotify n'a encore rien annoncé. Si cela dure pendant l'écoute, activez "
-                    + "« Device Broadcast Status » dans les paramètres de Spotify.");
+                    : HostService.allowed ? "\n\nEn attente de Spotify : lancez un titre."
+                    : "\n\nSpotify : pas relié. L'app doit voir quel titre joue le téléphone, et "
+                    + "Android range ce droit dans l'accès aux notifications. Elle n'en lit "
+                    + "aucune.\n\nSi l'interrupteur est grisé : infos de l'appli, menu ⋮ en haut à "
+                    + "droite, « Autoriser les paramètres restreints », puis recommencez.");
             if (!HostService.status.isEmpty()) text.append("\n\n").append(HostService.status);
         }
         state.setText(text);
         onOff.setText(HostService.running ? "Arrêter" : "Démarrer");
         onOff.setEnabled(linked);
+        int ask = linked && HostService.running && !HostService.allowed ? View.VISIBLE : View.GONE;
+        allow.setVisibility(ask);
+        app.setVisibility(ask);
         tryIt.setEnabled(linked);
         main.postDelayed(this::refresh, 1000);
     }

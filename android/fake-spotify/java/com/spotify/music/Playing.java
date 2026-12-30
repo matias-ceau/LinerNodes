@@ -14,9 +14,12 @@ import android.media.AudioFocusRequest;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioTrack;
+import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.util.Log;
 
 /** A tone that stops and goes on as a music app does, and says which "track" begins. */
@@ -25,6 +28,8 @@ public final class Playing extends Service {
     private MediaSession session; // kept, or the system forgets it
     private boolean stubborn; // does not go on by itself
     private String id;
+    private long place;
+    private boolean silent; // announces nothing, as when its setting is off
 
     @Override
     public void onCreate() {
@@ -60,14 +65,16 @@ public final class Playing extends Service {
             }
 
             @Override
+            public void onSeekTo(long to) {
+                Log.i("FakeSpotify", "SEEK " + to);
+            }
+
+            @Override
             public void onSkipToNext() {
                 Log.i("FakeSpotify", "NEXT");
             }
         });
-        session.setPlaybackState(new PlaybackState.Builder()
-                .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
-                        | PlaybackState.ACTION_SKIP_TO_NEXT)
-                .setState(PlaybackState.STATE_PLAYING, 0, 1).build());
+        state(true);
         session.setActive(true);
         getSystemService(AudioManager.class).requestAudioFocus(
                 new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
@@ -80,6 +87,7 @@ public final class Playing extends Service {
             @Override
             public void onReceive(Context context, Intent asked) {
                 stubborn = asked.getBooleanExtra("stubborn", false);
+                silent = asked.getBooleanExtra("silent", false);
                 if (asked.hasExtra("playing")) go(asked.getBooleanExtra("playing", true), "test");
                 if (asked.hasExtra("id")) {
                     id = asked.getStringExtra("id");
@@ -89,8 +97,28 @@ public final class Playing extends Service {
         }, new IntentFilter("fake.TRACK"), Context.RECEIVER_EXPORTED);
     }
 
+    private void state(boolean on) {
+        session.setPlaybackState(new PlaybackState.Builder()
+                .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
+                        | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SEEK_TO)
+                .setState(on ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED, place, 1)
+                .build());
+    }
+
     private void metadata(String track, String artist) {
         Log.i("FakeSpotify", "TRACK " + track);
+        // As the real one may: the name first, and its place in the track only later.
+        place = 200_000;
+        state(true);
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            place = 0;
+            state(true);
+        }, 700);
+        session.setMetadata(new MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, id)
+                .putString(MediaMetadata.METADATA_KEY_TITLE, track)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, artist).build());
+        if (silent) return;
         sendBroadcast(new Intent("com.spotify.music.metadatachanged").putExtra("id", id)
                 .putExtra("track", track).putExtra("artist", artist)
                 .putExtra("timeSent", System.currentTimeMillis()));
@@ -100,6 +128,7 @@ public final class Playing extends Service {
         Log.i("FakeSpotify", (on ? "PLAY " : "PAUSE ") + why);
         if (on) tone.play();
         else tone.pause();
+        state(on);
         sendBroadcast(new Intent("com.spotify.music.playbackstatechanged").putExtra("playing", on));
     }
 

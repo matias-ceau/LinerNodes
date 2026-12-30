@@ -27,6 +27,7 @@ _VOICE = re.compile(r"/voices/([0-9a-f]{16}\.mp3)")
 _HOST = re.compile(r"[\w.:-]+")
 
 Say = Callable[[str, str], None]  # an ID of the program, "like" or "ban"
+Tell = Callable[[str], None]
 
 
 def default_folder() -> Path:
@@ -69,7 +70,9 @@ def save(
             old.unlink()
 
 
-def server(folder: Path, port: int, say: Say) -> ThreadingHTTPServer:
+def server(
+    folder: Path, port: int, say: Say, tell: Tell = lambda line: None
+) -> ThreadingHTTPServer:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             voice = _VOICE.fullmatch(self.path)
@@ -89,10 +92,14 @@ def server(folder: Path, port: int, say: Say) -> ThreadingHTTPServer:
                 size = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 size = -1
-            if self.path != "/say" or not self.headers.get(MARK):
+            if self.path not in ("/say", "/log") or not self.headers.get(MARK):
                 return self._answer(404)
-            if not 0 < size <= 2000:
+            if not 0 < size <= 20_000:
                 return self._answer(400)
+            if self.path == "/log":  # what the app did, to find what goes wrong
+                for line in self.rfile.read(size).decode(errors="replace").splitlines():
+                    tell("".join(c for c in line if c.isprintable())[:300])
+                return self._answer(200, "application/json", b"{}")
             try:
                 asked = json.loads(self.rfile.read(size))
                 identity, says = asked["id"], asked["says"]
@@ -147,6 +154,6 @@ border:1px solid;border-radius:.75rem;text-align:center;font-weight:600}}</style
 <h1>L'animateur de la radio</h1>
 <p>1. Installer l'app sur ce téléphone.</p><a href="/{app}">Télécharger l'app</a>
 <p>2. La relier à cette radio.</p><a href="{link}">Ouvrir l'app</a>
-<p>3. Dans Spotify, ouvrir les paramètres et activer la diffusion de l'état de l'appareil
-(« Device Broadcast Status »).</p>
+<p>3. Dans l'app, autoriser l'accès au lecteur du téléphone, puis lancer la playlist dans
+Spotify.</p>
 """

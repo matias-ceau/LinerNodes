@@ -21,16 +21,17 @@ android/build.sh app linernodes.apk
 
 ## Design
 
-- **No control of the account.** Spotify tells the other apps of the phone what it plays ("Device Broadcast Status", to turn on in its settings). No access is added, and nothing goes through Spotify's API.
+- **No control of the account.** Android shows the app the player of Spotify (its media session), once the owner gives it "notification access"; it reads no notification. Without that access, it waits for what Spotify announces when its "Device Broadcast Status" is on. Nothing goes through Spotify's API.
 - **Only when it is true.** A piece names the track before: the app stays silent when another one was played.
 - **Only where it is heard.** When Spotify plays on another device, the phone stays silent.
 - **Without network.** The voices are fetched ahead and kept on the phone.
+- **It says why it stays silent.** The app sends its journal to the radio: `journalctl --user -u linernodes-radio`.
 - The service starts when the app is opened, and never by itself: Android 17 gives no sound to the others.
 - The app is plain Java without any library, and `build.sh` needs no Gradle.
 
 ## Tested
 
-On an emulator of Android 17 with its strict audio rules, screen off, against `android/fake-spotify`, which pauses and goes on as a music app does. The real Spotify app cannot be tested there.
+On an emulator of Android 17 with its strict audio rules, screen off, against `android/fake-spotify`, which pauses and goes on as a music app does. The real Spotify app cannot be tested there: on the owner's phone, the first version, which only waited for the announcements, stayed silent.
 
 ## Not here
 

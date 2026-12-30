@@ -52,6 +52,14 @@ final class Program {
         return null;
     }
 
+    /** The title before which the host speaks next, or nothing. */
+    String next(Track now) {
+        for (Track track : tracks.subList(tracks.indexOf(now) + 1, tracks.size())) {
+            if (track.voice != null) return track.title;
+        }
+        return "";
+    }
+
     /** What is said may name the track before: in another order it would be false. */
     static boolean holds(Track track, String uriBefore, String titleBefore) {
         return track.after == null

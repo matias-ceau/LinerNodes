@@ -868,7 +868,13 @@ def radio_serve(port: int) -> None:
                 opinion: Opinion = "like" if says == "like" else "ban"
                 store.say(int(time.time()), identity, *known, opinion)
 
-    with _clear_errors(), live.server(live.default_folder(), port, say) as server:
+    def tell(line: str) -> None:
+        print(f"phone {line}", flush=True)
+
+    with (
+        _clear_errors(),
+        live.server(live.default_folder(), port, say, tell) as server,
+    ):
         click.echo(f"http://127.0.0.1:{port}")
         with suppress(KeyboardInterrupt):
             server.serve_forever()
