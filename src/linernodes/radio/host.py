@@ -24,7 +24,6 @@ TOO_LONG = 900  # characters: a minute of talk
 LOUDNESS = "loudnorm=I=-14:TP=-1.5:LRA=11,adelay=400,apad=pad_dur=0.5"
 
 Writer = Callable[[str], str]
-Say = Callable[[str], bytes]
 
 
 class HostError(RuntimeError):
@@ -195,8 +194,8 @@ def _numbers_hold(text: str, material: str) -> bool:
     )
 
 
-def record(say: Say, text: str, title: str, folder: Path) -> Spoken:
-    """Say a text, as loud as music is, in a file named after what it says."""
+def record(sound: bytes, text: str, title: str, folder: Path) -> Spoken:
+    """Keep a piece, as loud as music is, in a file named after what it says."""
     name = hashlib.sha256(text.encode()).hexdigest()[:16] + ".mp3"
     folder.mkdir(parents=True, exist_ok=True)
     path, new = folder / name, folder / f".{name}.new"
@@ -214,7 +213,7 @@ def record(say: Say, text: str, title: str, folder: Path) -> Spoken:
     try:
         done = subprocess.run(
             [*command, "-f", "mp3", str(new)],
-            input=say(text),
+            input=sound,
             capture_output=True,
             timeout=120,
             check=False,

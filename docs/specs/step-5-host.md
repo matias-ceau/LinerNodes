@@ -1,6 +1,6 @@
 # SPEC: Step 5, the host of the radio, and its memory
 
-Status: IN PROGRESS, 2026-12-30.
+Status: DONE, 2026-12-30.
 
 ## Why
 

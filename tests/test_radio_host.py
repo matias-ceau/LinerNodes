@@ -254,7 +254,7 @@ def test_long_articles_are_cut_to_what_a_command_takes():
 
 
 class FakeRouter:
-    credit, price, broken = 9.0, 0.5, False
+    credit, price, broken = 9.0, 0.05, False
 
     def __init__(self, key: str) -> None:
         pass
@@ -282,10 +282,10 @@ def speech(prompt: str) -> str:
 def studio(server, monkeypatch):  # noqa: F811
     """A writer, a voice and a recorder that need nothing outside."""
 
-    def record(say, text, title, folder):
+    def record(sound, text, title, folder):
         folder.mkdir(exist_ok=True)
         name = f"{text.split()[1]}{time.monotonic_ns()}.mp3"
-        (folder / name).write_bytes(say(text))
+        (folder / name).write_bytes(sound)
         return Spoken(f"{folder.name}/{name}", title, 12)
 
     monkeypatch.setenv(openrouter.KEY, "key")
@@ -303,7 +303,7 @@ def test_the_host_is_in_the_playlist(studio):
     assert lines[3].startswith("#EXTINF:12,Radio: ")
     assert (studio / lines[4]).read_text() == "Next 0."
     with RadioStore() as store:
-        assert store.spent(0) == 0.5 * len(said["host"])
+        assert store.spent(0) == pytest.approx(0.05 * len(said["host"]))
         assert len(store.last_said(9)) == len(said["host"])
     # The next one takes the place of the sounds, and of nothing else.
     before = set(studio.rglob("*.mp3"))
@@ -328,7 +328,7 @@ def test_the_money_is_guarded_and_the_radio_goes_on(
 
 
 def test_the_month_ends_in_the_middle(studio, monkeypatch):
-    monkeypatch.setenv("LINERNODES_HOST_MONTH", "0.5")
+    monkeypatch.setenv("LINERNODES_HOST_MONTH", "0.05")
     assert "this month" in run("navidrome", "--host", "--every", 2, "--tracks", 6)
     assert len(list(studio.rglob("*.mp3"))) == 1
 
@@ -348,7 +348,7 @@ def test_openrouter_writes_when_agy_does_not(studio, monkeypatch):
     monkeypatch.setattr(radio_commands, "by_agy", broken)
     assert "writing with OpenRouter" in run("navidrome", "--host", "--tracks", 1)
     with RadioStore() as store:
-        assert store.spent(0) == pytest.approx(0.7)
+        assert store.spent(0) == pytest.approx(0.25)
 
 
 def test_a_playlist_of_the_owner_costs_nothing(studio):

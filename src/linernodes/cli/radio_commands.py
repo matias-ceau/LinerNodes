@@ -10,6 +10,7 @@ import signal
 import sqlite3
 import time
 from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,9 @@ from ..radio.taste import Taste, kind_of, votes
 from ..sources.beets_source import BeetsSource
 from ..text import normalize_name
 from .sync_commands import _clear_errors
+
+AT_ONCE = 4  # voices asked for together
+DEAREST = 0.05  # dollars: more than any piece costs
 
 
 def _folders() -> Iterator[Path]:
@@ -461,7 +465,7 @@ def _present(
 
         def writer(prompt: str) -> str:
             try:
-                return by_agy(config.get("host", "agy", "gemini-4-neon-medium"))(prompt)
+                return by_agy(config.get("host", "agy", "gemini-4-neon-low"))(prompt)
             except HostError as error:
                 click.echo(f"{error}: writing with OpenRouter", err=True)
             check()
@@ -486,20 +490,35 @@ def _present(
         )
         model = config.get("host", "model", "microsoft/mai-voice-2.1-flash")
         voice = config.get("host", "voice", "fr-FR-Marc:MAI-Voice-2.1-Flash")
-        for piece in pieces:
-            check()
-            track = choices[piece.place].track
-
-            def say(text: str, recording: str = track.recording) -> bytes:
-                sound_, cost = paid.speak(model, voice, text)
-                store.spoke(now, playlist, recording, text, cost)
-                return sound_
-
-            title = f"Radio: {track.artist}, {track.title}"
-            spoken[piece.place] = record(say, piece.text, title, folder)
-            said.append(
-                {"before": track.title, "id": track.recording, "text": piece.text}
-            )
+        with ThreadPoolExecutor(AT_ONCE) as pool:
+            while pieces:
+                check()
+                # One at a time near the limit of the month, to stop right at it.
+                far = store.spent(first) + AT_ONCE * DEAREST < month
+                some, pieces = (
+                    pieces[: AT_ONCE if far else 1],
+                    pieces[AT_ONCE if far else 1 :],
+                )
+                calls = [pool.submit(paid.speak, model, voice, p.text) for p in some]
+                wait(calls)
+                # What was paid is written down first, whatever failed beside it.
+                for piece, call in zip(some, calls, strict=True):
+                    if not call.exception():
+                        recording = choices[piece.place].track.recording
+                        cost = call.result()[1]
+                        store.spoke(now, playlist, recording, piece.text, cost)
+                for piece, call in zip(some, calls, strict=True):
+                    track = choices[piece.place].track
+                    title = f"Radio: {track.artist}, {track.title}"
+                    sound_, _ = call.result()
+                    spoken[piece.place] = record(sound_, piece.text, title, folder)
+                    said.append(
+                        {
+                            "before": track.title,
+                            "id": track.recording,
+                            "text": piece.text,
+                        }
+                    )
     except (HostError, OpenRouterError, ServiceError) as error:
         click.echo(f"The host is cut short: {error}", err=True)
     return spoken, said

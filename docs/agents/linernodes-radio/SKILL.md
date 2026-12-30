@@ -12,7 +12,7 @@ description: Make playlists from the owner's own music and habits with the Liner
 | Asked for | Command |
 | --- | --- |
 | Music on the phone (Symfonium) or the Navidrome page | `linernodes radio navidrome --json` |
-| The same with a host who speaks between the tracks | add `--host` (2 to 4 minutes, some cents) |
+| The same with a host who speaks between the tracks | add `--host` (1 to 3 minutes: run it in the background; about 5 cents) |
 | Something calm, or lively | add `--mood calm` or `--mood lively` |
 | Around an artist, an album or a title | add `--from "Herbie Hancock"` |
 | One genre | add `--genre jazz` |
