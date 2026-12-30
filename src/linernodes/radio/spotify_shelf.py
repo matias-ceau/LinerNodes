@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,10 +17,12 @@ from ..knowledge_graph.graph_db import entity_id
 from ..knowledge_graph.lookups import LookupStore
 from ..knowledge_graph.models import EntityType
 from ..knowledge_graph.musicbrainz_credits import tracks_of
-from ..text import normalize_title
-from .shelf import SHORTEST, Shelf, Track
+from ..text import normalize_name, normalize_title
+from .shelf import SHORTEST, VARIOUS, Shelf, Track
 
 _TRACK = re.compile(r"(?:https?://open\.spotify\.com/track/|spotify:track:)(\w{22})\b")
+_NO_MUSIC = re.compile(r"^\[|\b(?:interview|skit)\b", re.IGNORECASE)  # [silence]
+_ARTIST = re.compile(r"https?://open\.spotify\.com/artist/(\w{22})\b")
 
 
 @dataclass(frozen=True)
@@ -43,6 +46,7 @@ class SpotifyShelf(Shelf):
         lookups: LookupStore | None,
         music: Path,
         longest: int = 900,
+        unheard: bool = False,  # also what the kept answers name and was never heard
     ) -> None:
         super().__init__(library, history, music, longest, heard=True)
         self._years = _years(library)
@@ -65,7 +69,83 @@ class SpotifyShelf(Shelf):
             for t in self.by_recording.values()
             if t.uri and SHORTEST <= t.seconds <= longest
         ]
+        self.longest = longest
+        self.spotify_ids: dict[str, str] = {}  # artist -> their page
+        self.uris = {one.uri for one in heard}
+        if unheard and lookups:
+            self._read_unheard(history, lookups)
         self._index()
+
+    def _read_unheard(self, history: HistoryStore, lookups: LookupStore) -> None:
+        by_title: dict[str, set[str]] = defaultdict(set)
+        recordings = set(self.by_recording)
+        for artist, title, recording in history.conn.execute(
+            "SELECT DISTINCT artist, title, recording_mbid FROM listens"
+        ):
+            by_title[normalize_title(title)].add(normalize_name(artist))
+            recordings.add(recording)
+        for track in self.by_recording.values():
+            by_title[track.song[1]].add(track.song[0])
+        names = self._heard_names = set().union(*by_title.values())
+        heard_ids = {a for t in self.by_recording.values() for a in t.artists}
+        for answer in lookups.answers("musicbrainz", "release"):
+            said = answer.json()
+            for _, found in tracks_of(said):
+                one = _unheard(answer.key, said.get("title") or "", found)
+                if not one or not one.recording or one.recording in recordings:
+                    continue
+                recordings.add(one.recording)
+                who = normalize_name(one.artist)
+                main = normalize_name(min(next(iter(one.artists.values()))))
+                # "The Game feat. 50 Cent", "The Game, 50 Cent", "50 Cent": one song.
+                if not any(
+                    main in other or other in who
+                    for other in by_title.get(normalize_title(one.title), ())
+                ):
+                    track = self._heard_track(one, one.recording)
+                    if track.seconds <= self.longest and VARIOUS not in track.artists:
+                        self.tracks.append(track)
+        for answer in lookups.answers("musicbrainz", "artist"):
+            said = answer.json()
+            page = next(filter(None, map(_page, said.get("relations") or ())), None)
+            if not page:
+                continue
+            artist = entity_id(EntityType.ARTIST, "", answer.key)
+            self.spotify_ids[artist] = page
+            name = self.graph.names.setdefault(artist, said.get("name") or "?")
+            if artist not in heard_ids and normalize_name(name) not in names:
+                self.tracks.append(self._any_track(artist, name))
+
+    def _any_track(self, artist: str, name: str) -> Track:
+        """A track of an artist never heard. Which one is not known before it is chosen."""
+        return Track(
+            path=artist,
+            recording=artist,
+            title="",
+            artist=name,
+            album_id="",
+            album="",
+            year=None,
+            seconds=0,
+            artists=frozenset({artist}),
+            genres=frozenset(self.genres.get(artist, ())),
+            owned=False,
+        )
+
+    def about(self, track: Track) -> list[str]:
+        said = super().about(track)
+        if track.new:
+            # As a guest counts too: better say less than something false.
+            who = [track.artist, *map(self.name, track.artists)]
+            other = any(
+                name in heard
+                for name in map(normalize_name, who)
+                for heard in self._heard_names
+            )
+            said[0] = (
+                "Never heard." if other else "Never heard, nor anything else by them."
+            )
+        return said
 
     def _heard_track(self, one: _Heard, key: str) -> Track:
         ids = [entity_id(EntityType.ARTIST, "", mbid) for mbid in one.artists]
@@ -81,7 +161,7 @@ class SpotifyShelf(Shelf):
             players.setdefault(guest, ["performer"])
         genres = self.genres.get(album) or (self.genres.get(ids[0]) if ids else None)
         return Track(
-            path=one.uri,
+            path=one.uri or key,
             recording=key,
             title=one.title,
             artist=one.artist,
@@ -115,6 +195,38 @@ class SpotifyShelf(Shelf):
         return places.get(one.recording or "?") or places.get(
             f"title:{normalize_title(one.title)}"
         )
+
+
+def _unheard(release: str, album: str, found: dict[str, Any]) -> _Heard | None:
+    """A track of a kept release, None when it is no music or its length is not known."""
+    title, length = found.get("title") or "", found.get("length") or 0
+    credit = found.get("artist-credit") or []
+    recording = found.get("id")
+    if (
+        not recording
+        or found.get("video")
+        or _NO_MUSIC.search(title)
+        or length < SHORTEST * 1000
+        or not title
+        or not credit
+    ):
+        return None
+    return _Heard(
+        "",
+        "",
+        "".join(f"{c.get('name') or ''}{c.get('joinphrase') or ''}" for c in credit),
+        title,
+        album,
+        round(length / 1000),
+        recording,
+        release,
+        {c["artist"]["id"]: {c.get("name") or c["artist"]["name"]} for c in credit},
+    )
+
+
+def _page(relation: dict[str, Any]) -> str | None:
+    found = _ARTIST.match((relation.get("url") or {}).get("resource") or "")
+    return found[1] if found else None
 
 
 def _read(history: HistoryStore) -> Iterator[_Heard]:

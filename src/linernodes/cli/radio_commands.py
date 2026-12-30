@@ -20,6 +20,7 @@ from ..history import HistoryStore
 from ..history.store import default_history_path
 from ..knowledge_graph.lookups import LookupStore, default_lookups_path
 from ..radio.chooser import Choice, Chooser, NothingToPlay
+from ..radio.locate import Locator
 from ..radio.player import Radio, connect
 from ..radio.playlist import write_playlist
 from ..radio.shelf import Shelf, Track
@@ -51,7 +52,7 @@ def _shelf(longest: int = 15) -> Shelf:
     )
 
 
-def _spotify_shelf(longest: int) -> Shelf:
+def _spotify_shelf(longest: int, unheard: bool = False) -> SpotifyShelf:
     library, path = LinerDatabase(), default_history_path()
     if not path.exists():
         raise click.ClickException("No listen is known yet: linernodes sync")
@@ -61,7 +62,9 @@ def _spotify_shelf(longest: int) -> Shelf:
         LookupStore(kept, create=False) if kept.exists() else nullcontext() as lookups,
     ):
         for music in _folders():
-            shelf = SpotifyShelf(library, history, lookups, music, longest * 60)
+            shelf = SpotifyShelf(
+                library, history, lookups, music, longest * 60, unheard
+            )
             if any(track.owned for track in shelf.tracks):
                 break
     if not shelf.tracks:
@@ -114,10 +117,21 @@ def _chooser(
     seed: int | None,
     spotify: bool = False,
     liked: Iterable[str] = (),
+    discover: int = 0,
+    account: Spotify | None = None,  # where to find what was never heard
 ) -> Iterator[tuple[Shelf, Chooser, RadioStore, list[Track] | None]]:
     with _clear_errors(), RadioStore() as store:
-        shelf = _spotify_shelf(longest) if spotify else _shelf(longest)
-        hearts = set(liked)
+        hearts, found = set(liked), {}
+        if spotify:
+            shelf = _spotify_shelf(longest, discover > 0)
+            if account:
+                known = hearts | store.last_given().keys()
+                found = {
+                    "discover": discover / 100,
+                    "locate": Locator(account, shelf, known),
+                }
+        else:
+            shelf = _shelf(longest)
         among = shelf.genre(genre) if genre else None
         if among == []:
             raise click.ClickException(f"No track of the genre {genre!r}.")
@@ -134,6 +148,7 @@ def _chooser(
                 among=among,
                 rng=rng,
                 liked=[t.recording for t in shelf.tracks if t.uri in hearts],
+                **found,
             ),
             store,
             first,
@@ -244,15 +259,22 @@ def radio_login(address: str | None, client_id: str | None) -> None:
 @click.option(
     "--tracks", default=40, show_default=True, type=click.IntRange(1), help="How many."
 )
+@click.option(
+    "--discover",
+    default=25,
+    show_default=True,
+    type=click.IntRange(0, 100),
+    help="How much of what you never heard at all, in percent.",
+)
 @click.option("--new", is_flag=True, help="Make another playlist, if you deleted it.")
 @_options
 def radio_spotify(tracks: int, new: bool, **options: Any) -> None:
-    """Write a playlist on Spotify, among what you heard there."""
+    """Write a playlist on Spotify, from what you heard there and what it leads to."""
     console = Console(highlight=False)
     with _clear_errors():
         spotify = Spotify()
         liked = spotify.liked()
-        with _chooser(**options, spotify=True, liked=liked) as (
+        with _chooser(**options, spotify=True, liked=liked, account=spotify) as (
             shelf,
             chooser,
             store,

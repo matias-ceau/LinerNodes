@@ -16,7 +16,12 @@ DAY = 86_400
 WEIGHTS = {"tune": 4.0, "musician": 6.0, "tie": 4.0, "writer": 2.0, "genre": 3.0}
 ARTIST_GAP = 5  # tracks before the same artist comes back
 AGAIN_AFTER = 14 * DAY  # before the radio plays a recording again
+TRIES = 6  # to find on Spotify something never heard
 FAVOURITE, FORGOTTEN = 5, 180 * DAY  # heard so often, and not for so long
+
+
+def _any(_: Track) -> bool:
+    return True
 
 
 @dataclass(frozen=True)
@@ -41,9 +46,14 @@ class Chooser:
         rng: random.Random | None = None,
         liked: Iterable[str] = (),  # recordings, beside the opinions of the store
         clock: Callable[[], float] = time.time,
+        discover: float = 0,  # how often to give what was never heard
+        locate: Callable[[Track], bool] = lambda track: True,  # can it be played?
     ) -> None:
         self.shelf, self.store, self.explore = shelf, store, explore
-        self.among = set(shelf.tracks if among is None else among)
+        allowed = set(shelf.tracks if among is None else among)
+        self.fresh = {t for t in allowed if t.new}
+        self.among = allowed - self.fresh
+        self.discover, self.locate = discover, locate
         self.rng, self.clock = rng or random.Random(), clock
         self.chosen: list[Track] = []
         self.liked = frozenset(liked)
@@ -69,9 +79,20 @@ class Chooser:
     def after(self, before: Track) -> Choice:
         """What follows a track."""
         self._read_store()
-        new = self.rng.random() < self.explore
         links = list(self.shelf.links(before))
         strong = [link for link in links if link.kind != "genre"]
+        # No draw without need: the same seed keeps giving the same choices.
+        if self.discover and self.rng.random() < self.discover:
+            for _ in range(TRIES):
+                found = self._follow(before, strong, _any, False, True) or self._follow(
+                    before, links, _any, False, True
+                )
+                if not found:
+                    break
+                if self.locate(found[1]):
+                    return self._followed(before, *found)
+                self.fresh.discard(found[1])
+        new = self.rng.random() < self.explore
         # What the owner knows best is often what has the fewest credits. Half of the time,
         # a true link counts more than having the wanted sort.
         if self.rng.random() < 0.5:
@@ -101,10 +122,12 @@ class Chooser:
         links: list[Link],
         wanted: Callable[[Track], bool],
         again: bool,
+        fresh: bool = False,
     ) -> tuple[Link, Track] | None:
         kinds: dict[str, list[tuple[Link, list[Track]]]] = defaultdict(list)
         for link in links:
-            tracks = [t for t in self._open(link.tracks, again=again) if wanted(t)]
+            open_ = self._open(link.tracks, again=again, fresh=fresh)
+            tracks = [t for t in open_ if wanted(t)]
             if tracks:
                 kinds[link.kind].append((link, tracks))
         if not kinds:
@@ -129,16 +152,22 @@ class Chooser:
         raise NothingToPlay("nothing is left to play")
 
     def _open(
-        self, tracks: Iterable[Track], *, gap: bool = True, again: bool = False
+        self,
+        tracks: Iterable[Track],
+        *,
+        gap: bool = True,
+        again: bool = False,
+        fresh: bool = False,
     ) -> list[Track]:
         """Those of the tracks that may be chosen now."""
         last = self.chosen[-ARTIST_GAP:] if gap else []
         artists = {a for t in last for a in t.artists}
         names = {t.song[0] for t in last}
+        among = self.fresh if fresh else self.among
         return [
             t
             for t in tracks
-            if t in self.among
+            if t in among
             and t.recording not in self._recordings
             and self._opinions.get(t.recording) != "ban"
             and (again or t.recording not in self._recent)

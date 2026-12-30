@@ -10,6 +10,7 @@ import os
 import secrets
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -26,6 +27,18 @@ LIKES = 1000
 LOG_IN = "run `linernodes radio login`"
 
 Send = Callable[[str, str, str, dict[str, str], bytes | None], tuple[int, bytes]]
+
+
+@dataclass(frozen=True)
+class Found:
+    """A track, as the search of Spotify gives it."""
+
+    uri: str
+    title: str
+    artists: tuple[tuple[str, str], ...]  # Spotify ID and name, the main one first
+    album: str
+    year: int | None
+    seconds: int
 
 
 class SpotifyError(RuntimeError):
@@ -158,6 +171,19 @@ class Spotify:
                 break
         return found - {""}
 
+    def search(self, artist: str, title: str = "") -> list[Found]:
+        """The first tracks Spotify answers for an artist, and a title."""
+        words = {"track": title, "artist": artist}
+        query = " ".join(
+            f'{field}:"{said.replace(chr(34), " ")}"'
+            for field, said in words.items()
+            if said
+        )
+        # 10 is the most it gives at once.
+        asked = urlencode({"q": query, "type": "track", "limit": 10})
+        page = self._call("GET", f"/search?{asked}").get("tracks") or {}
+        return [_found(item) for item in page.get("items") or () if item]
+
     def write(self, uris: list[str], new: bool = False) -> str:
         """Put the tracks in the playlist of the radio, and nowhere else. Return its address."""
         playlist = None if new else self.kept.get("playlist")
@@ -178,6 +204,19 @@ class Spotify:
         2026-12-30, at the creation as with a later change. Only its app is sure to.
         """
         return self._call("GET", f"/playlists/{self.kept['playlist']}")["public"]
+
+
+def _found(item: dict[str, Any]) -> Found:
+    album = item.get("album") or {}
+    year = (album.get("release_date") or "")[:4]
+    return Found(
+        item["uri"],
+        item["name"],
+        tuple((a.get("id") or "", a.get("name") or "") for a in item["artists"]),
+        album.get("name") or "",
+        int(year) if year.isdigit() else None,
+        round(item["duration_ms"] / 1000),
+    )
 
 
 def _json(answer: bytes) -> dict[str, Any]:

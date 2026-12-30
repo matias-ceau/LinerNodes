@@ -70,6 +70,11 @@ class Track:
         return self.heard >= KNOWN
 
     @property
+    def new(self) -> bool:
+        """Neither owned nor ever heard."""
+        return not self.owned and not self.heard
+
+    @property
     def song(self) -> tuple[str, str]:
         """The same for every version of a title by one artist."""
         return normalize_name(self.artist), normalize_title(self.title)

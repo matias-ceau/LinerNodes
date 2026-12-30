@@ -291,6 +291,7 @@ linernodes radio play --genre jazz --explore 70 # more of what you never heard (
 linernodes radio plan --tracks 20    # what it would play, and why; plays nothing
 linernodes radio playlist ~/music/radio.m3u     # the same as a playlist, for a phone
 linernodes radio spotify             # write a Spotify playlist, among all you heard there
+linernodes radio spotify --discover 50  # more of what you never heard at all (default 25)
 linernodes radio plan --spotify      # the same choices, written nowhere
 linernodes radio now                 # what is known of the current track
 linernodes radio like                # hear it more often

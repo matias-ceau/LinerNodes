@@ -11,6 +11,7 @@ from linernodes.history import HistoryStore
 from linernodes.knowledge_graph.graph_db import GraphData, KnowledgeGraphDB
 from linernodes.knowledge_graph.lookups import LookupStore
 from linernodes.knowledge_graph.musicbrainz_credits import release_graph
+from linernodes.radio.locate import Locator
 from linernodes.radio.shelf import Shelf
 from linernodes.radio.spotify import SCOPES, Spotify, SpotifyError
 from linernodes.radio.spotify_shelf import SpotifyShelf
@@ -140,6 +141,7 @@ class FakeSpotify:
         self.playlists: dict[str, list[str]] = {}
         self.liked: list[str] = []
         self.refuse: dict[str, tuple[int, dict]] = {}
+        self.catalogue: dict[str, list[dict]] = {}  # what a search gives
         self.tokens = 0
         self.public = True  # whatever was asked, as the real one
 
@@ -171,6 +173,10 @@ class FakeSpotify:
             return 200, json.dumps(
                 {"items": page, "next": "x" if more else None}
             ).encode()
+        if path.startswith("/v1/search"):
+            wanted = parse_qs(urlsplit(path).query)["q"][0]
+            found = self.catalogue.get(wanted, [])
+            return 200, json.dumps({"tracks": {"items": found}}).encode()
         if path == "/v1/me/playlists":
             name = f"list{len(self.playlists)}"
             self.playlists[name] = []
@@ -326,3 +332,135 @@ def test_login_command(isolated_home):
     said = run("login", "--client-id", "my-app")
     assert said.startswith("https://accounts.spotify.com/authorize?client_id=my-app")
     assert "not the address" in run("login", "hello", code=1)
+
+
+# --- Music never heard
+
+
+def item(number: int, title: str, artist: str, seconds: int = 200, page="p") -> dict:
+    return {
+        "uri": uri(number),
+        "name": title,
+        "artists": [{"id": page, "name": artist}],
+        "album": {"name": "On Spotify", "release_date": "1964-05"},
+        "duration_ms": seconds * 1000,
+    }
+
+
+ELVIN, PAGE = person("Elvin", mbid(800)), "e" * 22
+
+
+@pytest.fixture
+def unheard(listened):
+    """Release 9 has tracks never heard, one with Elvin, who was never heard himself."""
+    ron = [credit("instrument", RON, "cello"), credit("instrument", ELVIN, "drums")]
+    found = answer(9, "Elsewhere", [], ron, ron, ron, [], [], [], [])
+    guest = person("Guest Star", mbid(700))
+    pal = person("Pal", mbid(701))
+    titles = (
+        "Heard 1", "Heard 2", "New One", "Heard 2 (Remastered)", "Unmatched",
+        "[silence]", "Guest Star Interview", "Too Short",
+    )  # fmt: skip
+    for number, one in enumerate(found["media"][0]["tracks"], 1):
+        one["recording"] |= {
+            "id": mbid(900 + number),
+            "title": titles[number - 1],
+            "length": 30_000 if number == 8 else 200_000,
+            "artist-credit": [
+                {"name": "Guest Star", "artist": guest, "joinphrase": " feat. "},
+                {"name": "Pal", "artist": pal},
+            ],
+        }
+    page = {"url": {"resource": f"https://open.spotify.com/artist/{PAGE}"}}
+    with LookupStore() as lookups:
+        lookups.put("musicbrainz", "release", mbid(9), json.dumps(found).encode(), "u")
+        for who, more in ((ELVIN, [page]), (person("Unknown", mbid(801)), [])):
+            said = json.dumps({**who, "relations": more}).encode()
+            lookups.put("musicbrainz", "artist", who["id"], said, "u")
+    graph = GraphData()
+    for number, artist, album, _, _, tracks in RECORDS:
+        release_graph(
+            mbid(number), answer(number, album, *tracks, artist=artist), graph
+        )
+    release_graph(mbid(9), found, graph)
+    db = KnowledgeGraphDB(LinerDatabase().db_path)
+    db.replace_origin("musicbrainz", graph)
+    db.close()
+
+
+def new_shelf() -> SpotifyShelf:
+    with HistoryStore() as history, LookupStore() as lookups:
+        return SpotifyShelf(LinerDatabase(), history, lookups, MUSIC, unheard=True)
+
+
+def test_only_what_was_never_heard_is_new(unheard):
+    shelf = new_shelf()
+    # "Heard 1" is another recording than the live one heard: the title tells.
+    assert {(t.artist, t.title) for t in shelf.tracks if t.new} == {
+        ("Guest Star feat. Pal", "Heard 1"),
+        ("Guest Star feat. Pal", "New One"),
+        ("Elvin", ""),
+    }
+    assert not any(t.new for t in spotify_shelf().tracks)
+    assert shelf.about(track(shelf, "New One"))[0] == "Never heard."
+    elvin = next(t for t in shelf.tracks if t.artist == "Elvin")
+    assert shelf.about(elvin) == ["Never heard, nor anything else by them."]
+    said = "Elvin, who plays drums on the one before, leads here."
+    links = {link.through: link for link in shelf.links(track(shelf, "Heard 2"))}
+    link = links["artist:" + mbid(800)]
+    assert elvin in link.tracks
+    assert shelf.why(link, track(shelf, "Heard 2"), elvin) == said
+
+
+@pytest.mark.parametrize(
+    ("found", "right"),
+    [
+        (item(50, "New One - 2009 Remaster", "Guest Star", 205), True),
+        (item(50, "New One", "Guest Star", 240), False),
+        (item(50, "New One (Live)", "Guest Star"), False),
+        (item(50, "New One", "A Tribute Band"), False),
+        (item(2, "New One", "Guest Star"), False),  # heard
+        (item(77, "New One", "Guest Star"), False),  # liked
+    ],
+)
+def test_a_track_is_the_same_on_spotify_or_is_not_given(unheard, web, found, right):
+    shelf = new_shelf()
+    web.catalogue['track:"New One" artist:"Guest Star"'] = [found]
+    one = track(shelf, "New One")
+    assert Locator(log_in(web), shelf, {uri(77)})(one) is right
+    assert one.uri == (uri(50) if right else "")
+
+
+def test_an_artist_is_told_from_a_namesake(unheard, web):
+    shelf = new_shelf()
+    web.catalogue['artist:"Elvin"'] = [
+        item(60, "By Another", "Elvin", page="x" * 22),
+        item(61, "Too Long", "Elvin", 1200, PAGE),
+        item(62, "Three Card Molly", "Elvin", 300, PAGE),
+    ]
+    elvin = next(t for t in shelf.tracks if t.artist == "Elvin")
+    assert Locator(log_in(web), shelf, ())(elvin)
+    assert (elvin.uri, elvin.recording) == (uri(62), uri(62))
+    assert (elvin.title, elvin.year, elvin.seconds) == ("Three Card Molly", 1964, 300)
+
+
+def test_the_playlist_holds_music_never_heard(unheard, account):
+    found = item(50, "New One", "Guest Star")
+    account.catalogue['track:"New One" artist:"Guest Star"'] = [found]
+    asked = ("--tracks", 2, "--from", "Heard 2", "--seed", 1)
+    # "Heard 2" is followed by another artist: Elvin is not on Spotify here.
+    said = run("spotify", *asked, "--discover", 100)
+    assert "2 tracks" in said and "Never heard" not in said
+    account.catalogue['artist:"Elvin"'] = [item(62, "Molly", "Elvin", page=PAGE)]
+    said = run("spotify", *asked, "--discover", 100)
+    assert "Never heard, nor anything else by them." in said
+    assert account.playlists["list0"] == [uri(2), uri(62)]
+    with RadioStore() as store:
+        assert uri(62) in store.last_given()
+    # It was given: it is not found again.
+    assert "Never heard" not in run("spotify", *asked, "--discover", 100)
+
+
+def test_without_discovery_nothing_is_searched(unheard, account):
+    run("spotify", "--discover", 0)
+    assert not any(path.startswith("/v1/search") for _, path, _ in account.asked)
