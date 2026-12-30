@@ -18,7 +18,7 @@ from .shelf import Shelf
 
 # How much there is to tell of a link.
 _WORTH = {"tune": 3, "tie": 3, "musician": 3, "writer": 2, "label": 2}
-ALBUM, ARTIST = 6000, 3000  # characters of each article
+SONG, ALBUM, ARTIST = 4000, 6000, 3000  # characters of each article
 LONGEST = 110_000  # bytes of a prompt: Linux takes 128 KiB in one argument
 TOO_LONG = 900  # characters: a minute of talk
 LOUDNESS = "loudnorm=I=-14:TP=-1.5:LRA=11,adelay=400,apad=pad_dur=0.5"
@@ -36,29 +36,55 @@ class Piece:
     text: str
 
 
-def places(choices: Sequence[Choice], every: int) -> list[int]:
+def places(
+    choices: Sequence[Choice],
+    every: int,
+    worth: Callable[[Choice], int] = lambda choice: _worth(choice),
+) -> list[int]:
     """Before which tracks to speak: the first, then where there is something to tell."""
     found = [0] if choices else []
     while found:
         near = range(found[-1] + max(1, every - 1), found[-1] + every + 2)
-        some = [n for n in near if n < len(choices)]
+        some = [n for n in near if n < len(choices) and not _goes_on(choices, n)]
         if not some:
             break
         ideal = found[-1] + every
-        found.append(max(some, key=lambda n: (_worth(choices[n]), -abs(n - ideal))))
+        found.append(max(some, key=lambda n: (worth(choices[n]), -abs(n - ideal))))
     return found
+
+
+def _goes_on(choices: Sequence[Choice], place: int) -> bool:
+    """Whether a track is the second part of the one before: "Echoes - Part 2"."""
+    one, two = (choices[n].track for n in (place - 1, place))
+    names = [
+        t.title.partition(" - ")[0].partition(",")[0].casefold() for t in (one, two)
+    ]
+    parts = [re.search(r"\b(?:part|pt)\b", t.title, re.IGNORECASE) for t in (one, two)]
+    return one.artist == two.artist and names[0] == names[1] and all(parts)
 
 
 def _worth(choice: Choice) -> int:
     return _WORTH.get(choice.kind, 0) + choice.surprise + (not choice.track.heard)
 
 
+def told(shelf: Shelf, story: Callable[[str], str]) -> Callable[[Choice], int]:
+    """How much there is to tell of a choice, its articles counted."""
+
+    def worth(choice: Choice) -> int:
+        album, artists = _ids(shelf, choice)
+        song = shelf.songs.get(choice.track.path, "")
+        said = (song and story(song), album and story(album), *map(story, artists))
+        return _worth(choice) + sum(map(bool, said)) + bool(said[0])
+
+    return worth
+
+
 def subjects(shelf: Shelf, choices: Iterable[Choice]) -> set[str]:
-    """The MusicBrainz IDs of what is presented."""
+    """The IDs of what is presented, at MusicBrainz or Wikidata."""
     found = set()
     for choice in choices:
         album, artists = _ids(shelf, choice)
-        found |= {album, *artists}
+        found |= {album, *artists, shelf.songs.get(choice.track.path, "")}
     return found - {""}
 
 
@@ -80,6 +106,7 @@ def material(
         choice = choices[place]
         since = where[turn - 1] if turn else 0
         album, artists = _ids(shelf, choice)
+        song = shelf.songs.get(choice.track.path)
         found.append(
             {
                 "place": place,
@@ -88,6 +115,7 @@ def material(
                     **_facts(shelf, choice),
                     "link_with_the_one_before": choice.why if place else "",
                     "a_surprise_outside_of_their_habits": choice.surprise,
+                    "about_the_track": story(song)[:SONG] if song else "",
                     "about_the_album": story(album)[:ALBUM] if album else "",
                     "about_the_artist": "\n".join(map(story, artists))[:ARTIST],
                 },
@@ -278,7 +306,8 @@ holds no story, stay with the credits and the link, and be brief.
 - Speak to the listener in the polite form when the language has one ("vous" in French).
 - Vary the way the pieces begin and end. No flattery, no "did you know", no exclamation.
 - Plain spoken sentences: no list, no quotation of a rating, no symbol, no markup, no emoji.
-- Titles and names stay in their own language.
+- Titles and names stay in their own language. Leave out what a shop adds to a title: \
+remastered, version, mix, the year of a reissue, a list of guests.
 - Do not tell again what the host SAID BEFORE.
 - Follow the ADVICE of the listener, as long as it does not go against these rules.
 

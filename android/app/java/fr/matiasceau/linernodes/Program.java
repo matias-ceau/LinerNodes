@@ -3,24 +3,41 @@ package fr.matiasceau.linernodes;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** The tracks of the playlist, and what the host says before some of them. */
+/** The tracks of the playlists with a host, and what they say before some of them. */
 final class Program {
     static final class Track {
-        String id, uri, title, artist, after, afterTitle, voice;
+        String id, uri, title, artist, after, afterTitle, voice, playlist;
+    }
+
+    static final class Playlist {
+        final String name, address; // on Spotify
+
+        Playlist(String name, String address) {
+            this.name = name;
+            this.address = address;
+        }
     }
 
     final long madeAt;
-    final String playlist; // its address on Spotify
+    final List<Playlist> playlists = new ArrayList<>(); // the last one made comes first
     final List<Track> tracks = new ArrayList<>();
 
     Program(String text) throws JSONException {
         JSONObject said = new JSONObject(text);
         madeAt = said.getLong("made_at");
-        playlist = text(said, "playlist");
+        JSONArray lists = said.optJSONArray("playlists");
+        for (int i = 0; lists != null && i < lists.length(); i++) {
+            JSONObject one = lists.getJSONObject(i);
+            String address = one.getString("address");
+            if (address.startsWith("https://open.spotify.com/")) {
+                playlists.add(new Playlist(one.getString("name"), address));
+            }
+        }
         JSONArray found = said.getJSONArray("tracks");
         for (int i = 0; i < found.length(); i++) {
             JSONObject one = found.getJSONObject(i);
@@ -32,6 +49,7 @@ final class Program {
             track.after = text(one, "after");
             track.afterTitle = text(one, "after_title");
             track.voice = text(one, "voice");
+            track.playlist = text(one, "playlist");
             if (track.voice != null && !track.voice.matches("[0-9a-f]{16}\\.mp3")) {
                 throw new JSONException("not the name of a voice");
             }
@@ -44,19 +62,27 @@ final class Program {
     }
 
     /** Spotify may play another copy of a track than the one asked for: then the names tell. */
-    Track find(String uri, String title, String artist) {
+    Track find(String uri, String title, String artist, String uriBefore, String titleBefore) {
+        Track found = null;
         for (Track track : tracks) {
-            if (uri != null && uri.equals(track.uri)) return track;
+            if (uri == null || !uri.equals(track.uri)) continue;
+            // In two playlists, the one before tells which of them plays.
+            if (holds(track, uriBefore, titleBefore) && track.after != null) return track;
+            if (found == null) found = track;
         }
+        if (found != null) return found;
         for (Track track : tracks) {
-            if (same(title, track.title) && alike(artist, track.artist)) return track;
+            if (!same(title, track.title) || !alike(artist, track.artist)) continue;
+            if (holds(track, uriBefore, titleBefore) && track.after != null) return track;
+            if (found == null) found = track;
         }
-        return null;
+        return found;
     }
 
     /** The title before which the host speaks next, or nothing. */
     String next(Track now) {
         for (Track track : tracks.subList(tracks.indexOf(now) + 1, tracks.size())) {
+            if (now != null && !Objects.equals(now.playlist, track.playlist)) break;
             if (track.voice != null) return track.title;
         }
         return "";

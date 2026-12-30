@@ -336,6 +336,11 @@ linernodes config set host language English
 linernodes config set host voice "en-US-Harper:MAI-Voice-2.1-Flash"
 ```
 
+```bash
+linernodes radio present 'https://open.spotify.com/playlist/...'   # the host, on a playlist you made
+linernodes radio present 'https://open.spotify.com/playlist/...' --stop
+```
+
 `radio spotify --host` does the same between the tracks of Spotify on an Android phone: a small
 app pauses Spotify, plays the piece, and lets Spotify go on. Spotify's developer policy does not
 want its music mixed with other sounds: it is up to you.

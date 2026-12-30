@@ -16,16 +16,15 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import java.text.DateFormat;
-import java.util.Date;
 import java.util.List;
 
 /** The two ways to listen: Spotify with its host, or the radio's own files. */
 public final class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private TextView state;
-    private Button onOff, tryIt, allow, app, spotify;
-    private LinearLayout radios;
+    private Button onOff, tryIt, allow, app;
+    private LinearLayout spotify, radios;
+    private Program listed;
     private List<Radio> shown;
 
     @Override
@@ -57,9 +56,8 @@ public final class MainActivity extends Activity {
         app.setOnClickListener(v -> startActivity(new Intent(
                 Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 Uri.fromParts("package", getPackageName(), null))));
-        spotify = new Button(this);
-        spotify.setText("Ouvrir la playlist dans Spotify");
-        spotify.setOnClickListener(v -> openSpotify());
+        spotify = new LinearLayout(this);
+        spotify.setOrientation(LinearLayout.VERTICAL);
         radios = new LinearLayout(this);
         radios.setOrientation(LinearLayout.VERTICAL);
         all.addView(spotify);
@@ -116,16 +114,39 @@ public final class MainActivity extends Activity {
         refresh();
     }
 
-    private void openSpotify() {
-        Program program = HostService.program;
-        if (program == null || program.playlist == null) return;
+    private void open(Program.Playlist playlist) {
         if (!HostService.running) start(""); // or nobody would speak
-        Intent open = new Intent(Intent.ACTION_VIEW, Uri.parse(program.playlist));
+        Intent open = new Intent(Intent.ACTION_VIEW, Uri.parse(playlist.address));
         try {
             startActivity(new Intent(open).setPackage(HostService.SPOTIFY));
         } catch (ActivityNotFoundException absent) {
             startActivity(open);
         }
+    }
+
+    private void list(Program program) {
+        listed = program;
+        spotify.removeAllViews();
+        if (program == null || program.playlists.isEmpty()) return;
+        TextView head = new TextView(this);
+        head.setTextSize(18);
+        head.setText("Dans Spotify, avec l'animateur :");
+        spotify.addView(head);
+        for (Program.Playlist playlist : program.playlists) {
+            int tracks = 0, voices = 0;
+            for (Program.Track track : program.tracks) {
+                if (!playlist.address.equals(track.playlist)) continue;
+                tracks++;
+                if (track.voice != null) voices++;
+            }
+            Button one = new Button(this);
+            one.setText("▶ " + playlist.name + "\n" + tracks + " titres"
+                    + (voices > 0 ? ", " + voices + " interventions" : ""));
+            one.setAllCaps(false);
+            one.setOnClickListener(v -> open(playlist));
+            spotify.addView(one);
+        }
+        spotify.setPadding(0, 0, 0, state.getPaddingBottom());
     }
 
     private void play(Radio radio) {
@@ -173,16 +194,8 @@ public final class MainActivity extends Activity {
         } else if (!HostService.running) {
             text.append("L'animateur est arrêté.");
         } else {
-            text.append("L'animateur est prêt. Lancez la playlist « LinerNodes radio » dans "
-                    + "Spotify, dans l'ordre : il parlera entre les morceaux.");
-            if (program != null) {
-                int voices = 0;
-                for (Program.Track track : program.tracks) if (track.voice != null) voices++;
-                text.append("\n\nProgramme du ").append(DateFormat.getDateTimeInstance(
-                        DateFormat.MEDIUM, DateFormat.SHORT).format(new Date(program.madeAt * 1000)))
-                        .append(" : ").append(program.tracks.size()).append(" titres, ")
-                        .append(voices).append(" interventions.");
-            }
+            text.append("L'animateur est prêt. Lancez une de ces playlists dans Spotify, "
+                    + "sans lecture aléatoire : il parlera entre les morceaux.");
             if (!HostService.next.isEmpty()) {
                 text.append("\n\nIl parlera avant « ").append(HostService.next).append(" ».");
             }
@@ -195,8 +208,7 @@ public final class MainActivity extends Activity {
             if (!HostService.status.isEmpty()) text.append("\n\n").append(HostService.status);
         }
         state.setText(text);
-        spotify.setVisibility(program != null && program.playlist != null
-                && !program.playlist.isEmpty() ? View.VISIBLE : View.GONE);
+        if (program != listed) list(program);
         if (PlayerService.radios != shown) list(PlayerService.radios);
         onOff.setText(HostService.running ? "Arrêter" : "Démarrer");
         onOff.setEnabled(linked);

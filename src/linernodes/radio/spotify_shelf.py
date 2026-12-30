@@ -71,6 +71,7 @@ class SpotifyShelf(Shelf):
         ]
         self.longest = longest
         self.spotify_ids: dict[str, str] = {}  # artist -> their page
+        self._heard_names: set[str] = set()
         self.uris = {one.uri for one in heard}
         if unheard and lookups:
             self._read_unheard(history, lookups)

@@ -7,6 +7,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import secrets
 import time
 from collections.abc import Callable
@@ -25,6 +26,10 @@ ABOUT = "Written by the radio of LinerNodes, replaced each time."
 AT_ONCE = 100  # tracks Spotify takes in one request
 LIKES = 1000
 LOG_IN = "run `linernodes radio login`"
+
+_PLAYLIST = re.compile(
+    r"(?:https://open\.spotify\.com/(?:intl-\w+/)?playlist/|spotify:playlist:)?(\w{22})(?:\?.*)?"
+)
 
 Send = Callable[[str, str, str, dict[str, str], bytes | None], tuple[int, bytes]]
 
@@ -196,6 +201,25 @@ class Spotify:
             method = "POST" if start else "PUT"  # the first replaces, the others add
             self._call(method, items, {"uris": uris[start : start + AT_ONCE]})
         return f"https://open.spotify.com/playlist/{playlist}"
+
+    def playlist(self, place: str) -> tuple[str, str, list[Found]]:
+        """The name, address and tracks of a playlist, from its link."""
+        asked = _PLAYLIST.fullmatch(place.strip())
+        if not asked:
+            raise SpotifyError("this is not the link of a Spotify playlist")
+        path = f"/playlists/{asked[1]}"
+        name, tracks, offset = self._call("GET", path).get("name") or "", [], 0
+        while True:
+            page = self._call("GET", f"{path}/items?limit=50&offset={offset}")
+            for item in page.get("items") or ():
+                one = item.get("item") or item.get("track") or {}
+                # Neither a podcast, nor a file of the owner, nor a track taken away.
+                if one.get("type") == "track" and one.get("id") and one.get("artists"):
+                    tracks.append(_found(one))
+            if not page.get("next"):
+                break
+            offset += 50
+        return name, f"https://open.spotify.com/playlist/{asked[1]}", tracks
 
     def is_public(self) -> bool:
         """Whether anyone with the link can open the playlist of the radio.

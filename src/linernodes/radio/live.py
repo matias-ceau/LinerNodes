@@ -23,6 +23,7 @@ from ..backend.database.database import default_db_path
 from .chooser import Choice
 from .local import Item, Local
 from .playlist import Spoken
+from .spotify import NAME
 
 PROGRAM, APP = "program.json", "linernodes.apk"
 SAYS = ("like", "ban")
@@ -49,9 +50,13 @@ def save(
     texts: Mapping[int, str],
     made_at: int,
     playlist: str = "",  # its address on Spotify
+    name: str = "",
 ) -> None:
-    """Write the program, then take away the voices of the one before."""
-    tracks = []
+    """Write what the host says in a playlist, beside the other playlists they present.
+
+    Without choices, the host leaves it. The voices of no playlist are taken away.
+    """
+    tracks: list[dict[str, Any]] = []
     for number, choice in enumerate(choices):
         track, piece = choice.track, spoken.get(number)
         before = choices[number - 1].track if number else None
@@ -66,11 +71,21 @@ def save(
                 "after_title": before.title if before else None,
                 "voice": Path(piece.file).name if piece else None,
                 "text": texts.get(number),
+                "playlist": playlist,
             }
         )
     folder.mkdir(parents=True, exist_ok=True)
     new = folder / f".{PROGRAM}.new"
-    program = {"made_at": made_at, "playlist": playlist, "tracks": tracks}
+    old_ones, others = _others(folder, playlist)
+    playlists = [{"name": name, "address": playlist}] if tracks else []
+    playlists += old_ones
+    tracks += others
+    program = {
+        "made_at": made_at,
+        "playlist": playlists[0]["address"] if playlists else "",  # the last one made
+        "playlists": playlists,
+        "tracks": tracks,
+    }
     new.write_text(json.dumps(program, ensure_ascii=False), encoding="utf-8")
     new.replace(folder / PROGRAM)
     kept = {t["voice"] for t in tracks}
@@ -166,11 +181,15 @@ def server(
             local = place.startswith(("127.0.0.1", "localhost"))
             address = f"{'http' if local else 'https'}://{place}"
             link = f"linernodes://open?server={quote(address, safe='')}"
-            spotify = ""
+            playlists = []
             with suppress(OSError, ValueError):
-                spotify = _program(folder).get("playlist") or ""
-            if spotify:
-                spotify = f'<a href="{html.escape(spotify)}">Ouvrir dans Spotify</a>'
+                playlists = _playlists(_program(folder))
+            spotify = "".join(
+                f'<a href="{html.escape(one["address"])}">'
+                f"{html.escape(one['name'] or 'Ouvrir')} (Spotify)</a>"
+                for one in playlists
+                if one["address"]
+            )
             page = _PAGE.format(app=APP, link=html.escape(link), spotify=spotify)
             return page.encode()
 
@@ -218,6 +237,28 @@ def server(
     return ThreadingHTTPServer(("127.0.0.1", port), Handler)
 
 
+def _playlists(program: dict[str, Any]) -> list[dict[str, str]]:
+    # A program written before there could be several names one only.
+    old = {"name": NAME, "address": program.get("playlist") or ""}
+    return program.get("playlists", [old])
+
+
+def _others(
+    folder: Path, playlist: str
+) -> tuple[list[dict[str, str]], list[dict[str, Any]]]:
+    """The playlists but this one, and their tracks."""
+    try:
+        program = _program(folder)
+    except (OSError, ValueError):
+        return [], []
+    alone = program.get("playlist") or ""
+    tracks = [{"playlist": alone, **track} for track in program["tracks"]]
+    return (
+        [one for one in _playlists(program) if one["address"] != playlist],
+        [track for track in tracks if track["playlist"] != playlist],
+    )
+
+
 def _program(folder: Path) -> dict[str, Any]:
     return json.loads((folder / PROGRAM).read_text(encoding="utf-8"))
 
@@ -230,7 +271,7 @@ border:1px solid;border-radius:.75rem;text-align:center;font-weight:600}}</style
 <h1>L'animateur de la radio</h1>
 <p>1. Installer l'app sur ce téléphone.</p><a href="/{app}">Télécharger l'app</a>
 <p>2. La relier à cette radio.</p><a href="{link}">Ouvrir l'app</a>
-<p>3. Dans l'app, autoriser l'accès au lecteur du téléphone, puis lancer la playlist dans
-Spotify.</p>{spotify}
+<p>3. Dans l'app, autoriser l'accès au lecteur du téléphone, puis lancer une playlist dans
+Spotify, dans l'ordre.</p>{spotify}
 <p>L'app joue aussi, elle-même, les radios faites de vos propres fichiers.</p>
 """

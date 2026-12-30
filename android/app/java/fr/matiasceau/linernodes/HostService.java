@@ -244,7 +244,7 @@ public final class HostService extends Service {
 
     private Program.Track current() {
         Program known = program;
-        return known == null || uri == null ? null : known.find(uri, title, artist);
+        return known == null || uri == null ? null : known.find(uri, title, artist, uriBefore, titleBefore);
     }
 
     private void present() {

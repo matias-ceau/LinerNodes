@@ -24,9 +24,10 @@ from ..backend.database.database import LinerDatabase
 from ..config.config_manager import ConfigManager
 from ..history import HistoryStore
 from ..history.store import default_history_path
+from ..knowledge_graph import wikidata
 from ..knowledge_graph.lookups import LookupStore, default_lookups_path
 from ..knowledge_graph.polite_client import PoliteClient, ServiceError
-from ..radio import live, sound, stories
+from ..radio import live, picked, sound, stories
 from ..radio.chooser import Choice, Chooser, NothingToPlay
 from ..radio.host import (
     HostError,
@@ -35,6 +36,7 @@ from ..radio.host import (
     places,
     record,
     subjects,
+    told,
     write,
 )
 from ..radio.local import Item, Local
@@ -44,7 +46,7 @@ from ..radio.openrouter import OpenRouter, OpenRouterError, find_key
 from ..radio.player import Radio, connect
 from ..radio.playlist import Spoken, check_owned, write_playlist
 from ..radio.shelf import Shelf, Track
-from ..radio.spotify import Spotify
+from ..radio.spotify import NAME, Spotify
 from ..radio.spotify_shelf import SpotifyShelf
 from ..radio.store import Advice, Opinion, RadioStore
 from ..radio.taste import Taste, kind_of, votes
@@ -77,7 +79,9 @@ def _shelf(longest: int = 15) -> Shelf:
     )
 
 
-def _spotify_shelf(longest: int, unheard: bool = False) -> SpotifyShelf:
+def _spotify_shelf(
+    longest: int, unheard: bool = False, made: type[SpotifyShelf] = SpotifyShelf
+) -> SpotifyShelf:
     library, path = LinerDatabase(), default_history_path()
     if not path.exists():
         raise click.ClickException("No listen is known yet: linernodes sync")
@@ -87,9 +91,7 @@ def _spotify_shelf(longest: int, unheard: bool = False) -> SpotifyShelf:
         LookupStore(kept, create=False) if kept.exists() else nullcontext() as lookups,
     ):
         for music in _folders():
-            shelf = SpotifyShelf(
-                library, history, lookups, music, longest * 60, unheard
-            )
+            shelf = made(library, history, lookups, music, longest * 60, unheard)
             if any(track.owned for track in shelf.tracks):
                 break
     if not shelf.tracks:
@@ -449,6 +451,7 @@ def _present(
     folder: Path,
     playlist: str,
     every: int,
+    stories_first: bool = False,  # to speak where there is the most to tell
 ) -> tuple[dict[int, Spoken], list[dict[str, str]]]:
     """What the host says, by the number of the track it comes before.
 
@@ -485,11 +488,16 @@ def _present(
             return text
 
         where = places(choices, every)
-        _ask_stories(shelf, [choices[n] for n in where], config)
+        some = choices if stories_first else [choices[n] for n in where]
+        _ask_stories(shelf, some, config)
         with LookupStore(default_lookups_path()) as lookups:
-            given = material(
-                shelf, choices, where, lambda mbid: stories.text(lookups, mbid)
-            )
+
+            def story(mbid: str) -> str:
+                return stories.text(lookups, mbid)
+
+            if stories_first:
+                where = places(choices, every, told(shelf, story))
+            given = material(shelf, choices, where, story)
         advice = [a.name for a in store.advice(now) if a.kind == "host"]
         pieces = write(
             writer,
@@ -538,11 +546,13 @@ def _ask_stories(shelf: Shelf, choices: list[Choice], config: ConfigManager) -> 
     contact = config.get("services", "contact") or config.get("listenbrainz", "contact")
     try:
         with LookupStore() as lookups:
-            stories.ask(
-                lookups,
-                subjects(shelf, choices),
-                lambda place: PoliteClient(place, contact, 0.5, attempts=3),
-            )
+            for kind in stories.KINDS:
+                stories.ask(
+                    lookups,
+                    subjects(shelf, choices),
+                    lambda place: PoliteClient(place, contact, 0.5, attempts=3),
+                    kind,
+                )
     except ServiceError as error:
         click.echo(f"No new story: {error}", err=True)
 
@@ -628,7 +638,8 @@ def radio_spotify(
                 else ({}, [])
             )
             texts = dict(zip(pieces, (one["text"] for one in said), strict=True))
-            live.save(folder, choices, pieces, texts, int(time.time()), address)
+            now = int(time.time())
+            live.save(folder, choices, pieces, texts, now, address, NAME)
             _print_said(said, as_json)
             last = f"{len(choices)} tracks: {address}"
             _print(shelf, choices, as_json, last, playlist=address, host=said)
@@ -856,6 +867,57 @@ def radio_taste(as_json: bool) -> None:
                 click.echo(f"Learned, {kind} {word}: {names}")
     if not said and not any(learned.values()):
         click.echo("Nothing yet: linernodes radio like, ban or advise")
+
+
+@radio.command("present")
+@click.argument("playlist")
+@click.option(
+    "--every",
+    default=3,
+    show_default=True,
+    type=click.IntRange(2),
+    help="How many tracks between two words of the host, about.",
+)
+@click.option("--stop", is_flag=True, help="The host leaves this playlist.")
+@_json
+def radio_present(playlist: str, every: int, stop: bool, as_json: bool) -> None:
+    """Put the host on a playlist you made on Spotify, given by its link.
+
+    The playlist itself is not changed. The app of the phone lets the host speak when it
+    is played in its order, beside the other playlists they present.
+    """
+    with _clear_errors():
+        name, address, found = Spotify().playlist(playlist)
+        folder, now = live.default_folder(), int(time.time())
+        if stop:
+            live.save(folder, [], {}, {}, now, address)
+            click.echo(f"The host left {name}.")
+            return
+        if not found:
+            raise click.ClickException("This playlist holds no track.")
+        config = ConfigManager()
+        contact = config.get("services", "contact") or config.get(
+            "listenbrainz", "contact"
+        )
+        with (
+            LookupStore() as lookups,
+            closing(PoliteClient(wikidata.HOST, contact)) as client,
+        ):
+            known = picked.identify(lookups, found, client)
+        shelf = _spotify_shelf(24 * 60, made=picked.PickedShelf)
+        choices = picked.choices(shelf, found, known)
+        with RadioStore() as store:
+            pieces, said = _present(
+                shelf, choices, store, folder / "voices", name, every, True
+            )
+            if not pieces:
+                raise click.ClickException("The host said nothing: nothing changed.")
+            _remember(store, choices)
+        texts = dict(zip(pieces, (one["text"] for one in said), strict=True))
+        live.save(folder, choices, pieces, texts, now, address, name)
+        _print_said(said, as_json)
+        last = f"{len(said)} pieces for {len(choices)} tracks: {address}"
+        _print(shelf, choices, as_json, last, playlist=address, host=said)
 
 
 @radio.command("serve")

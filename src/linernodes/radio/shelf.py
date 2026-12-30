@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import re
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from os import fsdecode
@@ -150,6 +150,7 @@ class Shelf:
                 "SELECT recording_msid, track_id FROM listen_tracks"
             ):
                 matched[track].append(msid)
+        self.songs: dict[str, str] = {}  # path -> its own item on Wikidata, if known
         self.listens = listens = _listens(history)
         self.genres = genres
         self.by_msid: dict[str, Track] = {}
@@ -230,6 +231,11 @@ class Shelf:
         tunes = {tune for tune, on in graph.tunes.get(album, {}).items() if place in on}
         writers = frozenset().union(*(graph.writers.get(t, set()) for t in tunes))
         return players, frozenset(tunes), writers
+
+    def add(self, tracks: Iterable[Track]) -> None:
+        """Tracks from elsewhere, so that the links lead to them too."""
+        self.tracks = [*self.tracks, *tracks]
+        self._index()
 
     def _index(self) -> None:
         self.on_tune: dict[str, list[Track]] = defaultdict(list)
