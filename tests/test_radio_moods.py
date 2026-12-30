@@ -19,9 +19,8 @@ def analysis(level: float) -> tuple[dict, dict]:
     """What AcousticBrainz says of a recording as lively as `level`, from 0 to 1."""
     calm = 1 - level
     said = {
-        "mood_aggressive": {"aggressive": level, "not_aggressive": calm},
+        "mood_happy": {"happy": level, "not_happy": calm},
         "mood_party": {"party": level, "not_party": calm},
-        "danceability": {"danceable": level, "not_danceable": calm},
         "mood_relaxed": {"relaxed": calm, "not_relaxed": level},
         "mood_acoustic": {"acoustic": calm, "not_acoustic": level},
         "mood_sad": {"sad": calm, "not_sad": level},

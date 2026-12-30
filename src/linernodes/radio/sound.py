@@ -26,11 +26,12 @@ _LOW = (
     "rhythm.onset_rate",
     "rhythm.bpm",
 )  # the replay gain comes with every answer
-# Each is wrong at times. Together they hold. The sign says which end is lively.
+# Each is wrong at times. Together they hold. The sign says which end is lively. Left out:
+# the replay gain, "aggressive" and "danceable", which take the quieter mastering of old
+# records for calm.
 _MOODS = (
-    ("mood_aggressive", "aggressive", 1),
     ("mood_party", "party", 1),
-    ("danceability", "danceable", 1),
+    ("mood_happy", "happy", 1),
     ("mood_relaxed", "relaxed", -1),
     ("mood_acoustic", "acoustic", -1),
     ("mood_sad", "sad", -1),
@@ -109,7 +110,6 @@ def _kept(high: Any, low: Any) -> dict[str, Any] | None:
 
 def _signs(said: dict[str, Any]) -> list[float]:
     return [
-        -float(said["replay_gain"]),
         float(said["lowlevel"]["average_loudness"]),
         float(said["rhythm"]["onset_rate"]),
         *(sign * float(said["moods"][mood][value]) for mood, value, sign in _MOODS),
