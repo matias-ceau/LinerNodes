@@ -19,6 +19,8 @@ from ..config.config_manager import ConfigManager
 from ..history import HistoryStore
 from ..history.store import default_history_path
 from ..knowledge_graph.lookups import LookupStore, default_lookups_path
+from ..knowledge_graph.polite_client import PoliteClient
+from ..radio import sound
 from ..radio.chooser import Choice, Chooser, NothingToPlay
 from ..radio.locate import Locator
 from ..radio.player import Radio, connect
@@ -86,6 +88,13 @@ def _options(command: Callable[..., None]) -> Callable[..., None]:
             click.option(
                 "--from", "start", help="Start from this artist, album or title."
             ),
+            click.option(
+                "--mood",
+                default="any",
+                show_default=True,
+                type=click.Choice(["any", "calm", "lively"]),
+                help="Keep to the calm or the lively third of your music.",
+            ),
             click.option("--genre", help="Keep to the albums of this genre."),
             click.option(
                 "--explore",
@@ -112,6 +121,7 @@ def _options(command: Callable[..., None]) -> Callable[..., None]:
 def _chooser(
     start: str | None,
     genre: str | None,
+    mood: str,
     explore: int,
     longest: int,
     seed: int | None,
@@ -135,6 +145,11 @@ def _chooser(
         among = shelf.genre(genre) if genre else None
         if among == []:
             raise click.ClickException(f"No track of the genre {genre!r}.")
+        if mood in ("calm", "lively"):
+            suited = _at_one_end(shelf, mood == "lively")
+            among = [t for t in suited if among is None or t in set(among)]
+            if not among:
+                raise click.ClickException(f"No {mood} track of the genre {genre!r}.")
         first = shelf.find(start) if start else None
         if first == []:
             raise click.ClickException(f"Nothing named {start!r} can be played.")
@@ -153,6 +168,18 @@ def _chooser(
             store,
             first,
         )
+
+
+def _at_one_end(shelf: Shelf, lively: bool) -> list[Track]:
+    kept = default_lookups_path()
+    if kept.exists():
+        with LookupStore(kept, create=False) as lookups:
+            found = sound.third(shelf, sound.scale(lookups), lively)
+        if found:
+            return found
+    raise click.ClickException(
+        "How your music sounds is not known yet: linernodes radio sound"
+    )
 
 
 def _several(chooser: Chooser, start: list[Track] | None, count: int) -> list[Choice]:
@@ -235,6 +262,27 @@ def radio_playlist(file: Path, tracks: int, **options: Any) -> None:
         click.echo(
             f"{len(choices)} tracks, {minutes // 60} h {minutes % 60:02}: {file}"
         )
+
+
+@radio.command("sound")
+def radio_sound() -> None:
+    """Ask AcousticBrainz how your music sounds, for --mood calm and lively.
+
+    It takes some minutes the first time, and can be stopped and started again.
+    """
+    config, path = ConfigManager(), default_history_path()
+    contact = config.get("services", "contact") or config.get("listenbrainz", "contact")
+    with (
+        _clear_errors(),
+        LookupStore() as lookups,
+        HistoryStore(path) if path.exists() else nullcontext() as history,
+        closing(PoliteClient(sound.HOST, contact, sound.INTERVAL)) as client,
+    ):
+        wanted = sound.recordings(LinerDatabase(), history, lookups)
+        left = wanted - lookups.keys(sound.SERVICE, sound.KIND)
+        with click.progressbar(length=len(left), label="Asking") as bar:
+            known = sound.ask(client, lookups, left, bar.update)
+    click.echo(f"{len(left)} recordings asked about, {known} known.")
 
 
 @radio.command("login")

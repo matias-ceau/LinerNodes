@@ -207,7 +207,7 @@ uv run linernodes interface web
 | `history.db` | every listen, kept forever | **No.** Back it up. |
 | `radio.db` | what the radio played, skipped, and your likes and bans | **No.** Back it up. |
 | `spotify.json` | the access to your Spotify account; keep it to yourself | Yes: `linernodes radio login` |
-| `lookups.db` | every answer from MusicBrainz and Wikidata, as received | Yes, by asking again for an hour: `linernodes enrich`. Never deleted by the program. |
+| `lookups.db` | every answer from MusicBrainz and Wikidata, as received; the measures of AcousticBrainz | Yes, by asking again for an hour: `linernodes enrich`. Never deleted by the program. |
 
 Every link in the graph records its origin (`beets`, `note`, `musicbrainz`...), so a new
 import of one source never touches what another one said.
@@ -288,6 +288,8 @@ pause or skip.
 linernodes radio play                # until Ctrl-C, or until you play something else
 linernodes radio play --from "Herbie Hancock"   # an artist, an album or a title
 linernodes radio play --genre jazz --explore 70 # more of what you never heard (default 40)
+linernodes radio play --mood calm    # or lively
+linernodes radio sound               # ask how your music sounds, once, for calm and lively
 linernodes radio plan --tracks 20    # what it would play, and why; plays nothing
 linernodes radio playlist ~/music/radio.m3u     # the same as a playlist, for a phone
 linernodes radio spotify             # write a Spotify playlist, among all you heard there
