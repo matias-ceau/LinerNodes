@@ -35,7 +35,8 @@ public final class PlayerActivity extends Sized {
     private Marking marking;
     private Radio.Item marked; // the track that both are about
     private String said = ""; // by the host, of it
-    private View backAlbum, nextAlbum;
+    private View backAlbum, nextAlbum, back, next;
+    private Boolean onAir; // whether the controls are those of a radio
     private LinearLayout opinions, list;
     private SeekBar place;
     private Radio shown;
@@ -92,15 +93,17 @@ public final class PlayerActivity extends Sized {
         nextAlbum = Look.disc(this, 48, R.drawable.next_album, "Album suivant", false,
                 v -> ask(PlayerService.NEXT_ALBUM));
         controls.addView(backAlbum);
-        controls.addView(Look.disc(this, 60, R.drawable.previous, "Titre précédent", false,
-                v -> ask(PlayerService.BACK)));
+        back = Look.disc(this, 60, R.drawable.previous, "Titre précédent", false,
+                v -> ask(PlayerService.BACK));
+        controls.addView(back);
         toggle = Look.disc(this, 80, R.drawable.pause, "Pause", true,
                 v -> ask(PlayerService.TOGGLE));
         LinearLayout.LayoutParams middle = (LinearLayout.LayoutParams) toggle.getLayoutParams();
         middle.setMargins(Look.dp(this, 8), 0, Look.dp(this, 8), 0);
         controls.addView(toggle);
-        controls.addView(Look.disc(this, 60, R.drawable.next, "Titre suivant", false,
-                v -> ask(PlayerService.NEXT)));
+        next = Look.disc(this, 60, R.drawable.next, "Titre suivant", false,
+                v -> ask(PlayerService.NEXT));
+        controls.addView(next);
         controls.addView(nextAlbum);
         opinions = Look.column(this);
         Look.add(all, place, 8);
@@ -132,7 +135,7 @@ public final class PlayerActivity extends Sized {
         for (View one : played) one.setVisibility(plays ? View.VISIBLE : View.GONE);
         if (!plays) {
             boolean waits = service != null && !PlayerService.status.isEmpty();
-            Look.say(title, waits ? "Radio en continu" : "Rien ne joue");
+            Look.say(title, waits ? service.tuned() : "Rien ne joue");
             for (TextView one : new TextView[] {from, artist, why}) Look.say(one, "");
             Look.say(state, waits ? PlayerService.status : "");
             return;
@@ -145,16 +148,31 @@ public final class PlayerActivity extends Sized {
         Look.say(title, track.title);
         Look.say(artist, track.artist + (track.album.isEmpty() ? "" : "\n" + track.album));
         Look.say(why, track.why);
-        about(radio, track, radio.said(at), item.host);
+        // Who joins a record in the middle of it still reads what was said of it.
+        boolean late = radio.presented != null && radio.said(at).isEmpty();
+        about(radio, track, late ? radio.presented.text : radio.said(at), item.host);
         Look.say(state, !PlayerService.status.isEmpty() ? PlayerService.status
                 : service.loading() ? "Chargement…" : "");
         cover.setImageBitmap(service.cover());
         cover.setVisibility(service.cover() == null ? View.GONE : View.VISIBLE);
-        boolean albums = Albums.some(radio.albums());
+        boolean live = radio.live();
+        if (onAir == null || onAir != live) {
+            onAir = live;
+            // It only shows where the air is.
+            place.setOnTouchListener(live ? (v, touch) -> true : null);
+            place.setFocusable(!live);
+            place.setSplitTrack(!live);
+            place.getThumb().mutate().setAlpha(live ? 0 : 255);
+            back.setVisibility(live ? View.GONE : View.VISIBLE);
+            next.setVisibility(live ? View.GONE : View.VISIBLE);
+        }
+        boolean albums = !live && Albums.some(radio.albums());
         backAlbum.setVisibility(albums ? View.VISIBLE : View.GONE);
         nextAlbum.setVisibility(albums ? View.VISIBLE : View.GONE);
-        toggle.setImageResource(service.playing() ? R.drawable.pause : R.drawable.play);
-        toggle.setContentDescription(service.playing() ? "Pause" : "Lecture");
+        toggle.setImageResource(!service.playing() ? R.drawable.play
+                : live ? R.drawable.stop : R.drawable.pause);
+        toggle.setContentDescription(!service.playing() ? live ? "Écouter" : "Lecture"
+                : live ? "Éteindre" : "Pause");
         if (!held) {
             place.setMax(service.duration());
             place.setProgress(service.position());
@@ -216,6 +234,9 @@ public final class PlayerActivity extends Sized {
             List<String> voices = new ArrayList<>();
             for (int i = radio.opening(at); i < at; i++) {
                 voices.add("/sounds/" + radio.items.get(i).id);
+            }
+            if (voices.isEmpty() && radio.presented != null) {
+                voices.add("/sounds/" + radio.presented.id);
             }
             bubble.way("Réécouter", () -> Voice.play(this, voices));
             if (!radio.live()) bubble.way("Renouveler", this::retell);

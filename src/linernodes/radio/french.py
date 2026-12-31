@@ -97,6 +97,20 @@ _SENTENCES = tuple(
         (r"(.+) taught (.+)\.", "{0} a été le professeur de {1}."),
     )
 )
+_SOUNDS = {
+    "calm": "calme",
+    "driving": "énergique",
+    "acoustic": "acoustique",
+    "electronic": "électronique",
+    "rough": "rugueux",
+    "relaxed": "détendu",
+    "restless": "agité",
+    "instrumental": "instrumental",
+    "danceable": "dansant",
+}
+_ALIKE = re.compile(
+    r"They sound alike: (.+), (\d+) bpm\.|They sound alike: (\d+) bpm\."
+)
 _BOTH = re.compile(rf"(.+?) ({_DID}) on both\.")
 _THEN = re.compile(rf"(.+?), who ({_DID}) on the one before, ({_DID}) here\.")
 
@@ -105,6 +119,10 @@ def french(why: str) -> str:
     """A reason in French, or as it was when no sentence is known for it."""
     if why in _WHOLE:
         return _WHOLE[why]
+    if alike := _ALIKE.fullmatch(why):
+        words = [_SOUNDS.get(w, w) for w in (alike[1] or "").split(", ") if w]
+        beats = f"{alike[2] or alike[3]} battements par minute"
+        return f"Deux sons proches : {', '.join([*words, beats])}."
     if both := _BOTH.fullmatch(why):
         return f"Sur les deux titres, {both[1]} {_does(both[2])}."
     if then := _THEN.fullmatch(why):

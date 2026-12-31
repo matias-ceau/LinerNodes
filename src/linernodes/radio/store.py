@@ -95,7 +95,7 @@ class Remark(NamedTuple):
 
 
 class Aired(NamedTuple):
-    """A track of the radio that never stops, heard or not."""
+    """A track of a radio that never stops, heard or not."""
 
     number: int
     starts_at: int
@@ -107,10 +107,13 @@ class Aired(NamedTuple):
     album: str
     kind: str
     why: str
+    station: str = "live"
+    lead: int = 0  # seconds during which the host speaks first
+    voices: str = ""  # the files of what they say, and the seconds of each, as JSON
 
     @property
     def ends_at(self) -> int:
-        return self.starts_at + self.seconds
+        return self.starts_at + self.lead + self.seconds
 
 
 class Fact(NamedTuple):
@@ -333,11 +336,23 @@ MIGRATIONS = (
     );
     CREATE INDEX idx_aired_starts_at ON aired(starts_at);
     """,
+    # Several stations, and the host has their time on the air.
+    """
+    ALTER TABLE aired ADD COLUMN station TEXT NOT NULL DEFAULT 'live';
+    ALTER TABLE aired ADD COLUMN lead INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE aired ADD COLUMN voices TEXT NOT NULL DEFAULT '';
+    """,
 )
 
 
 def default_radio_path() -> Path:
     return default_db_path().with_name("radio.db")
+
+
+_AIRED = (
+    "id, starts_at, seconds, recording, path, artist, title, album, kind, why, "
+    "station, lead, voices"
+)
 
 
 class RadioStore:
@@ -586,68 +601,56 @@ class RadioStore:
         )
         return list(map(Remark._make, rows))
 
-    # --- The radio that never stops
+    # --- The radios that never stop
 
     def air(self, tracks: Iterable[Aired]) -> None:
         with self.conn:
             self.conn.executemany(
                 "INSERT INTO aired (starts_at, seconds, recording, path, artist, title, "
-                "album, kind, why) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "album, kind, why, station, lead, voices) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (one[1:] for one in tracks),
             )
 
-    def aired(self, since: int, count: int = -1) -> list[Aired]:
+    def aired(self, since: int, count: int = -1, station: str = "live") -> list[Aired]:
         """What ends after a moment, in order."""
         rows = self.conn.execute(
-            "SELECT id, starts_at, seconds, recording, path, artist, title, album, kind, "
-            "why FROM aired WHERE starts_at + seconds > ? ORDER BY id LIMIT ?",
-            (since, count),
+            f"SELECT {_AIRED} FROM aired WHERE station = ? "
+            "AND starts_at + lead + seconds > ? ORDER BY id LIMIT ?",
+            (station, since, count),
         )
         return list(map(Aired._make, rows))
 
-    def last_aired(self, count: int) -> list[Aired]:
-        """The last ones planned, in order."""
+    def last_aired(
+        self, count: int, station: str = "live", until: int | None = None
+    ) -> list[Aired]:
+        """The last ones planned, in order, up to one of them when it is given."""
         rows = self.conn.execute(
-            "SELECT id, starts_at, seconds, recording, path, artist, title, album, kind, "
-            "why FROM aired ORDER BY id DESC LIMIT ?",
-            (count,),
+            f"SELECT {_AIRED} FROM aired WHERE station = ? AND id <= ? "
+            "ORDER BY id DESC LIMIT ?",
+            (station, 2**62 if until is None else until, count),
         ).fetchall()
         return list(map(Aired._make, reversed(rows)))
 
-    def reaired(self, number: int) -> Aired | None:
-        """One of them, if it was not dropped since."""
-        rows = self.conn.execute(
-            "SELECT id, starts_at, seconds, recording, path, artist, title, album, kind, "
-            "why FROM aired WHERE id = ?",
-            (number,),
-        )
-        return next(map(Aired._make, rows), None)
-
-    def begins(self, number: int, at: int) -> None:
-        """Somebody hears this one begin: those after it follow its clock."""
-        first = at
-        rows = self.conn.execute(
-            "SELECT id, seconds FROM aired WHERE id >= ? ORDER BY id", (number,)
-        ).fetchall()
+    def speaks(self, number: int, voices: str, lead: int, station: str) -> None:
+        """The host speaks before this track: it and those after it wait for them."""
         with self.conn:
-            for identity, seconds in rows:
-                self.conn.execute(
-                    "UPDATE aired SET starts_at = ? WHERE id = ?", (at, identity)
-                )
-                at += seconds
-            # What was gone past ended there.
-            if rows:
-                self.conn.execute(
-                    "UPDATE aired SET seconds = MAX(0, ? - starts_at), "
-                    "starts_at = MIN(?, starts_at) "
-                    "WHERE id < ? AND starts_at + seconds > ?",
-                    (first, first, number, first),
-                )
+            self.conn.execute(
+                "UPDATE aired SET starts_at = starts_at + ? "
+                "WHERE station = ? AND id > ?",
+                (lead, station, number),
+            )
+            self.conn.execute(
+                "UPDATE aired SET voices = ?, lead = ? WHERE id = ?",
+                (voices, lead, number),
+            )
 
-    def unplan(self, after: int) -> None:
+    def unplan(self, after: int, station: str = "live") -> None:
         """Drop what was planned after this one: nobody heard it, and it is chosen again."""
         with self.conn:
-            self.conn.execute("DELETE FROM aired WHERE id > ?", (after,))
+            self.conn.execute(
+                "DELETE FROM aired WHERE station = ? AND id > ?", (station, after)
+            )
 
     def spoke(
         self, at: int, playlist: str, recording: str, text: str, cost: float

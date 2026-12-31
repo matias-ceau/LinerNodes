@@ -434,7 +434,7 @@ class Shelf:
         name = self.name(link.through)
         if link.kind == "tune":
             return f'The same tune, "{name}".'
-        if link.kind == "tie":
+        if link.kind in ("tie", "sound"):
             return link.also
         if link.kind == "writer":
             return f"{name} wrote both."

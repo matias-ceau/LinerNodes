@@ -129,12 +129,13 @@ final class Shelf {
         from.startForegroundService(new Intent(from, HostService.class).setAction(""));
     }
 
-    /** Join the radio that never stops, unless it plays already. */
-    static void tune(Activity from) {
+    /** Join a radio that never stops, unless it plays already. */
+    static void tune(Activity from, String station) {
         Radio now = PlayerService.radio;
-        if (now == null || !now.live()) {
+        PlayerService service = PlayerService.running;
+        if (now == null || !now.id.equals(station) || service == null || !service.playing()) {
             from.startForegroundService(new Intent(from, PlayerService.class)
-                    .setAction(PlayerService.PLAY).putExtra("radio", Radio.LIVE));
+                    .setAction(PlayerService.PLAY).putExtra("radio", station));
         }
         from.startActivity(new Intent(from, PlayerActivity.class));
     }

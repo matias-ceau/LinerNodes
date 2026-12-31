@@ -236,14 +236,14 @@ class Mapped(Protocol):
 
 
 class Airing(Protocol):
-    """The radio that never stops."""
+    """A radio that never stops."""
 
     def shown(self) -> dict[str, Any]: ...
-    def begins(self, number: int, position: int = 0) -> dict[str, Any]: ...
+    def begins(self, number: int) -> dict[str, Any]: ...
 
 
 class Server(ThreadingHTTPServer):
-    station: Airing | None = None
+    stations: Mapping[str, Airing] = {}  # by the name each is asked for
     note: Remarked | None = None
     play: Callable[[str, str], None] | None = (
         None  # a playlist of Spotify, from a track
@@ -297,8 +297,10 @@ def server(
                     self._server().mark(one["items"])
                 body = json.dumps(known, ensure_ascii=False).encode()
                 self._answer(200, "application/json", body)
-            elif self.path == "/live.json":
-                self._on_air(None)
+            elif self.path.removeprefix("/").removesuffix(".json") in (
+                stations := self._server().stations
+            ):
+                self._on_air(stations.get(self.path[1:].removesuffix(".json")))
             elif self.path == "/talks.json":
                 said = {
                     "talks": self._server().talks(),
@@ -410,13 +412,12 @@ def server(
                 return self._answer(400)
             self._give({"id": number})
 
-        def _on_air(self, number: int | None, place: int = 0) -> None:
-            station = self._server().station
+        def _on_air(self, station: Airing | None, number: int | None = None) -> None:
             if not station:
                 return self._answer(404)
             try:
                 self._give(
-                    station.shown() if number is None else station.begins(number, place)
+                    station.shown() if number is None else station.begins(number)
                 )
             except Exception as error:  # noqa: BLE001 - nothing to play, or no library
                 tell(f"nothing on the air: {error}")
@@ -430,8 +431,8 @@ def server(
             try:
                 asked = json.loads(self.rfile.read(size))
                 if self.path == "/live":
-                    place = int(asked.get("position") or 0)
-                    return self._on_air(int(asked["begins"]), place)
+                    station = server.stations.get(str(asked.get("on") or "live"))
+                    return self._on_air(station, int(asked["begins"]))
                 if self.path == "/play" and server.play:
                     server.play(str(asked["playlist"]), str(asked["uri"]))
                     return self._give({})

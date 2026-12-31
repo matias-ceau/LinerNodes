@@ -11,64 +11,121 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from itertools import pairwise
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, NamedTuple
 
 import click
 
 from ..backend.database.database import LinerDatabase, default_db_path
-from ..radio import live, picked
+from ..config.config_manager import ConfigManager
+from ..knowledge_graph.lookups import LookupStore, default_lookups_path
+from ..radio import live, picked, settings, sound
 from ..radio.chooser import Choice, Chooser
 from ..radio.french import french
-from ..radio.host import voice_name
+from ..radio.host import seconds, voice_name
 from ..radio.local import Item, file_id
-from ..radio.onair import on_air
-from ..radio.shelf import Shelf, _in_folder
+from ..radio.near import Near
+from ..radio.onair import AGAIN, AHEAD, ALBUM, on_air, pieces, timed
+from ..radio.programming import KIND, balanced, program
+from ..radio.shelf import Shelf, Track, _in_folder
 from ..radio.spotify import Spotify
-from ..radio.store import Aired, RadioStore
+from ..radio.store import Aired, Comment, RadioStore
 from . import radio_commands
 from .radio_commands import _clear_errors, _json, every, radio
 
-HOME = "live"  # what the host says there is attached to it
-NAME = "Radio en continu"
-LONGEST = 15  # minutes
+HOME, VINYL = "live", "vinyl"  # what the host says there is attached to it
+NAMES = {HOME: "Radio en continu", VINYL: "Vinyle"}
+LONGEST = 15  # minutes of a track, but on a record played whole
 STILL = 6 * 3600  # seconds a phone may be late, and still get the sound of a track
 FRESH = 24 * 3600  # seconds before the library is read again without a change
+RECORD = 20 * 60, 100 * 60  # seconds: neither a single nor a box
+SOON = 75  # seconds: a phone knows already what begins by then
+SURE = 6 * 60  # what begins by then stays as planned
+FAR = 45 * 60  # what begins later may change: no voice is paid for yet
+HERE = 10 * 60  # seconds: somebody who gave a sign since is still listening
+AGAIN_IN = 10 * 60  # before the AI is asked again, after it failed
+# Pieces the AI thinks out at once, and how few of them are left when it goes on.
+THOUGHT = {HOME: (12, 3), VINYL: (3, 1)}
 
 
-class Station:
-    def __init__(self, tell: Callable[[str], None] = lambda line: None) -> None:
-        self._tell = tell
+class Library:
+    """The owner's files, read once for all the stations: it takes some seconds."""
+
+    def __init__(self) -> None:
         self._one = threading.RLock()
         self._shelf: Shelf | None = None
         self._read_at: tuple[float, float] = (0, 0)
+        self.near: Near | None = None
+        self.records: dict[str, list[Track]] = {}  # whole albums, by their ID
+
+    def shelf(self) -> Shelf:
+        path, now = default_db_path(), time.time()
+        changed = path.stat().st_mtime if path.exists() else 0
+        with self._one:
+            if (
+                self._shelf is None
+                or changed != self._read_at[0]
+                or now - self._read_at[1] > FRESH
+            ):
+                shelf = radio_commands._shelf(RECORD[1] // 60)
+                self.near = _near(shelf)
+                self.records = _records(shelf)
+                self._shelf = shelf
+                self._read_at = changed, now
+            return self._shelf
+
+
+class Station:
+    """One of the radios that never stop: tracks that follow one another, or whole records."""
+
+    def __init__(
+        self,
+        tell: Callable[[str], None] = lambda line: None,
+        home: str = HOME,
+        library: Library | None = None,
+    ) -> None:
+        self._tell, self.home, self._library = tell, home, library or Library()
+        self._one = threading.RLock()
         self._voices = ThreadPoolExecutor(1)
-        self._speaking = threading.Lock()
+        self._busy = threading.Lock()
         self._tried: set[int] = set()  # a piece that fails is paid for once
+        self._heard_at = 0.0
+        self._asked_at = 0.0  # the AI, for the last time in vain
 
     # --- What is on
 
     def shown(self) -> dict[str, Any]:
-        """The track on the air, what comes after it, and what the host says between."""
+        """What is on the air, what comes after it, and what the host says between."""
         now = int(time.time())
         with self._one, RadioStore() as store:
-            there = on_air(store, self._choosers(store), now)
-            said = _said(store, there)
+            there = self._there(store, now)
+            if any(one.voices for one in there) or self.home == VINYL:
+                said = {voice_name(text): text for text in store.texts()}
+                for voice, text in store.links().values():
+                    said[Path(voice).stem] = text
+                for some in store.comments().values():
+                    said |= {Path(one.voice).stem: one.text for one in some}
+            else:
+                said = {}
+            sleeve = self._sleeve(store, there[0]) if self.home == VINYL else None
         items: list[dict[str, Any]] = []
         for one in there:
-            items += [
-                {
-                    "id": Path(voice).stem,
-                    "number": one.number,
-                    "host": True,
-                    "title": one.title,
-                    "artist": one.artist,
-                    "text": text,
-                    "seconds": 0,
-                }
-                for voice, text in said.get(one.number, ())
-            ]
+            at = one.starts_at
+            for voice, lasts in _spoken(one):
+                items.append(
+                    {
+                        "id": Path(voice).stem,
+                        "number": one.number,
+                        "host": True,
+                        "title": one.title,
+                        "artist": one.artist,
+                        "text": said.get(Path(voice).stem, ""),
+                        "seconds": lasts,
+                        "starts_at": at,
+                    }
+                )
+                at += lasts
             items.append(
                 {
                     "id": self._id(one),
@@ -80,152 +137,338 @@ class Station:
                     "why": one.why,
                     "shown": french(one.why),
                     "seconds": one.seconds,
-                    "starts_at": one.starts_at,
+                    "starts_at": at,
                 }
             )
         from .radio_notes import mark  # it is made of the commands, as this one
 
         mark(items)
-        position = max(0, now - there[0].starts_at)
-        return {"id": HOME, "name": NAME, "position": position, "items": items}
+        found = {
+            "id": self.home,
+            "name": NAMES[self.home],
+            "position": max(0, now - there[0].starts_at),
+            "items": items,
+        }
+        if sleeve:
+            found["presented"] = {"id": Path(sleeve.voice).stem, "text": sleeve.text}
+        return found
 
-    def begins(self, number: int, position: int = 0) -> dict[str, Any]:
-        """Somebody hears this track, from this second: the clock follows them."""
-        with self._one, RadioStore() as store:
-            one = store.reaired(number)
-            if one and 0 <= position < max(1, one.seconds):
-                store.begins(number, int(time.time()) - position)
+    def begins(self, number: int) -> dict[str, Any]:
+        """Somebody hears this track. The clock does not move, but the host gets to work."""
+        self._heard_at = time.time()
         found = self.shown()
-        self._voices.submit(self._speak)
+        self._voices.submit(self._work)
         return found
 
     def think_again(self) -> None:
         """An opinion was given: what was planned is chosen again, but for what comes next."""
+        now = int(time.time())
         with self._one, RadioStore() as store:
-            if there := store.aired(int(time.time()), 2):
-                store.unplan(there[-1].number)
+            there = store.aired(now, station=self.home)
+            if not there:
+                return
+            store.unplan(self._sure(there, now)[-1].number, self.home)
+        self._asked_at = 0
+        if time.time() - self._heard_at < HERE:
+            self._voices.submit(self._work)
 
     def items(self) -> list[Item]:
         """What a phone may ask the sound of."""
+        now = int(time.time())
         with RadioStore() as store:
-            there = store.aired(int(time.time()) - STILL)
-            said = _said(store, there)
-        found = []
+            there = store.aired(now - STILL, station=self.home)
+            sleeves = [self._sleeve(store, one) for one in there if one.kind != ALBUM]
+        found = [
+            Item(place.stem, place, "", "", "", 0)
+            for one in sleeves
+            if one and (place := _voice(one.voice))
+        ]
         for one in there:
             file = _file(one.path)
             name = f"{one.artist} - {one.title}"
             if file:
-                seconds = one.seconds
-                found.append(
-                    Item(file_id(file), file, one.path, name, one.why, seconds)
-                )
-            for voice, _ in said.get(one.number, ()):
-                place = _voice(voice)
-                if place:
-                    found.append(Item(place.stem, place, "", name, "", 0))
+                about = one.path, name, one.why, one.seconds
+                found.append(Item(file_id(file), file, *about))
+            for voice, lasts in _spoken(one):
+                if place := _voice(voice):
+                    found.append(Item(place.stem, place, "", name, "", lasts))
         return found
+
+    def _there(self, store: RadioStore, now: int) -> list[Aired]:
+        ahead = AHEAD if self.home == HOME else 1
+        return on_air(store, self._choosers(store), now, ahead, self.home, self._whole)
+
+    def _sure(self, there: Sequence[Aired], now: int) -> list[Aired]:
+        """What is on, and what comes too soon to be changed."""
+        first, *others = pieces(there)
+        sure = list(first)
+        for number, one in enumerate(others):
+            if one[0].starts_at - now > SURE and (number or self.home == VINYL):
+                break
+            sure += one
+        return sure
 
     @staticmethod
     def _id(one: Aired) -> str:
         file = _file(one.path)
         return file_id(file) if file else ""
 
-    # --- Choosing
+    def _sleeve(self, store: RadioStore, one: Aired) -> Comment | None:
+        """What the host says of the album of a track, whoever came too late to hear it."""
+        first = self._opening(store, one)
+        return self._comment(store, first) if first else None
 
-    def _library(self) -> Shelf:
-        """Read once: it takes some seconds, and the clock of the radio needs it rarely."""
-        path, now = default_db_path(), time.time()
-        changed = path.stat().st_mtime if path.exists() else 0
-        if (
-            self._shelf is None
-            or changed != self._read_at[0]
-            or now - self._read_at[1] > FRESH
-        ):
-            self._shelf = radio_commands._shelf(LONGEST)
-            self._read_at = changed, now
-        return self._shelf
+    def _opening(self, store: RadioStore, one: Aired) -> Aired | None:
+        before = store.last_aired(100, self.home, one.number)
+        return next((a for a in reversed(before) if a.kind != ALBUM), None)
+
+    # --- Choosing
 
     def _choosers(self, store: RadioStore) -> Callable[[Sequence[Aired]], Chooser]:
         def chooser(known: Sequence[Aired]) -> Chooser:
-            shelf = self._library()
-            made = radio_commands._choosing(shelf, store, explore=0.4, surprise=0.2)
+            shelf = self._library.shelf()
+            near, records = self._library.near, self._library.records
+            if self.home == VINYL:
+                among = [track for album in records.values() for track in album]
+            else:
+                among = [t for t in shelf.tracks if t.seconds <= LONGEST * 60]
+            made = radio_commands._choosing(
+                shelf,
+                store,
+                explore=balanced,
+                surprise=0.15,
+                among=among,
+                beside=near.links if near else lambda track: (),
+            )
             tracks = (shelf.by_path.get(one.path) for one in known)
             made.resume(track for track in tracks if track)
             return made
 
         return chooser
 
-    # --- The host
+    def _whole(self, choice: Choice) -> list[Choice]:
+        if self.home != VINYL:
+            return [choice]
+        first, *others = self._library.records[choice.track.album_id]
+        return [
+            replace(choice, track=first),
+            *(Choice(one, ALBUM, "") for one in others),
+        ]
 
-    def _speak(self) -> None:
-        """Make what is missing for the next tracks. Only when somebody listens."""
-        if not self._speaking.acquire(blocking=False):
+    def _work(self) -> None:
+        """Think out what comes, then record it. Only when somebody listens."""
+        if not self._busy.acquire(blocking=False):
             return
         try:
-            with RadioStore() as store:
-                there = store.aired(int(time.time()))
-                said = _said(store, there)
-                shelf = self._library()
-                for before, one in pairwise(there):
-                    new = _speaks(one) and one.number not in self._tried
-                    if new and not said.get(one.number):
-                        self._tried.add(one.number)
-                        self._say(shelf, store, before, one)
-        except Exception as error:  # noqa: BLE001 - a radio without its host is a radio
-            self._tell(
-                f"the host is silent on the air: {type(error).__name__}: {error}"
-            )
+            for job, name in ((self._think, "programme"), (self._speak, "host")):
+                try:
+                    job()
+                except Exception as error:  # noqa: BLE001 - the radio goes on without
+                    self._tell(
+                        f"no {name} on {self.home}: {type(error).__name__}: {error}"
+                    )
         finally:
-            self._speaking.release()
+            self._busy.release()
 
-    @staticmethod
-    def _say(shelf: Shelf, store: RadioStore, before: Aired, one: Aired) -> None:
+    def _think(self) -> None:
+        """Have the AI think out what comes after what is sure."""
+        now, (count, few) = int(time.time()), THOUGHT[self.home]
+        if now - self._asked_at < AGAIN_IN:
+            return
+        with RadioStore() as store:
+            with self._one:
+                there = self._there(store, now)
+            sure = self._sure(there, now)
+            thought = [p for p in pieces(there)[1:] if p[0].kind == KIND]
+            if len(thought) >= few:
+                return
+            if thought:  # go on after what was thought out before
+                last = thought[-1][-1].number
+                sure = max(sure, [a for a in there if a.number <= last], key=len)
+            until = sure[-1].number
+            chooser = self._choosers(store)(store.last_aired(AGAIN, self.home, until))
+            if not chooser.chosen:
+                return
+            self._asked_at = now
+            config, near = ConfigManager(), self._library.near
+            held = settings.shown(config.config.get("host") or {})
+            model = config.get("host", "programmer", PROGRAMMER)
+            noted: dict[tuple[str, str], list[str]] = {}
+            for remark in store.remarks():
+                noted.setdefault(remark.song, []).append(remark.text)
+            said = {"like": "liked", "ban": "never again"}
+            opinions = [
+                f"{said[says]}: {artist}, {title}"
+                for says, artist, title in store.named_opinions().values()
+                if says in said
+            ]
+            choices = program(
+                self._library.shelf(),
+                chooser,
+                near,
+                chooser.chosen[-8:],
+                count,
+                # Never paid for: without the subscription, the links choose.
+                radio_commands.by_agy(model),
+                held["language"],
+                [
+                    f"{one.says} {one.name}".strip() if one.kind != "host" else one.name
+                    for one in store.advice(now)
+                ],
+                opinions[-20:],
+                lambda track: noted.get(track.song, []),
+                self.home == VINYL,
+            )
+            with self._one:
+                # Meanwhile the radio went on.
+                there = store.aired(int(time.time()), station=self.home)
+                still = [one for one in there if one.number == until]
+                if not still:
+                    return
+                store.unplan(until, self.home)
+                rows = [a for c in choices for a in self._whole(c)]
+                store.air(timed(rows, still[0].ends_at, self.home))
+            self._asked_at = 0
+        self._tell(f"{self.home}: {len(choices)} thought out")
+
+    # --- The host
+
+    def _speaks(self, one: Aired) -> bool:
+        """Before each album, or before one track in some, always the same ones."""
+        if self.home == VINYL:
+            return one.kind != ALBUM
+        return one.number % every() == 0
+
+    def _comment(self, store: RadioStore, one: Aired) -> Comment | None:
+        """What was said of a track already. Of an album, only what was said of it here."""
+        some = [
+            comment
+            for comment in store.comments().get(one.recording, ())
+            if (self.home != VINYL or comment.playlist == VINYL)
+            and _voice(comment.voice)
+        ]
+        return some[one.number // every() % len(some)] if some else None
+
+    def _speak(self) -> None:
+        """Make what is missing for the next tracks, and give it its time on the air."""
+        with RadioStore() as store:
+            there = store.aired(int(time.time()), station=self.home)
+            if not there:
+                return
+            if self.home == VINYL and (first := self._opening(store, there[0])):
+                self._record(store, first)
+            for one in there[1:]:
+                if one.starts_at - time.time() > FAR:
+                    break
+                if self._speaks(one) and not one.voices:
+                    self._record(store, one)
+                    self._on_time(store, one)
+
+    def _on_time(self, store: RadioStore, one: Aired) -> None:
+        with self._one:
+            there = store.aired(int(time.time()), station=self.home)
+            now = next((a for a in there if a.number == one.number), None)
+            comment = self._comment(store, one)
+            if not now or not comment or now.starts_at - time.time() < SOON:
+                return
+            before = store.last_aired(2, self.home, one.number)[0]
+            link, _ = store.links().get((before.recording, one.recording), ("", ""))
+            voices = [
+                (voice, max(1, seconds(place)))
+                for voice in (link, comment.voice)
+                if voice and (place := _voice(voice))
+            ]
+            lead = sum(lasts for _, lasts in voices)
+            store.speaks(one.number, json.dumps(voices), lead, self.home)
+
+    def _record(self, store: RadioStore, one: Aired) -> None:
+        if self._comment(store, one) or one.number in self._tried:
+            return
+        self._tried.add(one.number)
+        shelf = self._library.shelf()
+        before = store.last_aired(2, self.home, one.number)[0]
         first, second = (shelf.by_path.get(a.path) for a in (before, one))
         if not first or not second:
             return
-        kind, why = picked.tie(shelf, first, second)
-        choices = [Choice(first, "start", ""), Choice(second, kind, one.why or why)]
-        folder = live.default_folder() / "voices"
+        kind, why = picked.tie(shelf, first, second) if before != one else ("", "")
+        opens = {1} if self.home == VINYL else ()
+        album = self._library.records.get(second.album_id, ()) if opens else ()
+        choices = [
+            Choice(first, "start", ""),
+            Choice(second, kind, one.why or why),
+            *(Choice(track, ALBUM, "") for track in album[1:]),
+        ]
         radio_commands._present(
             shelf,
             choices,
             store,
-            folder,
-            NAME,
-            every(),
+            live.default_folder() / "voices",
+            NAMES[self.home],
+            len(choices) + every(),
             beside={0},
             again={1: ""},
-            home=HOME,
+            home=self.home,
+            opens=opens,
         )
 
 
-def _speaks(one: Aired) -> bool:
-    """One track in some, always the same ones: a phone that asks twice hears the same."""
-    return one.number % every() == 0
+PROGRAMMER = "gemini-4-neon-medium"  # who thinks out the programmes: a minute or two
 
 
-def _said(
-    store: RadioStore, there: Sequence[Aired]
-) -> dict[int, list[tuple[str, str]]]:
-    """The voices before each track, and their words: the link that holds, then a comment."""
-    comments, links = store.comments(), store.links()
-    found: dict[int, list[tuple[str, str]]] = {}
-    before = ""
-    for one in there:
-        if _speaks(one):
-            some = [(c.voice, c.text) for c in comments.get(one.recording, ())]
-            some = [s for s in some if _voice(s[0])]
-            if some:
-                link = (
-                    links.get((before, one.recording), ("", "")) if before else ("", "")
-                )
-                own = some[one.number // every() % len(some)]
-                found[one.number] = [
-                    *([link] if link[0] and _voice(link[0]) else []),
-                    own,
-                ]
-        before = one.recording
+def stations(tell: Callable[[str], None]) -> dict[str, Station]:
+    library = Library()
+    return {home: Station(tell, home, library) for home in NAMES}
+
+
+def _near(shelf: Shelf) -> Near | None:
+    """How the files sound. Without the measures, the other links do."""
+    kept = default_lookups_path()
+    if not kept.exists():
+        return None
+    with LookupStore(kept, create=False) as lookups:
+        measured = {
+            one.key: one.json()
+            for one in lookups.answers(sound.SERVICE, sound.KIND)
+            if one.key in shelf.by_recording
+        }
+    return Near(shelf, measured) if measured else None
+
+
+def _records(shelf: Shelf) -> dict[str, list[Track]]:
+    """The albums that can be heard from end to end: no track is missing between two."""
+    with LinerDatabase().connection() as conn:
+        rows = conn.execute(
+            "SELECT a.id, a.entity_id, COALESCE(t.disc_number, 1), "
+            "COALESCE(t.track_number, 0), "
+            "s.source_url FROM tracks t JOIN albums a ON a.id = t.album_id "
+            "JOIN sources s ON s.track_id = t.id AND s.availability = 'available' "
+            "ORDER BY a.id, 3, 4, s.source_url"
+        ).fetchall()
+    copies: dict[tuple[int, str], dict[tuple[int, int], Track | None]] = {}
+    for copy, album, disc, number, url in rows:
+        path = _in_folder(url, shelf.music)
+        place = copies.setdefault((copy, album), {})
+        # Several files for one place: a bag of tracks, not a record.
+        if (disc, number) in place or not number:
+            place[0, 0] = None
+        place[disc, number] = shelf.by_path.get(path or "")
+    found: dict[str, list[Track]] = {}
+    for (_, album), there in copies.items():
+        tracks = [one for one in there.values() if one]
+        last = {disc: number for disc, number in sorted(there)}
+        full = (
+            len(tracks) == len(there) == sum(last.values())
+            and sorted(last) == list(range(1, len(last) + 1))
+            and all(track.album_id == album for track in tracks)
+        )
+        if full and RECORD[0] <= sum(t.seconds for t in tracks) <= RECORD[1]:
+            found.setdefault(album, tracks)
     return found
+
+
+def _spoken(one: Aired) -> list[tuple[str, int]]:
+    said = json.loads(one.voices) if one.voices else []
+    return [(voice, lasts) for voice, lasts in said if _voice(voice)]
 
 
 def _voice(name: str) -> Path | None:
@@ -292,14 +535,16 @@ def play(playlist: str, uri: str) -> None:
 
 
 @radio.command("live")
+@click.option("--vinyl", is_flag=True, help="The station of whole records.")
 @_json
-def radio_live(as_json: bool) -> None:
-    """Show what is on the radio that never stops, and what comes next.
+def radio_live(vinyl: bool, as_json: bool) -> None:
+    """Show what is on a radio that never stops, and what comes next.
 
-    It goes on by the clock without any listener. The app of the phone tunes in to it.
+    It goes on by the clock without any listener. The app of the phone tunes in to it:
+    one station mixes the tracks, the other plays whole records.
     """
     with _clear_errors():
-        found = Station().shown()
+        found = Station(home=VINYL if vinyl else HOME).shown()
     if as_json:
         click.echo(json.dumps(found, ensure_ascii=False))
         return

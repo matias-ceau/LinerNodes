@@ -3,10 +3,12 @@
 import json
 import time
 from dataclasses import replace
-from itertools import pairwise
+from itertools import pairwise, zip_longest
+from pathlib import Path
 
 import pytest
 
+from linernodes.backend.database.database import LinerDatabase
 from linernodes.cli import (
     radio_albums,
     radio_commands,
@@ -17,8 +19,10 @@ from linernodes.radio import live
 from linernodes.radio.chooser import Choice, Chooser
 from linernodes.radio.find import Entry
 from linernodes.radio.host import albums, openings, voice_name, write
-from linernodes.radio.onair import AHEAD, LATE, on_air
-from linernodes.radio.store import Aired, RadioStore, Remark
+from linernodes.radio.onair import AHEAD, ALBUM, LATE, on_air, pieces
+from linernodes.radio.programming import NoProgram, _order, balanced
+from linernodes.radio.programming import program as thought_out
+from linernodes.radio.store import Comment, RadioStore, Remark
 from linernodes.radio.talk import TalkError, checked
 from linernodes.radio.timeless import lasting, lasts
 
@@ -405,14 +409,13 @@ def test_the_clock_goes_on_and_nothing_runs(home):  # noqa: F811
         assert count < 2 * (LATE / 200 + AHEAD) + 9
 
 
-def test_the_clock_follows_who_listens(station):
-    items = [i for i in station.shown()["items"] if not i["host"]]
-    third = items[2]
-    now = station.begins(third["number"], 20)
-    first = next(i for i in now["items"] if not i["host"])
-    assert first["number"] == third["number"] and 19 <= now["position"] <= 22
-    # A track that is no longer planned changes nothing.
-    assert station.begins(10_000)["items"][0]["number"] == third["number"]
+def test_nobody_moves_the_clock(station):
+    before = [i for i in station.shown()["items"] if not i["host"]]
+    now = station.begins(before[2]["number"])
+    station._voices.shutdown(wait=True)
+    after = [i for i in now["items"] if not i["host"]]
+    assert [i["starts_at"] for i in after] == [i["starts_at"] for i in before]
+    assert 0 <= now["position"] - (int(time.time()) - before[0]["starts_at"]) + 5 <= 10
 
 
 def test_the_phone_gets_the_sounds_that_are_on(station):
@@ -437,54 +440,216 @@ def test_an_opinion_changes_what_was_planned(station):
 def test_the_host_speaks_on_the_air_only_for_a_listener(station, monkeypatch):
     monkeypatch.setattr(radio_live, "every", lambda: 2)
     monkeypatch.setattr(radio_commands, "by_agy", lambda model: two_parts)
+    monkeypatch.setattr(radio_live, "seconds", lambda place: 12)
     said = [i for i in station.shown()["items"] if i["host"]]
     with RadioStore() as store:
         assert not said and store.spent(0) == 0
-        first = store.aired(int(time.time()), 1)[0]
-        station.begins(first.number)
+        before = store.aired(int(time.time()))
+        station.begins(before[0].number)
         station._voices.shutdown(wait=True)
         assert store.spent(0) > 0
+        after = store.aired(int(time.time()))
     items = station.shown()["items"]
     voices = [n for n, i in enumerate(items) if i["host"]]
-    assert voices and all(items[n + 1]["number"] % 2 == 0 for n in voices[-1:])
+    assert voices and items[voices[-1] + 1]["number"] % 2 == 0
+    assert all(items[n]["text"] for n in voices)
     assert {items[n]["id"] for n in voices} <= {i.id for i in station.items()}
+    # What they say takes its time on the air, and what is on now is not moved.
+    assert after[0].starts_at == before[0].starts_at
+    assert all(a.ends_at == b.starts_at for a, b in pairwise(after))
+    assert after[-1].starts_at > before[len(after) - 1].starts_at
+    for one in (o for o in after if o.voices):
+        assert one.lead == 12 * len(json.loads(one.voices))
+        (music,) = [i for i in items if i["number"] == one.number and not i["host"]]
+        assert music["starts_at"] == one.starts_at + one.lead
+
+
+def test_what_begins_at_once_is_not_moved_by_a_voice(station, monkeypatch):
+    monkeypatch.setattr(radio_live, "seconds", lambda place: 12)
+    monkeypatch.setattr(radio_live, "_voice", lambda name: Path(name))
+    station.shown()
+    with RadioStore() as store:
+        there = store.aired(int(time.time()))
+        for one in there[1:3]:
+            store.comment(1, one.recording, Comment("v.mp3", "Said.", "live"), False)
+        soon = there[1].starts_at - radio_live.SOON + 10
+        monkeypatch.setattr(radio_live.time, "time", lambda: soon)
+        station._on_time(store, there[1])
+        station._on_time(store, there[2])
+        voices = [bool(o.voices) for o in store.aired(int(soon))]
+    assert voices[1:3] == [False, True]
 
 
 def test_the_air_is_served(tmp_path):
     begun = []
 
     class Fake:
-        def shown(self):
-            return {"items": []}
+        def __init__(self, name):
+            self.name = name
 
-        def begins(self, number, position=0):
-            begun.append((number, position))
+        def shown(self):
+            return {"id": self.name}
+
+        def begins(self, number):
+            begun.append((self.name, number))
             return {"items": [number]}
 
     with serving(tmp_path) as ask:
         assert ask("GET", "/live.json")[0] == 404
-        ask.running.station = Fake()
-        assert json.loads(ask("GET", "/live.json")[1]) == {"items": []}
-        said = json.dumps({"begins": 4, "position": 9})
+        ask.running.stations = {"live": Fake("live"), "vinyl": Fake("vinyl")}
+        assert json.loads(ask("GET", "/live.json")[1]) == {"id": "live"}
+        assert json.loads(ask("GET", "/vinyl.json")[1]) == {"id": "vinyl"}
+        said = json.dumps({"begins": 4})
         assert ask("POST", "/live", said)[0] == 404
         assert json.loads(ask("POST", "/live", said, **MARK)[1]) == {"items": [4]}
+        said = json.dumps({"begins": 5, "on": "vinyl"})
+        assert ask("POST", "/live", said, **MARK)[0] == 200
+        said = json.dumps({"begins": 5, "on": "other"})
+        assert ask("POST", "/live", said, **MARK)[0] == 404
         assert ask("POST", "/live", "{}", **MARK)[0] == 400
-    assert begun == [(4, 9)]
+    assert begun == [("live", 4), ("vinyl", 5)]
 
 
-def test_going_past_a_track_shortens_it(isolated_home):
-    def one(at):
-        return Aired(0, at, 100, "r", "p", "a", "t", "al", "k", "w")
+# --- What is thought out
 
+
+def director(prompt: str) -> str:
+    """An AI that takes what it is given in order, known and unknown in turn."""
+    data = json.loads(prompt[prompt.rindex("DATA: ") + 6 :])
+    if "PASSAGES: " in prompt:
+        found = prompt[prompt.index("PASSAGES: ") + 10 : prompt.rindex("DATA: ")]
+        said = json.loads(found)
+        return json.dumps([{**one, "why": one["why"].upper()} for one in said[1:]])
+    some = data["candidates"][1:]
+    sorts = [
+        [o for o in some if (o["listener"] == "never heard") == new] for new in (0, 1)
+    ]
+    mixed = [one for two in zip_longest(*sorts) for one in two if one]
+    return json.dumps([{"n": o["n"], "why": f"Reason {o['n']}"} for o in mixed])
+
+
+def test_the_programme_is_checked(home):  # noqa: F811
+    shelf = shelf_of()
     with RadioStore() as store:
-        store.air([one(0), one(100), one(200)])
-        store.begins(3, 50)
-        found = store.last_aired(3)
-        assert [(a.starts_at, a.seconds) for a in found] == [
-            (0, 50),
-            (50, 0),
-            (50, 100),
-        ]
+        chooser = Chooser(shelf, store)
+        chooser.resume([track(shelf, "First 1")])
+        asked = shelf, chooser, None, chooser.chosen
+        found = thought_out(*asked, 2, director, "French")
+        assert len(found) == 2 and {c.kind for c in found} == {"program"}
+        assert found[0].why == ""  # the second look did not hold it
+        assert found[1].why.startswith("REASON")
+        songs = [chooser.chosen[0].song[0], *(c.track.song[0] for c in found)]
+        assert len(set(songs)) == 3
+        for answer in ("no", "[]", '[{"n": 99}, {"n": 0}, {"n": "x"}]'):
+            with pytest.raises(NoProgram):
+                thought_out(*asked, 2, lambda prompt, said=answer: said, "French")
+
+
+def test_an_order_all_of_one_sort_is_refused(home):  # noqa: F811
+    one = track(shelf_of(), "First 1")
+    tracks = [
+        replace(one, artist=f"A{n}", artists=frozenset({f"a{n}"}), heard=heard)
+        for n, heard in enumerate([9, 9, 9, 9, 9, 0])
+    ]
+    said = [{"n": n, "why": "w"} for n in (1, 2, 3, 4)]
+    with pytest.raises(NoProgram, match="one sort"):
+        _order(json.dumps(said), tracks, 4, 5)
+    said[1]["n"] = 5
+    assert [n for n, _ in _order(json.dumps(said), tracks, 4, 5)] == [1, 5, 3, 4]
+
+
+def test_known_and_unknown_are_balanced(home):  # noqa: F811
+    one = track(shelf_of(), "First 1")
+    known, new = replace(one, heard=9), replace(one, heard=0)
+    assert balanced([known] * 4) > balanced([known, new] * 2) > balanced([new] * 4)
+
+
+def test_the_ai_goes_on_with_the_radio_for_a_listener(station, monkeypatch):
+    asked = []
+
+    def think(*given, **more):
+        asked.append(given[4])
+        some = given[0].tracks[:2]
+        return [Choice(one, "program", "Une histoire.") for one in some]
+
+    monkeypatch.setattr(radio_live, "program", think)
+    monkeypatch.setattr(radio_live, "THOUGHT", {"live": (2, 1)})
+    monkeypatch.setattr(radio_live, "SURE", 0)
+    before = station.shown()["items"]
+    assert not asked
+    station._think()
+    after = station.shown()["items"]
+    assert [i["number"] for i in after[:2]] == [i["number"] for i in before[:2]]
+    assert [i["shown"] for i in after[2:4]] == ["Une histoire."] * 2
+    station._think()
+    assert asked == [2]  # there is enough
+    station.think_again()
+    assert "Une histoire." not in [i["shown"] for i in station.shown()["items"]]
+
+
+# --- The station of whole records
+
+
+@pytest.fixture
+def vinyl(station, monkeypatch):
+    monkeypatch.setattr(radio_live, "RECORD", (300, 6000))
+    made = radio_live.Station(print, "vinyl")
+    yield made
+    made._voices.shutdown(wait=True)
+
+
+def test_a_record_is_played_from_end_to_end(vinyl):
+    items = vinyl.shown()["items"]
+    records = vinyl._library.records
+    assert records
+    with RadioStore() as store:
+        there = pieces(store.last_aired(500, "vinyl"))
+        assert not store.last_aired(9)  # the other station has its own clock
+    for record in there:
+        paths = [t.path for t in vinyl._library.shelf().tracks]
+        assert [a.path for a in record] in [
+            [t.path for t in one] for one in records.values()
+        ] and paths
+    assert len({i["album"] for i in items}) >= 1
+
+
+def test_a_record_with_a_hole_is_not_one(vinyl):
+    whole = set(vinyl._library.records or vinyl.shown() and vinyl._library.records)
+    with LinerDatabase().connection() as conn:
+        conn.execute("UPDATE tracks SET track_number = track_number + 1")
+    assert whole and not radio_live._records(vinyl._library.shelf())
+
+
+def test_an_opinion_does_not_cut_a_record(vinyl):
+    vinyl.shown()
+    with RadioStore() as store:
+        now = int(time.time())
+        current = pieces(store.aired(now, station="vinyl"))[0]
+        vinyl.think_again()
+        left = store.aired(now, station="vinyl")
+    assert left[: len(current)] == current
+
+
+def test_the_host_presents_the_record(vinyl, monkeypatch):
+    given = []
+
+    def writer(prompt: str) -> str:
+        given.append(json.loads(prompt[prompt.rindex("MATERIAL: ") + 10 :]))
+        return two_parts(prompt)
+
+    monkeypatch.setattr(radio_commands, "by_agy", lambda model: writer)
+    monkeypatch.setattr(radio_live, "program", lambda *a, **k: [])
+    monkeypatch.setattr(radio_live, "seconds", lambda place: 30)
+    vinyl.shown()
+    vinyl._speak()
+    assert all(m["next"]["opens_an_album_played_whole"] for g in given for m in g)
+    shown_ = vinyl.shown()
+    # Who came in the middle of it may still read and hear what was said of it.
+    assert shown_["presented"]["text"]
+    assert shown_["presented"]["id"] in {i.id for i in vinyl.items()}
+    # Between two tracks of a record, nobody speaks.
+    with RadioStore() as store:
+        assert all(a.kind != ALBUM for a in store.last_aired(99, "vinyl") if a.voices)
 
 
 def test_the_own_names_are_read_without_the_library(home, monkeypatch):  # noqa: F811

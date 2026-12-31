@@ -60,8 +60,9 @@ public final class PlayerService extends MediaBrowserService {
     // Fetched before their turn, for a tunnel or a lift. More at home, before the road.
     private static final int AHEAD = 3, AHEAD_HOME = 10;
     private static final int TRIES = 60; // some twenty minutes without network
-    private static final long AWAY = 10 * 60_000; // later than this, the live radio went on
-    private static final long NEWS = 90_000; // the host has recorded what comes next by then
+    private static final long AWAY = 15_000; // later than this, the live radio went on
+    private static final long NEWS = 40_000; // the host may have recorded what comes next
+    private static final int DRIFT = 45; // seconds away from the air, before going back to it
 
     // What the screen shows.
     static volatile PlayerService running;
@@ -80,6 +81,8 @@ public final class PlayerService extends MediaBrowserService {
     private MediaPlayer after; // opened already, so that no silence comes between two tracks
     private int afterAt;
     private boolean ready, wanted, resume; // prepared; should play; paused by another sound
+    private volatile String station = Radio.LIVE; // the last one asked for
+    private boolean drifted; // what plays is no longer what is on the air
     private boolean tuning, held; // the live radio is asked for; Android keeps us alive
     private boolean trouble; // nothing plays, and the owner must do something
     private int startAt, reached, tries, passed; // milliseconds, twice; then failures
@@ -179,7 +182,7 @@ public final class PlayerService extends MediaBrowserService {
         switch (action) {
             case PLAY -> {
                 String asked = intent.getStringExtra("radio");
-                if (Radio.LIVE.equals(asked)) tune();
+                if (Radio.onAir(asked)) tune(asked);
                 for (Radio one : radios) {
                     if (one.id.equals(asked)) begin(one, intent.getIntExtra("index", 0));
                 }
@@ -257,6 +260,10 @@ public final class PlayerService extends MediaBrowserService {
         return wanted;
     }
 
+    String tuned() {
+        return Radio.name(station);
+    }
+
     boolean loading() {
         return wanted && !ready;
     }
@@ -286,20 +293,23 @@ public final class PlayerService extends MediaBrowserService {
         tuning = false;
         radio = asked;
         wanted = true;
+        drifted = false;
         kept().edit().putString("last", asked.id).apply();
         hold();
         open(at, 0, null);
     }
 
-    /** Join the radio that never stops where it is, in the middle of a track. */
-    private void tune() {
+    /** Join a radio that never stops where it is, in the middle of a track. */
+    private void tune(String asked) {
+        station = asked;
+        drifted = false;
         leave(false);
         radio = null;
         index = 0;
         wanted = tuning = true;
         trouble = false;
-        status = "Connexion à la radio…";
-        kept().edit().putString("last", Radio.LIVE).apply();
+        if (tries < 3) status = "Connexion à la radio…";
+        kept().edit().putString("last", asked).apply();
         int now = ++turn;
         hold();
         show();
@@ -307,8 +317,8 @@ public final class PlayerService extends MediaBrowserService {
             Radio found = null;
             int place = 0;
             try {
-                JSONObject said = new JSONObject(new String(Home.ask(this, "/live.json", null,
-                        60_000), StandardCharsets.UTF_8));
+                JSONObject said = new JSONObject(new String(Home.ask(this, "/" + asked + ".json",
+                        null, 60_000), StandardCharsets.UTF_8));
                 found = Radio.live(said);
                 place = said.getInt("position");
             } catch (IOException | JSONException | IllegalArgumentException error) {
@@ -319,17 +329,33 @@ public final class PlayerService extends MediaBrowserService {
             main.post(() -> {
                 if (turn != now) return;
                 tuning = false;
+                if (got == null && ++tries <= TRIES) {
+                    tuning = true;
+                    status = tries < 3 ? "Connexion à la radio…" : "Le réseau manque : la radio "
+                            + "reprendra seule. Tailscale est-il activé ?";
+                    show();
+                    main.postDelayed(() -> {
+                        if (turn == now) tune(asked);
+                    }, Math.min(20_000, 1500L * tries));
+                    return;
+                }
                 if (got == null || got.items.isEmpty()) {
                     trouble = true;
                     wanted = false;
+                    tries = 0;
                     status = got == null ? Asking.AWAY
                             : "Il n'y a pas encore de quoi faire une radio dans vos fichiers.";
                     show();
                     return;
                 }
                 radio = got;
-                boolean late = since > 5; // what the host said before it is over
-                open(late ? got.track(0) : 0, late ? since * 1000 : 0, null);
+                // Where the air is, the words of the host included.
+                int at = 0, left = since;
+                while (at < got.items.size() - 1 && got.items.get(at).host
+                        && left >= got.items.get(at).seconds) {
+                    left -= got.items.get(at++).seconds;
+                }
+                open(at, left > 5 ? left * 1000 : 0, null);
             });
         });
     }
@@ -343,8 +369,8 @@ public final class PlayerService extends MediaBrowserService {
                 return;
             }
         }
-        if (last.equals(Radio.LIVE) || !radios.isEmpty()) {
-            tune();
+        if (Radio.onAir(last) || !radios.isEmpty()) {
+            tune(Radio.onAir(last) ? last : Radio.LIVE);
             return;
         }
         tuning = true; // the car came before the app was opened
@@ -359,27 +385,29 @@ public final class PlayerService extends MediaBrowserService {
 
     /** The owner goes elsewhere in the playlist. */
     private void go(int at) {
-        if (radio == null) return;
+        if (radio == null || radio.live()) return;
         leave(player != null && ready && position() < duration() / 2);
         wanted = true;
         open(at, 0, null);
     }
 
     private void back() {
+        if (radio == null || radio.live()) return;
         if (position() > 4000 || index == 0) seek(0);
         else go(index - 1);
     }
 
     /** From sleeve to sleeve. After the last one, the playlist is over. */
     private void album(boolean next) {
-        if (radio == null) return;
+        if (radio == null || radio.live()) return;
         int at = Albums.beside(radio.albums(), index, next);
         if (at >= 0) go(at);
-        else if (!radio.live()) close();
+        else close();
     }
 
     /** The first place from there that the owner does not refuse. */
     private int follows(int at) {
+        if (radio.live()) return at; // what is on the air is on, and the refusal serves later
         Set<String> banned = kept().getStringSet("banned", Set.of());
         while (at < radio.items.size()
                 && banned.contains(radio.items.get(radio.track(at)).id)) at++;
@@ -390,9 +418,9 @@ public final class PlayerService extends MediaBrowserService {
     private void open(int from, int place, MediaPlayer chained) {
         if (radio == null) return;
         int at = follows(from);
-        if (at >= radio.items.size()) {
+        if (at >= radio.items.size() || drifted) {
             if (radio.live()) {
-                tune();
+                tune(radio.id);
                 return;
             }
             kept().edit().remove("at:" + radio.id).apply();
@@ -420,7 +448,7 @@ public final class PlayerService extends MediaBrowserService {
             beganAt = System.currentTimeMillis() / 1000;
         }
         show();
-        if (radio.live() && !item.host) onAir(item.number, startAt / 1000, now);
+        if (radio.live() && !item.host) onAir(item, now);
         else fetch(now);
         web.execute(this::send); // what waited for the network
     }
@@ -431,22 +459,37 @@ public final class PlayerService extends MediaBrowserService {
         ahead.execute(() -> prepare(playing, from, now));
     }
 
-    /** The clock of the live radio follows who listens, and tells what comes next. */
-    private void onAir(int number, int position, int now) {
+    /** The host gets to work once somebody listens, and the radio tells what comes next. */
+    private void onAir(Radio.Item heard, int now) {
+        int number = heard.number;
+        String on = radio.id;
         web.execute(() -> {
             Radio found = null;
+            int since = 0;
             try {
-                String said = new JSONObject().put("begins", number).put("position", position)
-                        .toString();
-                found = Radio.live(new JSONObject(new String(Home.ask(this, "/live",
-                        said.getBytes(StandardCharsets.UTF_8), 60_000), StandardCharsets.UTF_8)));
+                String said = new JSONObject().put("begins", number).put("on", on).toString();
+                JSONObject answer = new JSONObject(new String(Home.ask(this, "/live",
+                        said.getBytes(StandardCharsets.UTF_8), 60_000), StandardCharsets.UTF_8));
+                found = Radio.live(answer);
+                since = answer.getInt("position");
             } catch (IOException | JSONException | IllegalArgumentException later) {
                 Log.i(HostService.TAG, "it goes on with what it knows: " + later);
             }
             Radio got = found;
+            int there = since;
             main.post(() -> {
                 if (turn != now || radio == null) return;
-                if (got != null) replace(got, number);
+                if (got != null) {
+                    replace(got, number);
+                    // After a long tunnel, go back to what is on. Not in the middle of a track.
+                    long air = got.items.isEmpty() ? 0 : got.items.get(0).startsAt + there;
+                    long here = heard.startsAt + position() / 1000;
+                    for (Radio.Item one : got.items) {
+                        if (!one.host && one.number == number) here = one.startsAt
+                                + position() / 1000;
+                    }
+                    drifted = air > 0 && Math.abs(air - here) > DRIFT;
+                }
                 fetch(now);
                 main.postDelayed(() -> news(number, now), NEWS);
             });
@@ -456,10 +499,12 @@ public final class PlayerService extends MediaBrowserService {
     /** The host speaks before a track that comes: it was not recorded when this one began. */
     private void news(int number, int now) {
         if (turn != now || !wanted) return;
+        main.postDelayed(() -> news(number, now), NEWS);
+        String on = radio.id;
         web.execute(() -> {
             try {
-                Radio got = Radio.live(new JSONObject(new String(Home.ask(this, "/live.json",
-                        null), StandardCharsets.UTF_8)));
+                Radio got = Radio.live(new JSONObject(new String(Home.ask(this,
+                        "/" + on + ".json", null), StandardCharsets.UTF_8)));
                 main.post(() -> {
                     if (turn != now || radio == null || !replace(got, number)) return;
                     fetch(now);
@@ -475,6 +520,8 @@ public final class PlayerService extends MediaBrowserService {
         StringBuilder before = new StringBuilder(), then = new StringBuilder();
         for (Radio.Item one : radio.items) before.append(one.id).append(one.text);
         for (Radio.Item one : got.items) then.append(one.id).append(one.text);
+        before.append(radio.presented == null ? "" : radio.presented.id);
+        then.append(got.presented == null ? "" : got.presented.id);
         if (before.toString().contentEquals(then)) return false;
         for (int i = 0; i < got.items.size(); i++) {
             Radio.Item one = got.items.get(i);
@@ -593,6 +640,7 @@ public final class PlayerService extends MediaBrowserService {
         int place = position();
         leave(false);
         startAt = place;
+        drifted = false;
         for (int at = follows(index + 1); at < radio.items.size() && at <= index + AHEAD_HOME;
                 at = follows(at + 1)) {
             if (radio.items.get(at).host || !sound(radio.items.get(at)).exists()) continue;
@@ -611,7 +659,9 @@ public final class PlayerService extends MediaBrowserService {
         status = "Le réseau manque : la musique reprendra seule.";
         show();
         main.postDelayed(() -> {
-            if (turn == now && wanted && player == null) load(current(), true);
+            if (turn != now || !wanted || player != null) return;
+            if (radio.live()) tune(radio.id); // where the air is by then
+            else load(current(), true);
         }, Math.min(20_000, 1500L * tries));
         if (tries == 4) web.execute(() -> missing(now)); // is it the network, or this sound?
     }
@@ -640,8 +690,9 @@ public final class PlayerService extends MediaBrowserService {
             return;
         }
         long away = pausedAt == 0 ? 0 : System.currentTimeMillis() - pausedAt;
-        if (radio.live() && away > AWAY) {
-            tune();
+        // Without a player, it was turned off or the network was missing.
+        if (radio.live() && (player == null || away > AWAY)) {
+            tune(radio.id);
             return;
         }
         hold();
@@ -656,18 +707,32 @@ public final class PlayerService extends MediaBrowserService {
                 if (beganAt == 0) beganAt = System.currentTimeMillis() / 1000;
                 player.start();
                 pausedAt = 0;
-                if (away > 0) onAir(position() / 1000);
             }
         }
         show();
     }
 
-    private void onAir(int seconds) {
-        Radio.Item item = current();
-        if (radio.live() && item != null && !item.host) onAir(item.number, seconds, turn);
+    /** The owner stops the sound. A radio has no pause: it is turned off, and goes on. */
+    private void pause() {
+        if (radio != null && radio.live() || tuning) off();
+        else hush();
     }
 
-    private void pause() {
+    private void off() {
+        leave(false);
+        turn++;
+        wanted = resume = tuning = false;
+        startAt = 0;
+        if (radio == null) {
+            close();
+            return;
+        }
+        status = "Radio éteinte. Elle continue sans vous : Écouter pour la rejoindre.";
+        audio.abandonAudioFocusRequest(focus);
+        show();
+    }
+
+    private void hush() {
         wanted = false;
         resume = false;
         if (ready && player.isPlaying()) {
@@ -678,11 +743,10 @@ public final class PlayerService extends MediaBrowserService {
     }
 
     private void seek(int place) {
-        if (radio == null) return;
+        if (radio == null || radio.live()) return;
         if (ready) {
             player.seekTo(place, MediaPlayer.SEEK_CLOSEST);
             reached = place;
-            onAir(place / 1000);
         }
         show();
         main.postDelayed(this::show, 300); // once it is there
@@ -694,7 +758,7 @@ public final class PlayerService extends MediaBrowserService {
             if (resume) play();
         } else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
             boolean was = wanted;
-            pause();
+            hush();
             resume = was;
         } else if (change == AudioManager.AUDIOFOCUS_LOSS) {
             pause();
@@ -737,7 +801,7 @@ public final class PlayerService extends MediaBrowserService {
         item.marks.said(says);
         // The playlist still names it: this phone passes over it from now on.
         banned(this, item.id, BAN.equals(says));
-        if (BAN.equals(says)) go(radio.track(index) + 1);
+        if (BAN.equals(says)) go(radio.track(index) + 1); // but on the air it ends first
         status = (BAN.equals(says) ? "Plus jamais : " : LIKE.equals(says) ? "Aimé : "
                 : "Avis retiré : ") + item.title;
         show();
@@ -805,10 +869,11 @@ public final class PlayerService extends MediaBrowserService {
                 all.sort(Comparator.comparingLong(one -> -kept.getLong("played:" + one.id, 0)));
                 String last = kept.getString("last", Radio.LIVE);
                 boolean lists = parent.equals(RECENT) && !all.isEmpty()
-                        && !last.equals(Radio.LIVE);
-                if (!lists) {
-                    made.add(playable(Radio.LIVE, "Radio en continu",
-                            "Vos fichiers, sans fin", null));
+                        && !Radio.onAir(last);
+                for (String one : Radio.AIR) {
+                    // Android shows one thing only to go on with.
+                    if (parent.equals(RECENT) && (lists || !one.equals(last))) continue;
+                    made.add(playable(one, Radio.name(one), Radio.about(one), null));
                 }
                 int most = parent.equals(NOW) ? 6 : lists ? 1 : 0;
                 for (Radio one : all.subList(0, Math.min(all.size(), most))) made.add(list(one));
@@ -864,8 +929,8 @@ public final class PlayerService extends MediaBrowserService {
     }
 
     private void chosen(String id) {
-        if (id.equals(Radio.LIVE)) {
-            tune();
+        if (Radio.onAir(id)) {
+            tune(id);
             return;
         }
         String[] parts = id.split(":");
@@ -881,6 +946,10 @@ public final class PlayerService extends MediaBrowserService {
     /** « Mets du Miles Davis » : a playlist of this name, else a track, an album, an artist. */
     private void spoken(String words) {
         String asked = plain(words);
+        if (asked.contains("vinyl") || asked.contains("disque")) {
+            tune(Radio.VINYL);
+            return;
+        }
         for (Radio one : radios) {
             if (asked.isEmpty() || !plain(one.name).contains(asked)) continue;
             chosen(LIST + one.id);
@@ -896,7 +965,7 @@ public final class PlayerService extends MediaBrowserService {
                 return;
             }
         }
-        tune();
+        tune(Radio.LIVE);
     }
 
     private static String plain(String text) {
@@ -1051,7 +1120,7 @@ public final class PlayerService extends MediaBrowserService {
                     : PlaybackState.STATE_ERROR);
             if (!tuning) now.setErrorMessage(status);
             session.setMetadata(new MediaMetadata.Builder().putString(
-                    MediaMetadata.METADATA_KEY_TITLE, "Radio en continu").build());
+                    MediaMetadata.METADATA_KEY_TITLE, Radio.name(station)).build());
             session.setPlaybackState(now.build());
             if (held) getSystemService(NotificationManager.class).notify(2, notification());
             return;
@@ -1071,7 +1140,7 @@ public final class PlayerService extends MediaBrowserService {
         if (trouble) state.setErrorMessage(status);
         state.addCustomAction(LIKE, track.marks.liked() ? "Ne plus aimer" : "J'aime",
                 track.marks.liked() ? R.drawable.like : R.drawable.like_open);
-        if (Albums.some(radio.albums())) {
+        if (!radio.live() && Albums.some(radio.albums())) {
             state.addCustomAction(NEXT_ALBUM, "Album suivant", R.drawable.next_album);
             state.addCustomAction(BACK_ALBUM, "Album précédent", R.drawable.previous_album);
         }
@@ -1090,13 +1159,15 @@ public final class PlayerService extends MediaBrowserService {
     }
 
     private PlaybackState.Builder state(int now) {
-        return new PlaybackState.Builder()
-                .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
-                        | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_SKIP_TO_NEXT
-                        | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_SEEK_TO
-                        | PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM
-                        | PlaybackState.ACTION_PLAY_FROM_MEDIA_ID
-                        | PlaybackState.ACTION_PLAY_FROM_SEARCH | PlaybackState.ACTION_STOP)
+        // The headphones and the wheel only know "pause": on the air it turns the radio off.
+        long actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
+                | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_STOP
+                | PlaybackState.ACTION_PLAY_FROM_MEDIA_ID | PlaybackState.ACTION_PLAY_FROM_SEARCH;
+        if (radio == null ? !tuning : !radio.live()) {
+            actions |= PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS
+                    | PlaybackState.ACTION_SEEK_TO | PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM;
+        }
+        return new PlaybackState.Builder().setActions(actions)
                 .setState(now, position(), 1);
     }
 
@@ -1105,6 +1176,10 @@ public final class PlayerService extends MediaBrowserService {
         if (queued == radio && index >= queuedAt && index < queuedAt + 30) return;
         queued = radio;
         queuedAt = index;
+        if (radio.live()) { // nothing to choose there
+            session.setQueue(null);
+            return;
+        }
         List<MediaSession.QueueItem> made = new ArrayList<>();
         for (int i = index; i < Math.min(radio.items.size(), index + 60); i++) {
             Radio.Item item = radio.items.get(i);

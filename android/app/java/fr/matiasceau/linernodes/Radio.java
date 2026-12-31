@@ -8,19 +8,23 @@ import org.json.JSONObject;
 
 /** A playlist of the radio, made of the owner's own files. */
 final class Radio {
-    static final String LIVE = "live"; // the one that never stops
+    // Those that never stop: nobody pauses them, nor goes past a track.
+    static final String LIVE = "live", VINYL = "vinyl";
+    static final List<String> AIR = List.of(LIVE, VINYL);
 
     static final class Item {
         String id, title, artist, album, why;
         String text; // what the host says, when it is them
         boolean host; // the host speaks, and it is no track
         int seconds, number; // its place on the air, for the one that never stops
+        long startsAt; // on the air, in seconds
         Marks marks;
     }
 
     String id, name;
     long madeAt;
     Cover cover;
+    Item presented; // what the host said of the record on the air, for who comes late
     final List<Item> items = new ArrayList<>();
     private List<String> albums;
 
@@ -43,11 +47,31 @@ final class Radio {
     /** What is on the air now, and what comes after it. */
     static Radio live(JSONObject from) throws JSONException {
         Radio radio = new Radio();
-        radio.id = LIVE;
+        radio.id = from.getString("id");
+        if (!onAir(radio.id)) throw new JSONException("not a station");
         radio.name = from.getString("name");
         radio.cover = new Cover(from);
         radio.read(from.getJSONArray("items"));
+        JSONObject sleeve = from.optJSONObject("presented");
+        if (sleeve != null) {
+            radio.presented = new Item();
+            radio.presented.id = id(sleeve);
+            radio.presented.text = sleeve.getString("text");
+        }
         return radio;
+    }
+
+    static boolean onAir(String id) {
+        return AIR.contains(id);
+    }
+
+    static String name(String station) {
+        return VINYL.equals(station) ? "Vinyle" : "Radio en continu";
+    }
+
+    static String about(String station) {
+        return VINYL.equals(station) ? "Un disque après l'autre, de bout en bout"
+                : "Vos fichiers, sans fin";
     }
 
     private void read(JSONArray from) throws JSONException {
@@ -64,13 +88,14 @@ final class Radio {
             item.text = said.optString("text", item.host ? item.title : "");
             item.seconds = said.getInt("seconds");
             item.number = said.optInt("number");
+            item.startsAt = said.optLong("starts_at");
             item.marks = new Marks(said);
             items.add(item);
         }
     }
 
     boolean live() {
-        return LIVE.equals(id);
+        return onAir(id);
     }
 
     /** The track that a place of the list is about: the one the host speaks before, or itself. */

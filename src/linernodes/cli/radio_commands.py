@@ -558,6 +558,7 @@ def _present(
     | None = None,  # and here, whatever is around: what to tell
     ready: Ready | None = None,
     home: str = "",  # the address of a playlist that may be played in any order
+    opens: Collection[int] = (),  # albums to present there, at length
 ) -> tuple[dict[int, Spoken], list[dict[str, str]]]:
     """What the host says, by the number of the track it comes before.
 
@@ -618,6 +619,7 @@ def _present(
                 corrected,
                 _years(),
                 lambda one: noted.get(one.track.song, []),
+                opens,
             )
         advice = [a.name for a in store.advice(now) if a.kind == "host"]
         held = settings.shown(config.config.get("host") or {})
@@ -636,7 +638,7 @@ def _present(
                 *store.last_said(30),
             ],
             held["name"],
-            settings.LENGTHS[held["length"]],
+            settings.LENGTHS["long" if opens else held["length"]],
         )
         model = config.get("host", "model", settings.MODEL)
         voice = held["voice"]
@@ -1283,7 +1285,8 @@ def radio_serve(port: int) -> None:
             opinion = cast(Opinion, says)
             now, names = int(time.time()), (known.artist, known.title)
             store.say(now, known.recording, *names, opinion)
-        station.think_again()
+        for station in stations.values():
+            station.think_again()
         tell(f"{says}: {known.title} / {known.artist}")
         return radio_notes.outcome(says, known)
 
@@ -1308,9 +1311,9 @@ def radio_serve(port: int) -> None:
     from .radio_talk import Desk, dress
 
     desk, folder = Desk(), live.default_folder()
-    station = radio_live.Station(tell)
+    stations = radio_live.stations(tell)
     if local:
-        local.more = station.items
+        local.more = lambda: [i for s in stations.values() for i in s.items()]
         local.album = radio_live.album_of
         local.words = radio_live.words
     with (
@@ -1323,7 +1326,7 @@ def radio_serve(port: int) -> None:
         server.covers = radio_covers.shown
         server.settings = radio_settings.Settings()
         server.atlas = radio_atlas.Atlases(local)
-        server.station = station
+        server.stations = stations
         server.note = radio_notes.Notes(tell).note
         server.mark = radio_notes.mark
         server.play = radio_live.play

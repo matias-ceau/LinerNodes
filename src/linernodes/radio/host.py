@@ -173,6 +173,7 @@ def material(
     corrected: Callable[[int], list[str]] = lambda place: [],
     years: Callable[[Choice], dict[str, int]] = lambda choice: {},
     noted: Callable[[Choice], list[str]] = lambda choice: [],
+    opens: Collection[int] = (),  # an album played whole, however few its tracks
 ) -> list[dict[str, Any]]:
     """All the host may tell, for each place where they speak."""
     found = []
@@ -189,7 +190,7 @@ def material(
                 "next": {
                     **_facts(shelf, choice),
                     "link_with_the_one_before": choice.why if place else "",
-                    "opens_an_album_played_whole": place in whole,
+                    "opens_an_album_played_whole": place in whole or place in opens,
                     "their_listens_by_year": years(choice),
                     "about_the_track": story(song)[:SONG] if song else "",
                     "about_the_album": story(album)[:ALBUM] if album else "",
@@ -377,10 +378,10 @@ def record(sound: bytes, text: str, title: str, folder: Path) -> Spoken:
         new.unlink(missing_ok=True)
         raise HostError(f"ffmpeg: {done.stderr.decode(errors='replace').strip()[:200]}")
     new.replace(path)
-    return Spoken(f"{folder.name}/{name}", title, _seconds(path))
+    return Spoken(f"{folder.name}/{name}", title, seconds(path))
 
 
-def _seconds(path: Path) -> int:
+def seconds(path: Path) -> int:
     from mutagen.mp3 import MP3
 
     return round(MP3(path).info.length)

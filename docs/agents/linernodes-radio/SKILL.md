@@ -31,7 +31,7 @@ description: Make playlists from the owner's own music and habits with the Liner
 | "My father played this in the car", a memory or a remark on a track | `linernodes radio note TRACK "their words" --json`: TRACK is an `id` of `show`, or a path. It goes to the note of the album or artist, and the host reads it. Without text, it shows what is written; `--forget N` takes one back |
 | "Tell me something about this one", "say something else there" | `radio do '[{"do": "retell", "track": 7}]'`: on any track, even where the host was silent |
 | Whole albums, one after the other | `linernodes radio albums --count 5 --json` (`--from`, `--genre`, `--mood`, `--name`; `--spotify` to write there; `--no-host`). Some minutes with the host: in the background |
-| "What is on the radio?" (the one that never stops, in the app) | `linernodes radio live --json` |
+| "What is on the radio?" (the one that never stops, in the app) | `linernodes radio live --json`; `--vinyl` for the station of whole records. Nobody can skip or pause them: an opinion changes what is planned next |
 | "More Bill Evans" / "less rock this week" / "never Queen" | `linernodes radio advise more "Bill Evans"` / `advise less rock --days 7` / `advise never Queen` |
 | "Talk less", "no dates", "tell me about the labels" | `linernodes radio advise host "..."`, in their words |
 | "AFX is Aphex Twin!", "Moondog is not punk" | `radio do '[{"do": "know", "kind": "same", "names": ["AFX", "Aphex Twin"]}]'`: learned for good. Add a `retell` for the passage that was wrong |

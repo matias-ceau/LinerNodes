@@ -19,7 +19,9 @@ import android.widget.TextView;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -28,7 +30,8 @@ import org.json.JSONObject;
 public final class MainActivity extends Sized {
     private final Handler main = new Handler(Looper.getMainLooper());
     private LinearLayout all, live, host, choice, lists, step, grey, controls;
-    private TextView title, voice, state, onAir;
+    private TextView title, voice, state;
+    private final Map<String, TextView> onAir = new HashMap<>();
     private TextView backAlbum, nextAlbum;
     private Switch there; // the host, or nobody
     private Program listed;
@@ -52,7 +55,8 @@ public final class MainActivity extends Sized {
                 v -> startActivity(new Intent(this, SettingsActivity.class))));
         Look.add(all, head, 0);
         host = Look.add(all, host(), Look.EDGE);
-        live = Look.add(all, live(), Look.GAP);
+        live = Look.add(all, Look.column(this), 0);
+        for (String station : Radio.AIR) Look.add(live, live(station), Look.GAP);
         choice = Look.add(all, Look.column(this), 0);
         lists = Look.add(all, Look.column(this), 0);
         Look.tabs(this, 0, R.color.card, R.color.ink, R.color.ink_soft);
@@ -109,34 +113,34 @@ public final class MainActivity extends Sized {
     }
 
     /** The radio that never stops: what is on now, and one press to join it. */
-    private LinearLayout live() {
-        LinearLayout card = Look.pressed(this, v -> Shelf.tune(this));
+    private LinearLayout live(String station) {
+        LinearLayout card = Look.pressed(this, v -> Shelf.tune(this, station));
         LinearLayout words = Look.column(this);
         words.setPadding(Look.dp(this, 6), 0, 0, 0);
-        Look.add(words, Look.name(this, "Radio en continu"), 0);
-        onAir = Look.add(words, Look.small(this, "Vos fichiers, sans fin"), 2);
+        Look.add(words, Look.name(this, Radio.name(station)), 0);
+        onAir.put(station, Look.add(words, Look.small(this, Radio.about(station)), 2));
         card.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
-        card.addView(Look.disc(this, 48, R.drawable.play, "Écouter la radio en continu", false,
-                v -> Shelf.tune(this)));
+        card.addView(Look.disc(this, 48, R.drawable.play, "Écouter : " + Radio.name(station), false,
+                v -> Shelf.tune(this, station)));
         return card;
     }
 
     /** Asked only when the app is opened: the radio has nothing to compute meanwhile. */
     private void onAir() {
         new Thread(() -> {
-            String line = "";
-            try {
-                Radio now = Radio.live(new JSONObject(new String(Home.ask(this, "/live.json",
-                        null, 60_000), StandardCharsets.UTF_8)));
-                if (now.items.isEmpty()) return;
-                Radio.Item one = now.items.get(now.track(0));
-                line = "En ce moment : " + one.title + " – " + one.artist;
-            } catch (IOException | JSONException | IllegalArgumentException away) {
-                Log.i(HostService.TAG, "nothing on the air: " + away);
-                return;
+            for (String station : Radio.AIR) {
+                try {
+                    Radio now = Radio.live(new JSONObject(new String(Home.ask(this,
+                            "/" + station + ".json", null, 60_000), StandardCharsets.UTF_8)));
+                    if (now.items.isEmpty()) continue;
+                    Radio.Item one = now.items.get(now.track(0));
+                    String said = "En ce moment : " + (station.equals(Radio.VINYL) ? one.album
+                            : one.title) + " – " + one.artist;
+                    runOnUiThread(() -> Look.say(onAir.get(station), said));
+                } catch (IOException | JSONException | IllegalArgumentException away) {
+                    Log.i(HostService.TAG, "nothing on the air: " + away);
+                }
             }
-            String said = line;
-            runOnUiThread(() -> Look.say(onAir, said));
         }).start();
     }
 

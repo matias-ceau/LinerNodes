@@ -22,7 +22,9 @@ WEIGHTS = {
     "writer": 2.0,
     "label": 2.0,
     "genre": 3.0,
+    "sound": 3.0,
 }
+WEAK = ("genre", "sound")  # links that many tracks share
 ARTIST_GAP = 5  # tracks before the same artist comes back
 AGAIN_AFTER = 14 * DAY  # before the radio plays a recording again
 TRIES = 6  # to find on Spotify something never heard
@@ -59,7 +61,8 @@ class Chooser:
         shelf: Shelf,
         store: RadioStore | None = None,
         *,
-        explore: float = 0.4,
+        # How often to leave what is known, or what says it from the last choices.
+        explore: float | Callable[[list[Track]], float] = 0.4,
         among: Iterable[Track] | None = None,
         rng: random.Random | None = None,
         liked: Iterable[str] = (),  # recordings, beside the opinions of the store
@@ -68,12 +71,14 @@ class Chooser:
         discover: float = 0,  # how often to give what was never heard
         locate: Callable[[Track], bool] = lambda track: True,  # can it be played?
         surprise: float = 0,  # how often to forget the tastes
+        beside: Callable[[Track], Iterable[Link]] = lambda track: (),  # more links
     ) -> None:
         self.shelf, self.store, self.explore = shelf, store, explore
         allowed = set(shelf.tracks if among is None else among)
         self.fresh = {t for t in allowed if t.new}
         self.among = allowed - self.fresh
         self.discover, self.locate, self.surprise = discover, locate, surprise
+        self.beside = beside
         self.rng, self.clock = rng or random.Random(), clock
         self.chosen: list[Track] = []
         self.liked, self.banned = frozenset(liked), frozenset(banned)
@@ -112,8 +117,8 @@ class Chooser:
             self._surprising = False
 
     def _after(self, before: Track) -> Choice:
-        links = list(self.shelf.links(before))
-        strong = [link for link in links if link.kind != "genre"]
+        links = [*self.shelf.links(before), *self.beside(before)]
+        strong = [link for link in links if link.kind not in WEAK]
         # No draw without need: the same seed keeps giving the same choices.
         if self.discover and self.rng.random() < self.discover:
             for _ in range(TRIES):
@@ -125,7 +130,8 @@ class Chooser:
                 if self.locate(found[1]):
                     return self._followed(before, *found)
                 self.fresh.discard(found[1])
-        new = self._surprising or self.rng.random() < self.explore
+        explore = self.explore(self.chosen) if callable(self.explore) else self.explore
+        new = self._surprising or self.rng.random() < explore
         # What the owner knows best is often what has the fewest credits. Half of the time,
         # a true link counts more than having the wanted sort.
         if self.rng.random() < 0.5:
@@ -189,6 +195,21 @@ class Chooser:
             near = [t for t in tracks if t.year and abs(t.year - before.year) <= 12]
             tracks = near or tracks
         return link, self._draw(tracks)
+
+    def allowed(self, tracks: Iterable[Track]) -> list[Track]:
+        """Those of the tracks that may come next, whatever their artist."""
+        self._read_store()
+        return self._open(tracks, gap=False)
+
+    def weight(self, track: Track) -> float:
+        """How much the owner is thought to want it."""
+        return self._weight(track)
+
+    def loves(self, track: Track) -> bool:
+        return (
+            track.recording in self.liked
+            or self._opinions.get(track.recording) == "like"
+        )
 
     def _favourite(self, kind: str, why: str) -> Choice:
         everything = sorted(self.among, key=lambda t: t.path)

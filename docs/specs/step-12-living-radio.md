@@ -13,7 +13,7 @@
 ## Design
 
 - **An opinion was lost** when the track had not been given by the radio itself: half of those of the presented playlists. `/say` now looks in the program and the library, and answers 400 for what it does not know, instead of accepting all.
-- **The live radio is a list of hours, not a process.** `aired` keeps each track with the hour it begins. Nothing runs while nobody listens: the tracks that would have played meanwhile are chosen when somebody asks. A listener who skips or pauses moves the clock (`POST /live`). The host is recorded for the next tracks only once somebody listens, and one time.
+- **The live radio is a list of hours, not a process.** `aired` keeps each track with the hour it begins. Nothing runs while nobody listens: the tracks that would have played meanwhile are chosen when somebody asks. A listener who skips or pauses moves the clock (`POST /live`; no longer since step 13). The host is recorded for the next tracks only once somebody listens, and one time.
 - **Remarks are never deleted**: taken back, they are only marked.
 - **Albums are not a kind of playlist**, they are seen in any of them from the order of its tracks. Two whole albums at least make the arrows appear.
 - **The player is a `MediaBrowserService`.** Only Android, its car, assistant and watch, and apps signed with our key may browse it.
