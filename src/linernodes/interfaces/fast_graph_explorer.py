@@ -14,11 +14,13 @@ import streamlit as st
 # Handle imports
 try:
     from ..backend.database.models import DatabaseManager
+    from ..look import EDGES, GRAPH, ICON, NODES, SHAPES
 except ImportError:
     import os
 
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
     from linernodes.backend.database.models import DatabaseManager
+    from linernodes.look import EDGES, GRAPH, ICON, NODES, SHAPES
 
 
 class FastMusicGraphExplorer:
@@ -29,12 +31,7 @@ class FastMusicGraphExplorer:
         self.db_manager = DatabaseManager(Path(db_path) if db_path else None)
 
         # Color scheme
-        self.entity_colors = {
-            "album": "#ff6b6b",
-            "artist": "#4ecdc4",
-            "track": "#45b7d1",
-            "genre": "#96ceb4",
-        }
+        self.entity_colors = NODES
 
         # Performance cache
         self._cache = {}
@@ -214,7 +211,7 @@ class FastMusicGraphExplorer:
             x=edge_x,
             y=edge_y,
             mode="lines",
-            line={"width": 0.5, "color": "#888"},
+            line={"width": 0.5, "color": EDGES},
             hoverinfo="none",
             showlegend=False,
         )
@@ -249,6 +246,7 @@ class FastMusicGraphExplorer:
                     marker={
                         "size": buf["sizes"],
                         "color": buf["color"],
+                        "symbol": SHAPES.get(node_type, "circle"),
                         "opacity": 0.8,
                     },
                     text=buf["texts"],
@@ -278,7 +276,7 @@ class FastMusicGraphExplorer:
             ],
             xaxis={"showgrid": False, "zeroline": False, "showticklabels": False},
             yaxis={"showgrid": False, "zeroline": False, "showticklabels": False},
-            plot_bgcolor="white",
+            **GRAPH,
         )
 
         return fig
@@ -286,9 +284,11 @@ class FastMusicGraphExplorer:
 
 def main():
     """Streamlit app for fast graph exploration."""
-    st.set_page_config(page_title="LinerNodes Fast Graph", layout="wide")
+    st.set_page_config(
+        page_title="LinerNodes Fast Graph", page_icon=ICON, layout="wide"
+    )
 
-    st.title("🚀 LinerNodes Fast Graph Explorer")
+    st.title("LinerNodes Fast Graph Explorer")
     st.caption("Local data only - No external API calls - Optimized for speed")
 
     # Initialize explorer

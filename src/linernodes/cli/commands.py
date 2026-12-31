@@ -34,6 +34,7 @@ from linernodes.knowledge_graph.markdown_cards import MarkdownCardGenerator
 from linernodes.knowledge_graph.models import EntityType
 from linernodes.knowledge_graph.musicbrainz_integration import MusicBrainzIntegration
 from linernodes.logging.setup import setup_logging
+from linernodes.look import STREAMLIT
 
 _cli_logger = setup_logging("linernodes.cli")
 
@@ -721,6 +722,7 @@ def web(ctx: click.Context, port: int) -> None:
             str(port),
             "--server.headless",
             "true",
+            *STREAMLIT,
         ],
         check=False,
     )
@@ -749,6 +751,7 @@ def graph(ctx: click.Context, port: int) -> None:
             str(port),
             "--server.headless",
             "true",
+            *STREAMLIT,
         ],
         check=False,
     )

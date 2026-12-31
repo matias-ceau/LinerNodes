@@ -7,6 +7,7 @@ import streamlit as st
 from linernodes.backend.database.models import DatabaseManager
 from linernodes.backend.player.mpd_controller import MpdController
 from linernodes.config.config_manager import ConfigManager
+from linernodes.look import ICON
 
 
 class WebInterface:
@@ -45,10 +46,10 @@ class WebInterface:
     def render_header(self):
         """Render the page header."""
         st.set_page_config(
-            page_title="LinerNodes Music Player", page_icon="🎵", layout="wide"
+            page_title="LinerNodes Music Player", page_icon=ICON, layout="wide"
         )
 
-        st.title("🎵 LinerNodes Music Player")
+        st.title("LinerNodes Music Player")
         st.markdown("**Modular MPD Web Interface**")
 
     def render_connection_status(self):

@@ -8,6 +8,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal
 from textual.reactive import reactive
+from textual.theme import Theme
 from textual.widgets import (
     Button,
     DataTable,
@@ -19,6 +20,18 @@ from textual.widgets import (
 )
 
 from ..backend.player.mpd_controller import MpdController
+from ..look import CARD, EDGES, INK, PAPER, PETROL, SOFT
+
+LOOK = Theme(
+    name="linernodes",
+    primary=SOFT,
+    secondary=EDGES,
+    accent=INK,
+    foreground=INK,
+    background=PAPER,
+    surface=CARD,
+    panel=PETROL,
+)
 
 
 def run_tui() -> None:
@@ -72,8 +85,8 @@ class MusicPlayerTUI(App[None]):
     CSS = """
     Screen {
         layout: grid;
-        grid-size: 1 4;
-        grid-rows: auto 1fr auto auto;
+        grid-size: 1 3;
+        grid-rows: 8 5 1fr;
     }
     
     #player-status {
@@ -124,6 +137,8 @@ class MusicPlayerTUI(App[None]):
         super().__init__()
         self.controller: MpdController | None = None
         self.status_widget: PlayerStatus | None = None
+        self.register_theme(LOOK)
+        self.theme = LOOK.name
 
     def compose(self) -> ComposeResult:
         """Create child widgets for the app."""

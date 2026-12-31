@@ -24,11 +24,13 @@ if __package__:
     from ..backend.database.models import DatabaseManager
     from ..knowledge_graph.graph_db import KnowledgeGraphDB
     from ..knowledge_graph.markdown_cards import MarkdownCardGenerator
+    from ..look import EDGES, GRAPH, ICON, NODES, OTHER, PAPER, SHAPES, SOFT
 else:  # run as a script by Streamlit
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from linernodes.backend.database.models import DatabaseManager
     from linernodes.knowledge_graph.graph_db import KnowledgeGraphDB
     from linernodes.knowledge_graph.markdown_cards import MarkdownCardGenerator
+    from linernodes.look import EDGES, GRAPH, ICON, NODES, OTHER, PAPER, SHAPES, SOFT
 
 if TYPE_CHECKING:
     import plotly.graph_objects as _go
@@ -46,14 +48,7 @@ class MusicGraphExplorer:
         self._cached_graph_data: dict = {}
 
         # Color scheme for different entity types
-        self.entity_colors = {
-            "album": "#ff6b6b",  # Red
-            "artist": "#4ecdc4",  # Teal
-            "track": "#45b7d1",  # Blue
-            "genre": "#96ceb4",  # Green
-            "label": "#f7b267",  # Orange
-            "person": "#b388eb",  # Purple
-        }
+        self.entity_colors = NODES
 
         # Size mapping for different entity types
         self.entity_sizes = {
@@ -94,7 +89,7 @@ class MusicGraphExplorer:
         node_list = []
         for node in nodes:
             # Add color and size attributes for visualization
-            color = self.entity_colors.get(node["type"], "#888888")
+            color = self.entity_colors.get(node["type"], OTHER)
             size = self.entity_sizes.get(node["type"], 15)
 
             node_list.append(
@@ -159,7 +154,7 @@ class MusicGraphExplorer:
         # Bulk operations using cached data
         node_list = []
         for node in nodes:
-            color = self.entity_colors.get(node["type"], "#888888")
+            color = self.entity_colors.get(node["type"], OTHER)
             size = self.entity_sizes.get(node["type"], 15)
 
             node_list.append(
@@ -247,7 +242,7 @@ class MusicGraphExplorer:
         edge_trace = go.Scatter(  # type: ignore[union-attr]
             x=edge_x,
             y=edge_y,
-            line={"width": 0.5, "color": "#888"},
+            line={"width": 0.5, "color": EDGES},
             hoverinfo="none",
             mode="lines",
         )
@@ -284,10 +279,11 @@ class MusicGraphExplorer:
                 marker={
                     "showscale": False,
                     "color": self.entity_colors[entity_type],
+                    "symbol": SHAPES.get(entity_type, "circle"),
                     "size": self.entity_sizes[entity_type]
                     if len(nodes_of_type) < 2000
                     else max(4, self.entity_sizes[entity_type] // 2),
-                    "line": {"width": 1, "color": "white"}
+                    "line": {"width": 1, "color": PAPER}
                     if len(nodes_of_type) < 5000
                     else {"width": 0},
                 },
@@ -316,12 +312,12 @@ class MusicGraphExplorer:
                         "y": -0.002,
                         "xanchor": "left",
                         "yanchor": "bottom",
-                        "font": {"color": "#888", "size": 12},
+                        "font": {"color": SOFT, "size": 12},
                     }
                 ],
                 xaxis={"showgrid": False, "zeroline": False, "showticklabels": False},
                 yaxis={"showgrid": False, "zeroline": False, "showticklabels": False},
-                plot_bgcolor="white",
+                **GRAPH,
             ),
         )
 
@@ -371,7 +367,7 @@ class MusicGraphExplorer:
                 st.write(f"Found {len(matches)} matches:")
                 for node in matches[:20]:  # Show first 20 matches for large datasets
                     node_type = node["type"]
-                    color = self.entity_colors.get(node_type, "#888888")
+                    color = self.entity_colors.get(node_type, OTHER)
                     st.write(
                         f"<div style='background: {color}20; padding: 5px; margin: 2px; border-radius: 3px;'>"
                         f"<strong>{node['name']}</strong> ({node_type})"
@@ -389,12 +385,12 @@ class MusicGraphExplorer:
             raise RuntimeError("streamlit is required to run the UI")
         st.set_page_config(
             page_title="LinerNodes Graph Explorer",
-            page_icon="🕸️",
+            page_icon=ICON,
             layout="wide",
             initial_sidebar_state="expanded",
         )
 
-        st.title("🕸️ Music Knowledge Graph")
+        st.title("Music Knowledge Graph")
         st.markdown("**Explore your music collection as an interconnected network**")
 
         # Sidebar controls
@@ -468,9 +464,11 @@ class MusicGraphExplorer:
 
             st.markdown("---")
             st.subheader("Legend")
+            marks = {"square": "■", "diamond": "◆"}
             for entity_type, color in self.entity_colors.items():
+                mark = marks.get(SHAPES.get(entity_type, ""), "●")
                 st.write(
-                    f"<span style='color: {color}; font-size: 20px;'>●</span> {entity_type.title()}",
+                    f"<span style='color: {color}; font-size: 20px;'>{mark}</span> {entity_type.title()}",
                     unsafe_allow_html=True,
                 )
 
