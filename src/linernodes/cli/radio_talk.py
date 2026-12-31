@@ -1231,6 +1231,9 @@ def _speak(
             _tell(number)
         for one in slow:
             one()
+        from .radio_maker import finish  # it is made of this file
+
+        finish()
         with RadioStore() as store:
             last = next(t for t in store.talks(50) if t.number == number)
         if as_json:

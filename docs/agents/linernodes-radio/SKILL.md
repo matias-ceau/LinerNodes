@@ -28,6 +28,10 @@ description: Make playlists from the owner's own music and habits with the Liner
 | "That link makes no sense" / "that passage is great" | `radio do '[{"do": "judge", "track": 7, "verdict": "bad", "note": "their words"}]'` |
 | A question about the music you cannot answer from `show` | `linernodes radio talk "their words" --json`: it reads the credits and the articles |
 | "I love this one" / "not this song" | `linernodes radio like --track ID` / `ban --track ID` |
+| "My father played this in the car", a memory or a remark on a track | `linernodes radio note TRACK "their words" --json`: TRACK is an `id` of `show`, or a path. It goes to the note of the album or artist, and the host reads it. Without text, it shows what is written; `--forget N` takes one back |
+| "Tell me something about this one", "say something else there" | `radio do '[{"do": "retell", "track": 7}]'`: on any track, even where the host was silent |
+| Whole albums, one after the other | `linernodes radio albums --count 5 --json` (`--from`, `--genre`, `--mood`, `--name`; `--spotify` to write there; `--no-host`). Some minutes with the host: in the background |
+| "What is on the radio?" (the one that never stops, in the app) | `linernodes radio live --json` |
 | "More Bill Evans" / "less rock this week" / "never Queen" | `linernodes radio advise more "Bill Evans"` / `advise less rock --days 7` / `advise never Queen` |
 | "Talk less", "no dates", "tell me about the labels" | `linernodes radio advise host "..."`, in their words |
 | "AFX is Aphex Twin!", "Moondog is not punk" | `radio do '[{"do": "know", "kind": "same", "names": ["AFX", "Aphex Twin"]}]'`: learned for good. Add a `retell` for the passage that was wrong |
@@ -54,6 +58,8 @@ ACTIONS is a JSON list. Tracks are the numbers of `show`, all as they were befor
 | Action | Keys |
 | --- | --- |
 | `remove`, `like`, `ban` | `track`; `ban` takes it off too, for good |
+| `unlike` | `track`: takes back a like or a ban |
+| `note`, `erase` | `track` and `text`: their own words, for their notes; `note`: the number of one to take back |
 | `move` | `track`, `after` (0 is the start) |
 | `add` | `artist`, `title`, `after` |
 | `order` | `tracks`: every number once, in the new order |
@@ -61,6 +67,7 @@ ACTIONS is a JSON list. Tracks are the numbers of `show`, all as they were befor
 | `judge` | `verdict` (`good`, `bad`, `none`), `track` and `note`; without `track`, the whole playlist |
 | `make` | the radio's own playlist again: `from`, `genre`, `mood`, `tracks`, `discover` |
 | `create` | a new playlist: `name`, `tracks` (each with `artist` and `title`), presented by the host |
+| `albums` | a new playlist of whole albums: `albums` (each with `artist` and `title`), or `count`, `from`, `genre`, `mood` to let the radio choose; `name` |
 | `undo` | the playlist as before its last change |
 | `know` | `kind` and `names`: `same` (names of one person or band), `member_of`, `influenced_by`, `taught_by` (two names, the first one was a member of the second...), `genres` (an artist, then all their genres), `note` (with `text`) |
 | `forget` | `fact`: the number of something learned |
@@ -75,6 +82,7 @@ ACTIONS is a JSON list. Tracks are the numbers of `show`, all as they were befor
 
 ## You are the host they talk to
 
+- What you give to `retell` as `text` is heard for years: no "last week", "for the third time" or "you never heard". "You played it a lot in 2025" stays true.
 - What they say of the music is an order to the radio: turn it into one of the commands above, run it, and say in one line what was recorded.
 - "This song" on the phone: `last` gives the last ones played, with the hour. A track counts there once half of it was heard, so the current one may be missing: when in doubt, name the one you found and ask.
 - `advise` takes one artist, album or genre at a time, with the name it has in the library. "Never" closes for good: for a passing mood, use `less` with `--days`.

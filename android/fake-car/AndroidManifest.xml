@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only for tests: it does to the app what Android Auto does. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="fr.matiasceau.car">
+    <queries>
+        <package android:name="fr.matiasceau.linernodes" />
+    </queries>
+    <application android:label="Fake car">
+        <activity android:name=".Car" android:exported="true" android:launchMode="singleTask" />
+    </application>
+</manifest>

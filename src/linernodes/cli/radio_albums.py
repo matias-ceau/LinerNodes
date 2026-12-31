@@ -20,7 +20,7 @@ from ..radio.talk import TalkError
 from ..text import normalize_name
 from . import radio_commands
 from .radio_commands import _clear_errors, _json, radio
-from .radio_maker import LONGEST, Maker, _entry, _of
+from .radio_maker import LONGEST, Maker, _entry, _of, finish
 
 NAME = "Suite d'albums"
 LEAST, MOST = 4, 40  # tracks: a single is no album, and a box holds several
@@ -49,6 +49,7 @@ def chosen(
     """Albums that follow one another by the links of the radio."""
     found: list[Sequence[Entry]] = []
     seen: set[tuple[str, str]] = set()
+    names: set[tuple[Entry, ...]] = set()  # a compilation has one name for each artist
     try:
         track = chooser.first(start).track
         for _ in range(count * TRIES):
@@ -56,7 +57,8 @@ def chosen(
             if track.album and key not in seen:
                 seen.add(key)
                 tracks = whole(track)
-                if LEAST <= len(tracks) <= MOST:
+                if LEAST <= len(tracks) <= MOST and tuple(tracks) not in names:
+                    names.add(tuple(tracks))
                     found.append(tracks)
                 if len(found) == count:
                     break
@@ -180,6 +182,7 @@ def radio_albums(
     with _clear_errors():
         try:
             said = make(not spotify, count, start, genre, mood, name, host)
+            finish()  # or the host would be cut with this command
         except TalkError as error:
             raise click.ClickException(str(error)) from error
     if as_json:

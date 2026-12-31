@@ -44,15 +44,16 @@ final class Talk {
     static long say(Context context, String text, Program.Track track, JSONObject action)
             throws IOException, JSONException {
         return say(context, text, track == null ? "" : track.playlist,
-                track == null ? "" : track.uri, action, new JSONArray());
+                track == null ? "" : track.uri,
+                action == null ? null : new JSONArray().put(action), new JSONArray());
     }
 
     /** About a playlist, on Spotify or at home, or about one of its tracks. */
     static long say(Context context, String text, String playlist, String track,
-            JSONObject action, JSONArray files) throws IOException, JSONException {
+            JSONArray actions, JSONArray files) throws IOException, JSONException {
         JSONObject body = new JSONObject().put("text", text).put("playlist", playlist)
                 .put("uri", track).put("files", files);
-        if (action != null) body.put("actions", new JSONArray().put(action));
+        if (actions != null) body.put("actions", actions);
         byte[] got = Home.ask(context, "/talk", body.toString().getBytes(StandardCharsets.UTF_8),
                 30_000);
         return new JSONObject(new String(got, StandardCharsets.UTF_8)).getLong("id");

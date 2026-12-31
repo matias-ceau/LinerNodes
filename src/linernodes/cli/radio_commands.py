@@ -1312,6 +1312,7 @@ def radio_serve(port: int) -> None:
     if local:
         local.more = station.items
         local.album = radio_live.album_of
+        local.words = radio_live.words
     with (
         _clear_errors(),
         live.server(folder, port, say, tell, local, heard) as server,

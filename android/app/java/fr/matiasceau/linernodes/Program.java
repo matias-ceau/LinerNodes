@@ -13,6 +13,8 @@ import org.json.JSONObject;
 final class Program {
     static final class Track {
         String id, uri, title, artist, after, afterTitle, voice, playlist, why, text;
+        String album, says, linkSays; // what is said of the track, then of what leads to it
+        Marks marks;
         String link; // said first, when the track before is the right one
         List<String> comments = Collections.emptyList(); // these hold after any track
 
@@ -68,6 +70,10 @@ final class Program {
             track.why = text(one, "shown");
             track.text = text(one, "text");
             track.link = text(one, "link");
+            track.album = one.isNull("album") ? "" : one.optString("album");
+            track.says = text(one, "says");
+            track.linkSays = text(one, "link_says");
+            track.marks = new Marks(one);
             JSONArray some = one.optJSONArray("comments");
             if (some != null) {
                 track.comments = new ArrayList<>();
@@ -128,6 +134,22 @@ final class Program {
     Playlist home(Track track) {
         for (Playlist one : playlists) if (one.address.equals(track.playlist)) return one;
         return null;
+    }
+
+    /** The first track of the next album of its playlist, or of the one before. Or null. */
+    Track beside(Track now, boolean next) {
+        List<Track> same = around(now.playlist);
+        List<String> albums = new ArrayList<>();
+        for (Track one : same) albums.add(one.album);
+        if (!Albums.some(albums)) return null;
+        int at = Albums.beside(albums, same.indexOf(now), next);
+        return at < 0 ? null : same.get(at);
+    }
+
+    List<Track> around(String playlist) {
+        List<Track> same = new ArrayList<>();
+        for (Track one : tracks) if (Objects.equals(one.playlist, playlist)) same.add(one);
+        return same;
     }
 
     /** The title before which the host speaks next, or nothing. */

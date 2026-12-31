@@ -834,6 +834,10 @@ class RadioStore:
         )
         return dict(rows.fetchall())
 
+    def texts(self) -> list[str]:
+        """All that was ever recorded."""
+        return [text for (text,) in self.conn.execute("SELECT text FROM said")]
+
     def reason(self, recording: str) -> tuple[str, str]:
         """The kind and words of the last link that gave a recording."""
         row = self.conn.execute(

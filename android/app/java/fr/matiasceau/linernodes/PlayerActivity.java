@@ -12,18 +12,30 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
+import android.widget.Toast;
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 /** What plays, why, and what comes next. */
 public final class PlayerActivity extends Sized {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final List<TextView> lines = new ArrayList<>();
     private final List<Node> nodes = new ArrayList<>();
+    private final List<Integer> places = new ArrayList<>(); // of each line in the radio
     private ImageView cover;
-    private TextView from, title, artist, why, state, time, end;
+    private TextView from, title, artist, why, state, time, end, wish;
     private ImageButton toggle;
+    private Bubble bubble;
+    private Marking marking;
+    private Radio.Item marked; // the track that both are about
+    private String said = ""; // by the host, of it
+    private View backAlbum, nextAlbum;
     private LinearLayout opinions, list;
     private SeekBar place;
     private Radio shown;
@@ -42,7 +54,9 @@ public final class PlayerActivity extends Sized {
         Look.add(all, cover, Look.GAP);
         title = Look.add(all, Look.title(this, ""), 20);
         artist = Look.add(all, Look.body(this, ""), 2);
-        why = Look.add(all, Look.voice(this, ""), 10);
+        why = Look.add(all, Look.small(this, ""), 10);
+        bubble = Look.add(all, new Bubble(this, new HashSet<>(), ""), Look.GAP);
+        wish = Look.add(all, Look.link(this, "", v -> retell()), 0);
         state = Look.add(all, Look.body(this, ""), 10);
         time = Look.small(this, "");
         end = Look.small(this, "");
@@ -73,26 +87,28 @@ public final class PlayerActivity extends Sized {
         Look.share(times, end);
         LinearLayout controls = Look.row(this);
         controls.setGravity(Gravity.CENTER);
-        controls.addView(Look.disc(this, 64, R.drawable.previous, "Titre précédent", false,
+        backAlbum = Look.disc(this, 48, R.drawable.previous_album, "Album précédent", false,
+                v -> ask(PlayerService.BACK_ALBUM));
+        nextAlbum = Look.disc(this, 48, R.drawable.next_album, "Album suivant", false,
+                v -> ask(PlayerService.NEXT_ALBUM));
+        controls.addView(backAlbum);
+        controls.addView(Look.disc(this, 60, R.drawable.previous, "Titre précédent", false,
                 v -> ask(PlayerService.BACK)));
         toggle = Look.disc(this, 80, R.drawable.pause, "Pause", true,
                 v -> ask(PlayerService.TOGGLE));
         LinearLayout.LayoutParams middle = (LinearLayout.LayoutParams) toggle.getLayoutParams();
-        middle.setMargins(Look.dp(this, 20), 0, Look.dp(this, 20), 0);
+        middle.setMargins(Look.dp(this, 8), 0, Look.dp(this, 8), 0);
         controls.addView(toggle);
-        controls.addView(Look.disc(this, 64, R.drawable.next, "Titre suivant", false,
+        controls.addView(Look.disc(this, 60, R.drawable.next, "Titre suivant", false,
                 v -> ask(PlayerService.NEXT)));
-        opinions = Look.row(this);
-        Look.picture(Look.share(opinions, Look.secondary(this, "J'aime",
-                v -> ask(PlayerService.LIKE))), R.drawable.like);
-        Look.picture(Look.share(opinions, Look.secondary(this, "Plus jamais",
-                v -> ask(PlayerService.BAN))), R.drawable.ban);
+        controls.addView(nextAlbum);
+        opinions = Look.column(this);
         Look.add(all, place, 8);
         Look.add(all, times, 0);
         Look.add(all, controls, 4);
         Look.add(all, opinions, 20);
         list = Look.add(all, Look.column(this), 24);
-        played = new View[] {cover, place, times, controls, opinions};
+        played = new View[] {cover, place, times, controls, opinions, bubble, wish};
     }
 
     @Override
@@ -115,21 +131,28 @@ public final class PlayerActivity extends Sized {
         boolean plays = service != null && item != null;
         for (View one : played) one.setVisibility(plays ? View.VISIBLE : View.GONE);
         if (!plays) {
-            Look.say(title, "Rien ne joue");
-            for (TextView one : new TextView[] {from, artist, why, state}) Look.say(one, "");
+            boolean waits = service != null && !PlayerService.status.isEmpty();
+            Look.say(title, waits ? "Radio en continu" : "Rien ne joue");
+            for (TextView one : new TextView[] {from, artist, why}) Look.say(one, "");
+            Look.say(state, waits ? PlayerService.status : "");
             return;
         }
         if (radio != shown) fill(radio);
         setTitle(radio.name);
         Look.say(from, radio.name);
-        Look.say(title, item.host ? HostService.name(this) : item.title);
-        Look.say(artist, item.host ? "" : item.artist);
-        Look.say(why, item.host ? item.title : item.why);
+        int at = radio.track(PlayerService.index);
+        Radio.Item track = radio.items.get(at);
+        Look.say(title, track.title);
+        Look.say(artist, track.artist + (track.album.isEmpty() ? "" : "\n" + track.album));
+        Look.say(why, track.why);
+        about(radio, track, radio.said(at), item.host);
         Look.say(state, !PlayerService.status.isEmpty() ? PlayerService.status
                 : service.loading() ? "Chargement…" : "");
         cover.setImageBitmap(service.cover());
         cover.setVisibility(service.cover() == null ? View.GONE : View.VISIBLE);
-        opinions.setVisibility(item.host ? View.INVISIBLE : View.VISIBLE);
+        boolean albums = Albums.some(radio.albums());
+        backAlbum.setVisibility(albums ? View.VISIBLE : View.GONE);
+        nextAlbum.setVisibility(albums ? View.VISIBLE : View.GONE);
         toggle.setImageResource(service.playing() ? R.drawable.pause : R.drawable.play);
         toggle.setContentDescription(service.playing() ? "Pause" : "Lecture");
         if (!held) {
@@ -139,10 +162,9 @@ public final class PlayerActivity extends Sized {
             Look.say(end, clock(service.duration()));
         }
         for (int i = 0; i < lines.size(); i++) {
-            boolean now = i == PlayerService.index;
+            boolean now = places.get(i) == at;
             nodes.get(i).now(now);
-            lines.get(i).setTypeface(radio.items.get(i).host ? Typeface.SERIF : Typeface.DEFAULT,
-                    now ? Typeface.BOLD : Typeface.NORMAL);
+            lines.get(i).setTypeface(Typeface.DEFAULT, now ? Typeface.BOLD : Typeface.NORMAL);
             ((View) lines.get(i).getParent()).setSelected(now);
         }
     }
@@ -153,23 +175,78 @@ public final class PlayerActivity extends Sized {
         list.removeAllViews();
         lines.clear();
         nodes.clear();
+        places.clear();
+        boolean albums = Albums.some(radio.albums());
+        List<Albums.Block> blocks = Albums.blocks(radio.albums());
         for (int i = 0; i < radio.items.size(); i++) {
             Radio.Item item = radio.items.get(i);
+            for (Albums.Block block : blocks) {
+                if (!albums || block.from() != i || !block.whole()) continue;
+                Look.add(list, Look.name(this, block.album()), i == 0 ? 0 : 20);
+            }
+            if (item.host) continue; // told by the colour of the track
+            int from = radio.opening(i);
             LinearLayout one = Look.row(this);
-            Node node = new Node(this, item.host, i == 0, i == radio.items.size() - 1);
+            Node node = new Node(this, from < i, lines.isEmpty(), i == radio.items.size() - 1);
             one.addView(node, new LinearLayout.LayoutParams(Look.dp(this, 32), -1));
-            TextView line = item.host ? Look.voice(this, HostService.name(this))
-                    : Look.body(this, item.title + " – " + item.artist);
+            TextView line = Look.body(this, item.title + " – " + item.artist);
             line.setPadding(Look.dp(this, 10), Look.dp(this, 10), 0, Look.dp(this, 10));
             one.addView(line, new LinearLayout.LayoutParams(0, -2, 1));
             one.setMinimumHeight(Look.dp(this, 48));
-            int at = i;
             one.setOnClickListener(v -> startForegroundService(asked(PlayerService.PLAY)
-                    .putExtra("radio", radio.id).putExtra("index", at)));
+                    .putExtra("radio", radio.id).putExtra("index", from)));
+            if (radio.live()) one.setOnClickListener(null); // it is not chosen, it passes
+            places.add(i);
             nodes.add(node);
             lines.add(line);
             list.addView(one);
         }
+    }
+
+    /** What is said and thought of the track that plays. */
+    private void about(Radio radio, Radio.Item track, String text, boolean speaks) {
+        if (track != marked) {
+            opinions.removeAllViews();
+            marking = Look.add(opinions, new Marking(this, track.id, track.title, track.marks,
+                    this::ask), 0);
+        }
+        if (track != marked || !text.equals(said)) {
+            bubble.noWay();
+            int at = radio.items.indexOf(track);
+            List<String> voices = new ArrayList<>();
+            for (int i = radio.opening(at); i < at; i++) {
+                voices.add("/sounds/" + radio.items.get(i).id);
+            }
+            bubble.way("Réécouter", () -> Voice.play(this, voices));
+            if (!radio.live()) bubble.way("Renouveler", this::retell);
+            marked = track;
+            said = text;
+        }
+        marking.show();
+        bubble.say(HostService.name(this) + (speaks ? " parle" : ""), text);
+        bubble.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+        Look.say(wish, "Demander à " + HostService.name(this) + " d'en parler");
+        wish.setVisibility(text.isEmpty() && !radio.live() ? View.VISIBLE : View.GONE);
+    }
+
+    /** The host records something else about this track, or a first word. */
+    private void retell() {
+        Radio radio = shown;
+        Radio.Item track = marked;
+        android.content.Context app = getApplicationContext();
+        String name = HostService.name(this);
+        new Thread(() -> {
+            String told = name + " s'y met : c'est prêt dans une minute ou deux.";
+            try {
+                Talk.say(app, "Un mot sur « " + track.title + " »", radio.id, track.id,
+                        new JSONArray().put(new JSONObject().put("do", "retell")
+                                .put("track", Talk.THIS)), new JSONArray());
+            } catch (IOException | JSONException | IllegalArgumentException error) {
+                told = Asking.AWAY;
+            }
+            String line = told;
+            main.post(() -> Toast.makeText(app, line, Toast.LENGTH_LONG).show());
+        }).start();
     }
 
     private static String clock(int now) {

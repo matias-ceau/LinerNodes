@@ -49,6 +49,9 @@ class Local:
     # What else may be asked for: the tracks on the air, and what the host says there.
     more: Callable[[], list[Item]] = list
     album: Callable[[str], str] = lambda path: ""  # the name of the album of a file
+    words: Callable[[], dict[str, str]] = (
+        dict  # what a file of the host says, by its name
+    )
     _locks: dict[str, threading.Lock] = field(
         default_factory=lambda: defaultdict(threading.Lock)
     )
@@ -73,9 +76,9 @@ class Local:
         )
 
     def catalog(self) -> dict[str, Any]:
-        radios = []
+        radios, words = [], self.words()
         for path, name, items in self.radios():
-            tracks = []
+            tracks: list[dict[str, Any]] = []
             for item in items:
                 artist, _, title = item.name.partition(" - ")
                 tracks.append(
@@ -90,6 +93,8 @@ class Local:
                         "album": self.album(item.path) if item.path else "",
                     }
                 )
+                if not item.path and item.file.stem in words:
+                    tracks[-1]["text"] = words[item.file.stem]
             made = int(path.stat().st_mtime)
             radios.append(
                 {"id": file_id(path), "name": name, "made_at": made, "items": tracks}

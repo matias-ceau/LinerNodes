@@ -9,21 +9,27 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.util.Log;
 import android.view.View;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.Switch;
 import android.widget.TextView;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 /** The host, and all the playlists. */
 public final class MainActivity extends Sized {
     private final Handler main = new Handler(Looper.getMainLooper());
-    private LinearLayout all, host, choice, lists, step, grey, controls;
-    private TextView title, voice, state;
+    private LinearLayout all, live, host, choice, lists, step, grey, controls;
+    private TextView title, voice, state, onAir;
+    private TextView backAlbum, nextAlbum;
     private Switch there; // the host, or nobody
     private Program listed;
     private List<Radio> shown;
@@ -46,6 +52,7 @@ public final class MainActivity extends Sized {
                 v -> startActivity(new Intent(this, SettingsActivity.class))));
         Look.add(all, head, 0);
         host = Look.add(all, host(), Look.EDGE);
+        live = Look.add(all, live(), Look.GAP);
         choice = Look.add(all, Look.column(this), 0);
         lists = Look.add(all, Look.column(this), 0);
         Look.tabs(this, 0, R.color.card, R.color.ink, R.color.ink_soft);
@@ -90,7 +97,47 @@ public final class MainActivity extends Sized {
         controls = Look.add(card, Look.row(this), 0);
         controls.addView(Look.link(this, "Lui parler",
                 v -> startActivity(new Intent(this, TalkActivity.class))));
+        backAlbum = Look.link(this, "◂ Album", v -> start(HostService.BACK_ALBUM));
+        backAlbum.setContentDescription("Album précédent");
+        nextAlbum = Look.link(this, "Album ▸", v -> start(HostService.NEXT_ALBUM));
+        nextAlbum.setContentDescription("Album suivant");
+        for (TextView one : new TextView[] {backAlbum, nextAlbum}) {
+            one.setPadding(Look.dp(this, 24), 0, 0, 0);
+            controls.addView(one);
+        }
         return card;
+    }
+
+    /** The radio that never stops: what is on now, and one press to join it. */
+    private LinearLayout live() {
+        LinearLayout card = Look.pressed(this, v -> Shelf.tune(this));
+        LinearLayout words = Look.column(this);
+        words.setPadding(Look.dp(this, 6), 0, 0, 0);
+        Look.add(words, Look.name(this, "Radio en continu"), 0);
+        onAir = Look.add(words, Look.small(this, "Vos fichiers, sans fin"), 2);
+        card.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+        card.addView(Look.disc(this, 48, R.drawable.play, "Écouter la radio en continu", false,
+                v -> Shelf.tune(this)));
+        return card;
+    }
+
+    /** Asked only when the app is opened: the radio has nothing to compute meanwhile. */
+    private void onAir() {
+        new Thread(() -> {
+            String line = "";
+            try {
+                Radio now = Radio.live(new JSONObject(new String(Home.ask(this, "/live.json",
+                        null, 60_000), StandardCharsets.UTF_8)));
+                if (now.items.isEmpty()) return;
+                Radio.Item one = now.items.get(now.track(0));
+                line = "En ce moment : " + one.title + " – " + one.artist;
+            } catch (IOException | JSONException | IllegalArgumentException away) {
+                Log.i(HostService.TAG, "nothing on the air: " + away);
+                return;
+            }
+            String said = line;
+            runOnUiThread(() -> Look.say(onAir, said));
+        }).start();
     }
 
     @Override
@@ -130,6 +177,7 @@ public final class MainActivity extends Sized {
         super.onResume();
         if (HostService.running) start(""); // back from the settings, or something is new
         new Thread(() -> PlayerService.refresh(this)).start();
+        onAir();
         refresh();
     }
 
@@ -243,8 +291,7 @@ public final class MainActivity extends Sized {
         } else {
             Look.say(title, HostService.name(this) + (speaks ? " parle" : " est prêt"));
             line = !HostService.next.isEmpty() ? before()
-                    : "Lancez une playlist, sans lecture aléatoire : je parlerai entre les "
-                    + "morceaux.";
+                    : "Lancez une playlist : je parlerai entre les morceaux.";
             more = HostService.spotifyAt == 0 ? "En attente de Spotify : lancez un titre."
                     : speaks ? "" : HostService.status;
         }
@@ -252,6 +299,13 @@ public final class MainActivity extends Sized {
         Look.say(state, more);
         step.setVisibility(asks ? View.VISIBLE : View.GONE);
         controls.setVisibility(linked ? View.VISIBLE : View.GONE);
+        live.setVisibility(linked ? View.VISIBLE : View.GONE);
+        Program program = HostService.program;
+        Program.Track playing = HostService.playing;
+        boolean albums = runs && program != null && playing != null
+                && program.beside(playing, false) != null;
+        backAlbum.setVisibility(albums ? View.VISIBLE : View.GONE);
+        nextAlbum.setVisibility(albums ? View.VISIBLE : View.GONE);
         there.setVisibility(linked ? View.VISIBLE : View.GONE);
         there.setChecked(HostService.running);
         colour(runs && !asks);

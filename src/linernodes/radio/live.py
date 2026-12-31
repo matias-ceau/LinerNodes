@@ -42,8 +42,9 @@ _HOST = re.compile(r"[\w.:-]+")
 
 # An ID of the program and one of SAYS. Returns what follows from it, for the owner.
 Say = Callable[[str, str], str | None]
-# An ID, what the owner writes of it, and the number of a remark to take back.
-Remarked = Callable[[str, str, int | None], str]
+# An ID, what the owner writes of it, and the number of a remark to take back. It gives a line
+# for the phone, and all that is written there now.
+Remarked = Callable[[str, str, int | None], dict[str, Any]]
 Tell = Callable[[str], None]
 # A track of the radio's own files: when it began, how many seconds of it, and if skipped.
 Heard = Callable[[Item, int, int, bool], None]
@@ -441,8 +442,7 @@ def server(
                         return self._answer(400)
                     item = local.find(str(asked["id"])) if local else None
                     identity = item.path if item and item.path else str(asked["id"])
-                    told = server.note(identity, text, gone)
-                    return self._give({"told": told})
+                    return self._give(server.note(identity, text, gone))
             except (ValueError, TypeError, LookupError, AttributeError) as error:
                 tell(f"not done, {self.path}: {error}")
                 return self._answer(400)

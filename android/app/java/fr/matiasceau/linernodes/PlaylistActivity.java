@@ -5,12 +5,17 @@ import android.os.Bundle;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -21,6 +26,8 @@ public final class PlaylistActivity extends Asking {
     private static final int HELD = 5; // talks shown at once
 
     private String key, unfolded = ""; // the track whose reason is shown
+    private final Set<String> unfoldedAlbums = new HashSet<>(); // by their first track
+    private final Set<String> unfoldedWords = new HashSet<>(); // those of the host, too
     private LinearLayout page, talk, bar;
     private TextView subject, head;
     private ScrollView pageView, talkView;
@@ -134,7 +141,9 @@ public final class PlaylistActivity extends Asking {
 
     private void fill(Shelf.One one) {
         setTitle(one.name);
+        int place = pageView.getScrollY();
         page.removeAllViews();
+        pageView.post(() -> pageView.scrollTo(0, place));
         LinearLayout top = Look.row(this);
         top.setGravity(Gravity.TOP);
         int side = Look.dp(this, 112);
@@ -161,87 +170,246 @@ public final class PlaylistActivity extends Asking {
                 : one.cover.description;
         if (!told.isEmpty()) Look.add(page, Look.voice(this, told), 20);
         LinearLayout thread = Look.add(page, Look.column(this), 20);
-        if (one.spotify()) spotify(thread, one);
-        else files(thread, one.radio);
+        tracks(thread, rows(one));
         Look.add(page, Look.link(this, "Annuler le dernier changement",
                 v -> act("Annuler le dernier changement", "", "undo", null)), 8);
     }
 
-    private void spotify(LinearLayout thread, Shelf.One one) {
-        int number = 0;
-        for (Program.Track track : HostService.program.tracks) {
-            if (!key.equals(track.playlist)) continue;
-            boolean first = number++ == 0;
-            if (track.voice != null) {
-                host(thread, "h" + track.uri, track.text, first, null);
-            }
-            track(thread, track.uri, track.title, track.artist, track.why, number,
-                    first && track.voice == null, number == one.tracks, null);
-        }
+    /** A track of the playlist, wherever it plays. */
+    private static final class Row {
+        String id, known; // its name in the playlist, and the one of its opinion
+        String title, artist, album, why, text;
+        final List<String> voices = new ArrayList<>(); // where the host is heard
+        int seconds;
+        Marks marks;
+        Runnable play;
     }
 
-    private void files(LinearLayout thread, Radio radio) {
-        int last = radio.items.size() - 1, number = 0;
-        for (int i = 0; i <= last; i++) {
+    private List<Row> rows(Shelf.One one) {
+        List<Row> found = new ArrayList<>();
+        if (one.spotify()) {
+            for (Program.Track track : HostService.program.around(key)) {
+                Row row = new Row();
+                row.id = track.uri;
+                row.known = track.id;
+                row.title = track.title;
+                row.artist = track.artist;
+                row.album = track.album;
+                row.why = track.why;
+                row.text = track.text;
+                if (track.link != null) row.voices.add("/voices/" + track.link);
+                if (track.voice != null) row.voices.add("/voices/" + track.voice);
+                row.marks = track.marks;
+                row.play = () -> inSpotify(track.uri);
+                found.add(row);
+            }
+            return found;
+        }
+        Radio radio = one.radio;
+        for (int i = 0; i < radio.items.size(); i++) {
             Radio.Item item = radio.items.get(i);
-            int at = i;
-            View.OnClickListener play = v -> Shelf.play(this, radio, at);
-            if (item.host) host(thread, item.id, item.title, i == 0, play);
-            else {
-                track(thread, item.id, item.title, item.artist, item.why, ++number, i == 0,
-                        i == last, play);
+            if (item.host) continue;
+            Row row = new Row();
+            row.id = row.known = item.id;
+            row.title = item.title;
+            row.artist = item.artist;
+            row.album = item.album;
+            row.why = item.why;
+            row.text = radio.said(i);
+            int from = radio.opening(i);
+            for (int n = from; n < i; n++) row.voices.add("/sounds/" + radio.items.get(n).id);
+            row.seconds = item.seconds;
+            row.marks = item.marks;
+            row.play = () -> Shelf.play(this, radio, from);
+            found.add(row);
+        }
+        return found;
+    }
+
+    /** Whole albums are one object each, else there is one thread of tracks. */
+    private void tracks(LinearLayout thread, List<Row> rows) {
+        List<String> albums = new ArrayList<>();
+        for (Row one : rows) albums.add(one.album);
+        List<Albums.Block> blocks = Albums.blocks(albums);
+        boolean some = Albums.some(albums);
+        for (int i = 0; i < blocks.size(); i++) {
+            Albums.Block block = blocks.get(i);
+            if (some && block.whole()) {
+                album(thread, rows, blocks, i);
+                continue;
+            }
+            for (int n = block.from(); n < block.to(); n++) {
+                track(thread, rows.get(n), n == 0, n == rows.size() - 1, true);
             }
         }
     }
 
-    private void host(LinearLayout thread, String id, String text, boolean first,
-            View.OnClickListener play) {
-        LinearLayout more = piece(thread, id, Look.voice(this, HostService.name(this)), true, first,
-                false);
-        if (text != null && !text.isEmpty()) Look.add(more, Look.voice(this, text), 4);
-        if (play != null) Look.add(more, Look.link(this, "Écouter à partir d'ici", play), 0);
+    private void album(LinearLayout thread, List<Row> rows, List<Albums.Block> blocks, int at) {
+        Albums.Block block = blocks.get(at);
+        List<Row> mine = rows.subList(block.from(), block.to());
+        Row first = mine.get(0);
+        int seconds = 0;
+        List<String> artists = new ArrayList<>();
+        for (Row one : mine) {
+            seconds += one.seconds;
+            artists.add(one.artist);
+        }
+        LinearLayout card = Look.add(thread, Look.card(this), at == 0 ? 0 : Look.GAP);
+        LinearLayout head = Look.add(card, Look.row(this), 0);
+        LinearLayout names = Look.column(this);
+        Look.add(names, Look.name(this, block.album()), 0);
+        Look.add(names, Look.small(this, Albums.who(artists) + "\n" + mine.size() + " titres"
+                + (seconds > 0 ? ", " + length(seconds) : "")), 2);
+        head.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
+        head.addView(Look.disc(this, 48, R.drawable.play, "Écouter " + block.album(), false,
+                v -> first.play.run()));
+        ImageButton arrow = Look.disc(this, 48, R.drawable.unfold, "", false, null);
+        head.addView(arrow);
+        if (first.text != null && !first.text.isEmpty()) Look.add(card, bubble(first), 10);
+        LinearLayout more = Look.add(card, Look.column(this), 8);
+        for (int n = 0; n < mine.size(); n++) {
+            track(more, mine.get(n), n == 0, n == mine.size() - 1, n > 0);
+        }
+        LinearLayout ways = Look.add(more, Look.row(this), 0);
+        if (at > 0) way(ways, "Monter", v -> move(rows, blocks, at, at - 1));
+        if (at < blocks.size() - 1) way(ways, "Descendre", v -> move(rows, blocks, at, at + 1));
+        if (blocks.size() > 1) way(ways, "Retirer l'album", v -> {
+            JSONArray gone = new JSONArray();
+            for (Row one : mine) gone.put(action("remove", one.id));
+            say("Retirer l'album « " + block.album() + " »", "", gone, new JSONArray());
+        });
+        Runnable turn = () -> {
+            boolean open = unfoldedAlbums.contains(first.id);
+            more.setVisibility(open ? View.VISIBLE : View.GONE);
+            arrow.setRotation(open ? 180 : 0);
+            arrow.setContentDescription((open ? "Replier " : "Les titres de ") + block.album());
+        };
+        View.OnClickListener press = v -> {
+            if (!unfoldedAlbums.remove(first.id)) unfoldedAlbums.add(first.id);
+            turn.run();
+        };
+        arrow.setOnClickListener(press);
+        head.setOnClickListener(press);
+        turn.run();
+    }
+
+    private void way(LinearLayout row, String text, View.OnClickListener then) {
+        TextView made = Look.link(this, text, then);
+        made.setPadding(0, 0, Look.dp(this, 24), 0);
+        row.addView(made);
+    }
+
+    /** An album takes the place of its neighbour, and all its tracks go with it. */
+    private void move(List<Row> rows, List<Albums.Block> blocks, int from, int to) {
+        List<Albums.Block> now = new ArrayList<>(blocks);
+        now.add(to, now.remove(from));
+        JSONArray order = new JSONArray();
+        for (Albums.Block one : now) {
+            for (Row row : rows.subList(one.from(), one.to())) order.put(row.id);
+        }
+        try {
+            say((to < from ? "Monter" : "Descendre") + " l'album « " + blocks.get(from).album()
+                    + " »", "", new JSONArray().put(new JSONObject().put("do", "order")
+                    .put("tracks", order)), new JSONArray());
+        } catch (JSONException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    private static JSONObject action(String what, String track) {
+        try {
+            return new JSONObject().put("do", what).put("track", track);
+        } catch (JSONException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    /** Spotify goes there by itself when it is open, else the owner has to press play. */
+    private void inSpotify(String uri) {
+        Shelf.One one = Shelf.find(key);
+        web.execute(() -> {
+            boolean plays = false;
+            try {
+                Home.ask(this, "/play", new JSONObject().put("playlist", key).put("uri", uri)
+                        .toString().getBytes(StandardCharsets.UTF_8), 20_000);
+                plays = true;
+            } catch (IOException | JSONException | IllegalArgumentException error) {
+                Log.i(HostService.TAG, "Spotify does not go there: " + error);
+            }
+            boolean done = plays;
+            back(() -> {
+                if (one == null) return;
+                if (done) {
+                    Shelf.awake(this);
+                    Shelf.played(this, key);
+                } else {
+                    Toast.makeText(this, "Lancez un titre dans Spotify, puis réessayez ici.",
+                            Toast.LENGTH_LONG).show();
+                    Shelf.play(this, one);
+                }
+            });
+        });
+    }
+
+    private Bubble bubble(Row row) {
+        Bubble made = new Bubble(this, unfoldedWords, row.id);
+        made.say(HostService.name(this), row.text);
+        made.way("Écouter", () -> Voice.play(this, row.voices));
+        made.way("Renouveler", () -> act("Renouveler le commentaire de « " + row.title + " »",
+                row.id, "retell", null));
+        return made;
     }
 
     /** A press shows why it is there, and what can be done with it. */
-    private void track(LinearLayout thread, String id, String title, String artist, String why,
-            int number, boolean first, boolean last, View.OnClickListener play) {
-        LinearLayout more = piece(thread, id, Look.body(this, title + " – " + artist), false,
-                first, last);
-        boolean known = why != null && !why.isEmpty();
-        if (known) Look.add(more, Look.small(this, why), 4);
-        if (known && number > 1) {
-            LinearLayout verdict = Look.add(more, Look.row(this), 10);
-            Look.share(verdict, Look.secondary(this, "Ça tient",
-                    v -> act("Ça tient", id, "judge", "good")));
-            Look.share(verdict, Look.secondary(this, "Ça ne tient pas",
-                    v -> act("Ça ne tient pas", id, "judge", "bad")));
+    private void track(LinearLayout thread, Row row, boolean first, boolean last,
+            boolean speaks) {
+        String id = row.id, title = row.title;
+        boolean spoken = row.text != null && !row.text.isEmpty();
+        TextView name = Look.body(this, "");
+        LinearLayout column = Look.column(this);
+        LinearLayout more = piece(thread, id, name, column, spoken && speaks, first, last);
+        Runnable named = () -> name.setText((row.marks.liked() ? "♥\uFE0E " : row.marks.banned()
+                ? "⊘ " : "") + title + " – " + row.artist
+                + (row.marks.notes.isEmpty() ? "" : "  ✎\uFE0E"));
+        named.run();
+        if (spoken && speaks) Look.add(column, bubble(row), 6);
+        column.addView(more);
+        if (row.why != null && !row.why.isEmpty()) {
+            Look.add(more, Look.small(this, row.why), 6);
+            if (!first) {
+                LinearLayout verdict = Look.add(more, Look.row(this), 0);
+                way(verdict, "Ça tient", v -> act("Ça tient", id, "judge", "good"));
+                way(verdict, "Ça ne tient pas", v -> act("Ça ne tient pas", id, "judge", "bad"));
+            }
         }
-        if (play != null) Look.add(more, Look.link(this, "Écouter à partir d'ici", play), 0);
+        Marking marking = Look.add(more, new Marking(this, row.known, title, row.marks, null), 8);
+        marking.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> v.post(named));
+        if (!spoken) {
+            Look.add(more, Look.link(this, "Demander à " + HostService.name(this) + " d'en parler",
+                    v -> act("Un mot sur « " + title + " »", id, "retell", null)), 0);
+        }
+        Look.add(more, Look.link(this, "Écouter à partir d'ici", v -> row.play.run()), 0);
         LinearLayout links = Look.add(more, Look.row(this), 0);
-        TextView speak = Look.link(this, "En parler", v -> {
+        way(links, "En discuter", v -> {
             about(id, title);
             words.requestFocus();
             getSystemService(android.view.inputmethod.InputMethodManager.class)
                     .showSoftInput(words, 0);
         });
-        speak.setPadding(0, 0, Look.dp(this, 24), 0);
-        links.addView(speak);
-        links.addView(Look.link(this, "Retirer",
-                v -> act("Retirer « " + title + " »", id, "remove", null)));
+        way(links, "Retirer", v -> act("Retirer « " + title + " »", id, "remove", null));
     }
 
     /** One place of the thread. Returns the column that a press unfolds. */
-    private LinearLayout piece(LinearLayout thread, String id, TextView name, boolean host,
-            boolean first, boolean last) {
+    private LinearLayout piece(LinearLayout thread, String id, TextView name, LinearLayout column,
+            boolean host, boolean first, boolean last) {
         LinearLayout one = Look.row(this);
         Node node = new Node(this, host, first, last);
         node.beside(name);
         one.addView(node, new LinearLayout.LayoutParams(Look.dp(this, 32), -1));
-        LinearLayout column = Look.column(this);
         int inside = Look.dp(this, 10);
         column.setPadding(inside, inside, 0, inside);
         Look.add(column, name, 0);
-        LinearLayout more = Look.add(column, Look.column(this), 0);
+        LinearLayout more = Look.column(this);
         more.setVisibility(id.equals(unfolded) ? View.VISIBLE : View.GONE);
         one.addView(column, new LinearLayout.LayoutParams(0, -2, 1));
         one.setMinimumHeight(Look.dp(this, 48));
@@ -275,7 +443,7 @@ public final class PlaylistActivity extends Asking {
             JSONObject action = new JSONObject().put("do", what);
             if (!track.isEmpty()) action.put("track", Talk.THIS);
             if (verdict != null) action.put("verdict", verdict);
-            say(text, track, action, new JSONArray());
+            say(text, track, new JSONArray().put(action), new JSONArray());
         } catch (JSONException impossible) {
             throw new IllegalStateException(impossible);
         }
@@ -291,14 +459,14 @@ public final class PlaylistActivity extends Asking {
         }
     }
 
-    private void say(String text, String track, JSONObject action, JSONArray sent) {
+    private void say(String text, String track, JSONArray actions, JSONArray sent) {
         if (asking) return; // pressed twice
         asking = true;
         Look.say(state, "Envoi…");
         web.execute(() -> {
             long number = 0;
             try {
-                number = Talk.say(this, text, key, track, action, sent);
+                number = Talk.say(this, text, key, track, actions, sent);
             } catch (IOException | JSONException | IllegalArgumentException error) {
                 Log.i(HostService.TAG, "not said: " + error);
             }
@@ -308,7 +476,7 @@ public final class PlaylistActivity extends Asking {
                 Look.say(state, got == 0 ? AWAY : "");
                 if (got == 0) return;
                 open = waited = true;
-                if (action == null) {
+                if (actions == null) {
                     if (text.equals(words.getText().toString().trim())) words.setText("");
                     joined = new ArrayList<>();
                     files();

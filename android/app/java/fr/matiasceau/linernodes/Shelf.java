@@ -114,15 +114,29 @@ final class Shelf {
             play(from, one.radio, PlayerService.last(from, one.radio));
             return;
         }
-        if (!HostService.running) { // or nobody would speak
-            from.startForegroundService(new Intent(from, HostService.class).setAction(""));
-        }
+        awake(from);
         Intent open = new Intent(Intent.ACTION_VIEW, Uri.parse(one.key));
         try {
             from.startActivity(new Intent(open).setPackage(HostService.SPOTIFY));
         } catch (ActivityNotFoundException absent) {
             from.startActivity(open);
         }
+    }
+
+    /** The host has to listen to Spotify, or nobody would speak. */
+    static void awake(Activity from) {
+        if (HostService.running) return;
+        from.startForegroundService(new Intent(from, HostService.class).setAction(""));
+    }
+
+    /** Join the radio that never stops, unless it plays already. */
+    static void tune(Activity from) {
+        Radio now = PlayerService.radio;
+        if (now == null || !now.live()) {
+            from.startForegroundService(new Intent(from, PlayerService.class)
+                    .setAction(PlayerService.PLAY).putExtra("radio", Radio.LIVE));
+        }
+        from.startActivity(new Intent(from, PlayerActivity.class));
     }
 
     /** Play it from there, unless it plays already and nothing else was asked. */

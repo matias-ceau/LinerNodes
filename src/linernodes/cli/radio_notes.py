@@ -109,8 +109,11 @@ class Notes:
     def __init__(self, tell: Tell) -> None:
         self._tell, self._work = tell, ThreadPoolExecutor(1)
 
-    def note(self, identity: str, text: str, forget: int | None = None) -> str:
+    def note(
+        self, identity: str, text: str, forget: int | None = None
+    ) -> dict[str, Any]:
         """Keep a remark, or take one back. Raises LookupError for an unknown track."""
+        one = known(identity)
         with RadioStore() as store:
             gone = None
             if forget is not None:
@@ -118,12 +121,14 @@ class Notes:
                 if gone is None:
                     raise LookupError(f"no remark {forget}")
             if text:
-                one = known(identity)
                 if one is None:
                     raise LookupError(identity)
                 keep(store, one, text)
         self._work.submit(self._write, [gone] if gone else [])
-        return "Note enregistrée" if text else "Note retirée"
+        track = {"artist": one.artist, "title": one.title} if one else {}
+        mark([track])
+        told = "Note enregistrée" if text else "Note retirée"
+        return {"told": told, "notes": track["notes"]}
 
     def _write(self, gone: list[Remark]) -> None:
         try:

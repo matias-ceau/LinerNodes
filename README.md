@@ -306,6 +306,9 @@ linernodes radio now                 # what is known of the current track
 linernodes radio like                # hear it more often
 linernodes radio ban                 # never again, and skip it
 linernodes radio forget              # take back a like or a ban
+linernodes radio note TRACK "..."    # your own words on a track, for your notes and for the host
+linernodes radio albums --count 5    # a playlist of whole albums, presented one by one
+linernodes radio live                # what is on the radio that never stops, in the app
 linernodes radio advise more "Bill Evans"       # or less, never, forget: artist, album or genre
 linernodes radio advise less rock --days 7      # for some days only
 linernodes radio advise host "Shorter pieces"   # how the host speaks

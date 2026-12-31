@@ -15,7 +15,8 @@ from linernodes.cli import (
 )
 from linernodes.radio import live
 from linernodes.radio.chooser import Choice, Chooser
-from linernodes.radio.host import albums, openings, write
+from linernodes.radio.find import Entry
+from linernodes.radio.host import albums, openings, voice_name, write
 from linernodes.radio.onair import AHEAD, LATE, on_air
 from linernodes.radio.store import Aired, RadioStore, Remark
 from linernodes.radio.talk import TalkError, checked
@@ -191,12 +192,35 @@ def test_the_host_reads_what_was_written(home, studio, monkeypatch):  # noqa: F8
     assert "Lisbonne" in prompts[0] and "last in" not in prompts[0]
 
 
+def test_a_compilation_is_chosen_once():
+    names = iter("abcde")
+
+    class Same:
+        def first(self, start):
+            return self.after(None)
+
+        def after(self, track):
+            name = next(names)
+            one = type("T", (), {"artist": name, "album": "Box"})()
+            return type("C", (), {"track": one})()
+
+    whole = [Entry(f"T{n}", "Various", "Box", 2000, 60) for n in range(6)]
+    alone = radio_albums.chosen(
+        Same(),
+        None,
+        1,
+        lambda t: whole,
+    )
+    names = iter("abcdefghijklmnopqrstuvwxyz")
+    assert radio_albums.chosen(Same(), None, 2, lambda t: whole) == alone
+
+
 def test_the_phone_writes_a_note(tmp_path):
     noted = []
     with serving(tmp_path) as ask:
         good = {"id": "x", "text": " Un  mot "}
         assert ask("POST", "/note", json.dumps(good), **MARK)[0] == 404
-        ask.running.note = lambda *what: noted.append(what) or "Noté"
+        ask.running.note = lambda *what: noted.append(what) or {"told": "Noté"}
         assert ask("POST", "/note", json.dumps(good))[0] == 404
         status, body = ask("POST", "/note", json.dumps(good), **MARK)
         assert (status, json.loads(body)) == (200, {"told": "Noté"})
@@ -469,3 +493,19 @@ def test_the_own_names_are_read_without_the_library(home, monkeypatch):  # noqa:
     found = radio_live.owned(one.path)
     assert found and (found.recording, found.title) == (one.recording, one.title)
     assert radio_live.album_of(one.path) == "First" and not radio_live.album_of("x")
+
+
+def test_the_app_reads_what_the_host_says_in_the_files(mine_at_home):  # noqa: F811
+    assert all("text" not in item for item in shown(mine_at_home)["items"])
+    files = [i.file.stem for i in mine_at_home.items(mine_at_home.folder / "Mine.m3u")]
+    mine_at_home.words = lambda: {name: f"Words of {name}" for name in files}
+    items = shown(mine_at_home)["items"]
+    for name, item in zip(files, items, strict=True):
+        assert item.get("text") == (f"Words of {name}" if item["host"] else None)
+    assert any(item["host"] for item in items)
+
+
+def test_a_voice_is_known_by_its_words(home):  # noqa: F811
+    with RadioStore() as store:
+        store.spoke(1, "x", "r", "Bonjour", 0)
+    assert radio_live.words() == {voice_name("Bonjour"): "Bonjour"}

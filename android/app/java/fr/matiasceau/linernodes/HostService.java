@@ -49,7 +49,7 @@ import org.json.JSONObject;
 public final class HostService extends Service {
     static final String TAG = "LinerNodes";
     static final String STOP = "stop", LIKE = "like", BAN = "ban", PASS = "pass", TRY = "try",
-            TALK = "talk";
+            TALK = "talk", NEXT_ALBUM = "next album", BACK_ALBUM = "back album";
     private static final String METADATA = "com.spotify.music.metadatachanged";
     private static final String STATE = "com.spotify.music.playbackstatechanged";
     private static final long AGAIN_AFTER = 1800_000L; // the same piece, on the same phone
@@ -147,6 +147,7 @@ public final class HostService extends Service {
         switch (action) {
             case STOP -> stopSelf();
             case LIKE, BAN -> say(action);
+            case NEXT_ALBUM, BACK_ALBUM -> album(NEXT_ALBUM.equals(action));
             case PASS -> finish(true);
             case TALK -> {
                 Bundle said = RemoteInput.getResultsFromIntent(intent);
@@ -497,9 +498,30 @@ public final class HostService extends Service {
         Home.fetch(this, "/voices/" + name, voice(name), () -> true);
     }
 
-    private void say(String says) {
+    /** From sleeve to sleeve, in a playlist of whole albums. */
+    private void album(boolean next) {
+        Program.Track now = current();
+        Program.Track to = now == null ? null : program.beside(now, next);
+        if (to == null) return;
+        show(to.album.isEmpty() ? to.title : to.album);
+        web.execute(() -> {
+            try {
+                String body = new JSONObject().put("playlist", to.playlist).put("uri", to.uri)
+                        .toString();
+                Home.ask(this, "/play", body.getBytes(StandardCharsets.UTF_8), 20_000);
+            } catch (IOException | JSONException | IllegalArgumentException error) {
+                note("no other album: " + error);
+                tell("Spotify n'a pas changé d'album");
+            }
+        });
+    }
+
+    /** One press gives an opinion, the same again takes it back. */
+    private void say(String pressed) {
         Program.Track track = current();
         if (track == null) return;
+        String says = track.marks.pressed(pressed), before = track.marks.opinion;
+        track.marks.said(says);
         if (BAN.equals(says)) {
             if (remote != null) remote.getTransportControls().skipToNext();
             else press(KeyEvent.KEYCODE_MEDIA_NEXT);
@@ -507,10 +529,11 @@ public final class HostService extends Service {
         web.execute(() -> {
             try {
                 String body = new JSONObject().put("id", track.id).put("says", says).toString();
-                Home.ask(this, "/say", body.getBytes(StandardCharsets.UTF_8));
-                tell((BAN.equals(says) ? "Plus jamais : " : "Aimé : ") + track.title);
+                byte[] back = Home.ask(this, "/say", body.getBytes(StandardCharsets.UTF_8));
+                tell(new JSONObject(new String(back, StandardCharsets.UTF_8)).optString("told"));
             } catch (IOException | JSONException error) {
                 note("not said: " + error);
+                track.marks.opinion = before;
                 tell("Non transmis, la radio ne répond pas : " + track.title);
             }
         });
@@ -596,6 +619,7 @@ public final class HostService extends Service {
     }
 
     private Notification notification() {
+        Program known = program;
         Program.Track track = current();
         String line = !status.isEmpty() ? status
                 : track != null ? track.title + " – " + track.artist
@@ -610,8 +634,12 @@ public final class HostService extends Service {
         // Android shows three of them.
         if (player != null) made.addAction(button("Passer", PASS));
         if (track != null) {
-            made.addAction(button("J'aime", LIKE));
-            if (player == null) made.addAction(button("Plus jamais", BAN));
+            made.addAction(button(track.marks.liked() ? "Aimé ♥\uFE0E" : "J'aime", LIKE));
+            if (player == null) {
+                boolean albums = known.beside(track, true) != null;
+                made.addAction(albums ? button("Album suivant", NEXT_ALBUM)
+                        : button("Plus jamais", BAN));
+            }
         }
         made.addAction(answered());
         if (player == null && track == null) made.addAction(button("Arrêter", STOP));

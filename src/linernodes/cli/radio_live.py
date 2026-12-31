@@ -21,6 +21,7 @@ from ..backend.database.database import LinerDatabase, default_db_path
 from ..radio import live, picked
 from ..radio.chooser import Choice, Chooser
 from ..radio.french import french
+from ..radio.host import voice_name
 from ..radio.local import Item, file_id
 from ..radio.onair import on_air
 from ..radio.shelf import Shelf, _in_folder
@@ -277,6 +278,12 @@ def owned(identity: str) -> Owned | None:
 def album_of(path: str) -> str:
     one = owned(path)
     return one.album if one else ""
+
+
+def words() -> dict[str, str]:
+    """All that the host ever said, by the name of its file."""
+    with RadioStore() as store:
+        return {voice_name(text): text for text in store.texts()}
 
 
 def play(playlist: str, uri: str) -> None:

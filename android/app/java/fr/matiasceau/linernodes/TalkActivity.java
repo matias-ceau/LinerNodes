@@ -232,7 +232,8 @@ public final class TalkActivity extends Asking {
             boolean said = false;
             try {
                 Talk.say(this, text, about == null ? "" : about.playlist,
-                        about == null ? "" : about.uri, action, files);
+                        about == null ? "" : about.uri,
+                        action == null ? null : new JSONArray().put(action), files);
                 said = true;
             } catch (IOException | JSONException | IllegalArgumentException error) {
                 Log.i(HostService.TAG, "not said: " + error);

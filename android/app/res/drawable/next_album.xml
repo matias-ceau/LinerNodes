@@ -1,0 +1,6 @@
+<!-- Out of one sleeve, and into the next. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF" android:pathData="M2,6L9,12L2,18ZM8,6L15,12L8,18Z" />
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="2" android:strokeLineJoin="round" android:pathData="M17,6H22V18H17Z" />
+</vector>

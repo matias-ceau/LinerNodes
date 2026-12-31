@@ -33,7 +33,7 @@ public class CreateActivity extends Asking {
 
     Draft draft;
     private LinearLayout picture, second, news, modes, adds, asks, found, talk;
-    private TextView count, place, empty;
+    private TextView count, place, empty, erase;
     EditText name;
     private EditText typed;
     private Tracks tracks;
@@ -143,6 +143,13 @@ public class CreateActivity extends Asking {
         if (edits()) {
             second.addView(Look.link(this, "Annuler", v -> leave()),
                     new LinearLayout.LayoutParams(0, -2, 1));
+        } else {
+            erase = Look.link(this, "Effacer", v -> new AlertDialog.Builder(this)
+                    .setMessage("Effacer ce brouillon et repartir de zéro ?")
+                    .setPositiveButton("Effacer", (d, w) -> clear())
+                    .setNegativeButton("Annuler", null).show());
+            erase.setPadding(0, 0, Look.dp(this, 16), 0);
+            second.addView(erase);
         }
         second.addView(Look.primary(this, "Enregistrer", v -> save()));
         list.addView(second);
@@ -251,14 +258,8 @@ public class CreateActivity extends Asking {
         }
         Look.chip(modes, "Ajouter", !draft.asks, v -> mode(false));
         Look.chip(modes, "Demander", draft.asks, v -> mode(true));
-        View room = new View(this);
-        modes.addView(room, new LinearLayout.LayoutParams(0, 1, 1));
-        if (!draft.items.isEmpty() || !draft.talk.isEmpty()) {
-            modes.addView(Look.link(this, "Effacer", v -> new AlertDialog.Builder(this)
-                    .setMessage("Effacer ce brouillon et repartir de zéro ?")
-                    .setPositiveButton("Effacer", (d, w) -> clear())
-                    .setNegativeButton("Annuler", null).show()));
-        }
+        Look.chip(modes, "Albums", false, v -> albums());
+        shown(erase, !draft.items.isEmpty() || !draft.talk.isEmpty());
         shown(adds, !draft.asks);
         shown(asks, draft.asks);
         talk();
@@ -400,9 +401,91 @@ public class CreateActivity extends Asking {
         row.addView(column, new LinearLayout.LayoutParams(0, -2, 1));
         boolean there = Draft.find(draft.items, item) != null;
         if (there) row.addView(Look.small(this, "Déjà là"));
+        if (!item.album.isEmpty()) {
+            TextView whole = Look.link(this, "+ Album", v -> album(item));
+            whole.setContentDescription("Ajouter tout l'album " + item.album);
+            whole.setPadding(Look.dp(this, 10), 0, 0, 0);
+            row.addView(whole);
+        }
         row.setContentDescription((there ? "Déjà là : " : "Ajouter ") + item.title + ", " + of
                 + (own ? ", dans vos fichiers" : ", sur Spotify"));
         return row;
+    }
+
+    /** All its tracks, in its order: the playlist then goes from album to album. */
+    private void album(Draft.Item of) {
+        Look.say(state, "Lecture de l'album…");
+        Draft into = draft;
+        boolean own = draft.to.equals(Draft.OWN) ? !of.own.isEmpty() : of.uri.isEmpty();
+        web.execute(() -> {
+            List<Draft.Item> back = null;
+            try {
+                back = Draft.items(get("/album.json?" + (own ? "own=" + coded(of.own)
+                        : "uri=" + coded(of.uri))).getJSONArray("tracks"));
+            } catch (IOException | JSONException | IllegalArgumentException error) {
+                Log.i(HostService.TAG, "no album: " + error);
+            }
+            List<Draft.Item> got = back;
+            back(() -> {
+                if (draft != into) return;
+                Look.say(state, got == null ? AWAY : got.isEmpty()
+                        ? "Cet album ne se lit pas." : "");
+                if (got == null || got.isEmpty()) return;
+                // Those already there join the others, or the album would be in pieces.
+                for (Draft.Item one : got) {
+                    Draft.Item known = Draft.find(draft.items, one);
+                    if (known != null) draft.items.remove(known);
+                }
+                draft.items.addAll(got);
+                typed.setText("");
+                changed();
+                tracks.show(draft.items.size() - got.size());
+            });
+        });
+    }
+
+    /** The radio chooses whole albums that follow one another. */
+    private void albums() {
+        if (!draft.work.isEmpty()) return;
+        LinearLayout column = Look.column(this);
+        int edge = Look.dp(this, Look.EDGE);
+        column.setPadding(edge, 0, edge, 0);
+        EditText from = field("Partir d'un artiste ou d'un album", 0, 1);
+        EditText genre = field("Rester dans un genre", 0, 1);
+        Look.add(column, Look.small(this, "Laissez vide pour une surprise. Les albums sont "
+                + "entiers et vont " + (draft.to.equals(Draft.SPOTIFY) ? "dans Spotify."
+                : "dans vos fichiers.")), 0);
+        Look.add(column, from, 8);
+        Look.add(column, genre, 8);
+        int[] count = {5};
+        LinearLayout some = Look.add(column, Look.row(this), 12);
+        Runnable[] shown = {null};
+        shown[0] = () -> {
+            some.removeAllViews();
+            for (int one : new int[] {3, 5, 8}) {
+                Look.chip(some, one + " albums", one == count[0], v -> {
+                    count[0] = one;
+                    shown[0].run();
+                });
+            }
+        };
+        shown[0].run();
+        ScrollView view = new ScrollView(this);
+        view.addView(column);
+        java.util.function.Consumer<Boolean> make = host -> {
+            try {
+                begin("albums", new JSONObject().put("do", "albums").put("to", draft.to)
+                        .put("count", count[0]).put("name", draft.name)
+                        .put("from", from.getText().toString().trim())
+                        .put("genre", genre.getText().toString().trim()).put("host", host));
+            } catch (JSONException impossible) {
+                throw new IllegalStateException(impossible);
+            }
+        };
+        new AlertDialog.Builder(this).setTitle("Une suite d'albums").setView(view)
+                .setPositiveButton("Avec " + HostService.name(this), (d, w) -> make.accept(true))
+                .setNegativeButton("Sans " + HostService.name(this), (d, w) -> make.accept(false))
+                .setNeutralButton("Annuler", null).show();
     }
 
     private void add(Draft.Item item) {
@@ -514,7 +597,8 @@ public class CreateActivity extends Asking {
         draft.waits = "";
         sending = true;
         draft.keep(this);
-        Look.say(state, !what.equals("ask") ? "Enregistrement…" : "");
+        Look.say(state, what.equals("albums") ? "Choix des albums…"
+                : what.equals("save") || what.equals("change") ? "Enregistrement…" : "");
         show();
         Draft of = draft;
         web.execute(() -> {
@@ -595,8 +679,9 @@ public class CreateActivity extends Asking {
         String what = draft.work, answer = said.optString("answer");
         draft.work = draft.waits = "";
         String missing = missing(said.optJSONArray("missing"));
-        if (what.equals("save")) {
-            clear();
+        if (what.equals("save") || what.equals("albums")) {
+            if (what.equals("save")) clear(); // the other one did not touch what is typed
+            else show();
             Toast.makeText(this, answer, Toast.LENGTH_LONG).show();
             Intent home = new Intent(this, MainActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);

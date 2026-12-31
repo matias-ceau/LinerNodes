@@ -11,6 +11,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
+from weakref import WeakSet
 
 import click
 
@@ -88,8 +89,18 @@ def identity(path: str) -> str:
     return hashlib.sha256(path.encode(errors="surrogatepass")).hexdigest()[:16]
 
 
+_makers: WeakSet[Maker] = WeakSet()
+
+
+def finish() -> None:
+    """Wait for all that the host still records. A command that ends would cut them."""
+    for one in list(_makers):
+        one.finish()
+
+
 class Maker:
     def __init__(self) -> None:
+        _makers.add(self)
         self._index: Index | None = None
         self._own: dict[str, Entry] = {}
         self._made: object = None  # the state of the files the index was made from
@@ -269,6 +280,9 @@ class Maker:
         else:
             found = []
         return {"ready": True, "tracks": [_shown(one) for one in found]}
+
+    def finish(self) -> None:
+        self._slow.shutdown(wait=True)
 
     def report(self, number: str) -> Report | None:
         return self._reports.get(number)

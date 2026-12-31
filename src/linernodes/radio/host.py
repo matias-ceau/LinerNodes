@@ -342,9 +342,14 @@ def _numbers_hold(text: str, material: str) -> bool:
     )
 
 
+def voice_name(text: str) -> str:
+    """The file of a piece is named after what it says."""
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
 def record(sound: bytes, text: str, title: str, folder: Path) -> Spoken:
     """Keep a piece, as loud as music is, in a file named after what it says."""
-    name = hashlib.sha256(text.encode()).hexdigest()[:16] + ".mp3"
+    name = voice_name(text) + ".mp3"
     folder.mkdir(parents=True, exist_ok=True)
     path, new = folder / name, folder / f".{name}.new"
     # No artist: Navidrome tells nobody that a track of an unknown artist was played.
