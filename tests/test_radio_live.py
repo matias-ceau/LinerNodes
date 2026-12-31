@@ -164,3 +164,12 @@ def test_the_voices_of_a_playlist_before_are_kept(tmp_path):
     live.save(tmp_path, [], {}, {}, 5)
     assert not list(voices.iterdir())
     assert (tmp_path / live.KEPT / "old.mp3").read_bytes() == b"paid for"
+
+
+def test_the_page_asks_nothing_of_anybody_else(on_air):
+    run("spotify", "--tracks", 1, "--discover", 0)
+    with serving(on_air) as ask:
+        page = ask("GET", "/")[1].decode()
+    assert "<svg" in page and 'rel="icon" href="data:' in page
+    for loads in ("<script", "src=", "@import", "url(", 'rel="stylesheet"'):
+        assert loads not in page

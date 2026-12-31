@@ -20,6 +20,7 @@ from typing import Any
 from urllib.parse import quote
 
 from ..backend.database.database import default_db_path
+from ..look import ICON, SIGN
 from .chooser import Choice
 from .local import Item, Local
 from .playlist import Spoken
@@ -194,11 +195,14 @@ def server(
             with suppress(OSError, ValueError):
                 playlists = _playlists(_program(folder))
             spotify = "".join(
-                f'<a href="{html.escape(one["address"])}">'
-                f"{html.escape(one['name'] or 'Ouvrir')} (Spotify)</a>"
+                f'<a class="card" href="{html.escape(one["address"])}">'
+                f"{html.escape(one['name'] or 'Ouvrir')}"
+                f"<small>Ouvrir dans Spotify</small>{_sleeve(one['name'])}</a>"
                 for one in playlists
                 if one["address"]
             )
+            if spotify:
+                spotify = f"<h2>Dans Spotify, avec l'animateur</h2>{spotify}"
             page = _PAGE.format(app=APP, link=html.escape(link), spotify=spotify)
             return page.encode()
 
@@ -272,15 +276,83 @@ def _program(folder: Path) -> dict[str, Any]:
     return json.loads((folder / PROGRAM).read_text(encoding="utf-8"))
 
 
+def _sleeve(name: str) -> str:
+    """The sleeve of a playlist: linked nodes as in the logo, in an order its name gives.
+
+    `Sleeve.java` draws the same one in the app.
+    """
+    left = 7
+    for byte in name.encode():
+        left = (left * 31 + byte) & 0x7FFFFFFF
+    nodes = [(left % 3, left // 3 % 3)]
+    left //= 9
+    count, left = 3 + left % 2, left // 2
+    while len(nodes) < count:
+        at_x, at_y = nodes[-1]
+        near = [
+            (x, y)
+            for y in range(3)
+            for x in range(3)
+            if abs(x - at_x) < 2 and abs(y - at_y) < 2 and (x, y) not in nodes
+        ]
+        nodes.append(near[left % len(near)])
+        left //= len(near)
+    middle = [(min(axis) + max(axis)) / 2 for axis in zip(*nodes, strict=True)]
+    places = [(50 + (x - middle[0]) * 30, 50 + (y - middle[1]) * 30) for x, y in nodes]
+    line = "L".join(f"{x:g},{y:g}" for x, y in places)
+    holes = "".join(f'<circle cx="{x:g}" cy="{y:g}" r="4.6"/>' for x, y in places)
+    return f'<svg viewBox="0 0 100 100" aria-hidden="true"><path d="M{line}"/>{holes}</svg>'
+
+
+# The colours are those of docs/identity.md.
 _PAGE = """<!doctype html><html lang="fr"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>LinerNodes</title>
-<style>:root{{color-scheme:light dark}}body{{font:18px/1.5 system-ui;margin:2rem auto;
-max-width:32rem;padding:0 1rem}}a{{display:block;padding:1rem;margin:.5rem 0 1.5rem;
-border:1px solid;border-radius:.75rem;text-align:center;font-weight:600}}</style>
-<h1>L'animateur de la radio</h1>
-<p>1. Installer l'app sur ce téléphone.</p><a href="/{app}">Télécharger l'app</a>
-<p>2. La relier à cette radio.</p><a href="{link}">Ouvrir l'app</a>
-<p>3. Dans l'app, autoriser l'accès au lecteur du téléphone, puis lancer une playlist dans
-Spotify, dans l'ordre.</p>{spotify}
-<p>L'app joue aussi, elle-même, les radios faites de vos propres fichiers.</p>
-"""
+<meta name="theme-color" content="#FFEAE1" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#08282A" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="ICON">
+<style>
+:root{{color-scheme:light dark;--paper:#FFEAE1;--card:#FFF7F3;--ink:#0C3B3D;--soft:#3D6263;
+--strong:#0F4A4C;--on:#FFEAE1;--sleeve:#0F4A4C;--pink:#FFB59B}}
+@media(prefers-color-scheme:dark){{:root{{--paper:#08282A;--card:#113A3C;--ink:#FFEAE1;
+--soft:#B4CCC9;--strong:#FFEAE1;--on:#0C3B3D;--sleeve:#1D5F61}}}}
+*{{box-sizing:border-box}}
+body{{margin:0 auto;max-width:37rem;padding:1.5rem 1.25rem 3rem;background:var(--paper);
+color:var(--ink);font:1rem/1.5 Roboto,system-ui,sans-serif}}
+h1,h2,.card,.do{{font-family:"Roboto Condensed","Arial Narrow",system-ui,sans-serif;
+font-stretch:condensed;font-weight:700;line-height:1.15}}
+h1{{display:flex;align-items:center;gap:.6rem;margin:0;font-size:1.9rem}}
+h1 svg{{width:1.9rem;fill:currentColor}}
+h2{{font-size:1.25rem;margin:2rem 0 .75rem}}
+.say{{background:var(--pink);color:#0C3B3D;border-radius:4px;padding:1rem;margin:1.5rem 0 0;
+font:1.1rem/1.45 "Noto Serif",Georgia,serif}}
+a{{color:inherit;text-decoration:none;border-radius:4px}}
+a:focus-visible{{outline:3px solid var(--ink);outline-offset:3px}}
+.card{{display:grid;grid-template-columns:4rem minmax(0,1fr);column-gap:.9rem;padding:.65rem;
+margin:.6rem 0;background:var(--card);font-size:1.125rem;overflow-wrap:anywhere;align-items:end}}
+.card svg{{grid-area:1/1/3/2;background:var(--sleeve);border-radius:2px;fill:var(--sleeve)}}
+.card path{{fill:none;stroke:var(--pink);stroke-width:21;stroke-linecap:round;
+stroke-linejoin:round}}
+.card small{{align-self:start}}
+small{{font:.875rem/1.5 Roboto,system-ui,sans-serif;color:var(--soft)}}
+ol{{list-style:none;margin:0;padding:0}}
+li{{position:relative;padding:0 0 1.5rem 2.25rem}}
+li:before{{content:"";position:absolute;left:.25rem;top:.2rem;width:1.1rem;height:1.1rem;
+border-radius:50%;background:radial-gradient(var(--paper) 0 .19rem,var(--ink) .22rem)}}
+li:not(:last-child):after{{content:"";position:absolute;left:.72rem;top:1.3rem;bottom:-.2rem;
+width:.16rem;background:var(--ink)}}
+.do{{display:flex;align-items:center;justify-content:center;min-height:3.25rem;
+padding:.5rem 1rem;margin-top:.75rem;font-size:1.0625rem;text-align:center;
+border:.1rem solid currentColor}}
+.first{{background:var(--strong);color:var(--on);border-color:var(--strong)}}
+</style>
+<h1><svg viewBox="0 0 48 48" aria-hidden="true"><path fill-rule="evenodd" d="SIGN"/></svg>
+LinerNodes</h1>
+<p class="say">Entre deux morceaux, je raconte ce qui les relie.</p>
+{spotify}
+<h2>Sur ce téléphone, la première fois</h2>
+<ol><li>Installez l'app.<a class="do first" href="/{app}">Télécharger l'app</a>
+<li>Reliez-la à cette radio.<a class="do" href="{link}">Ouvrir l'app</a>
+<li>Dans l'app, autorisez l'accès au lecteur du téléphone. Puis lancez une playlist dans
+Spotify, dans l'ordre.</ol>
+<p><small>L'app joue aussi, elle-même, les radios faites de vos propres fichiers.</small></p>
+""".replace("ICON", "data:image/svg+xml," + quote(ICON)).replace("SIGN", SIGN)
