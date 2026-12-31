@@ -79,9 +79,17 @@ final class Look {
         activity.getWindow().setDecorFitsSystemWindows(false);
         frame.setOnApplyWindowInsetsListener((view, insets) -> {
             android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars()
-                    | WindowInsets.Type.displayCutout());
-            boolean tabs = frame.getChildCount() > 1; // which lie between it and the edge
-            if (tabs) frame.getChildAt(1).setPadding(bars.left, 0, bars.right, bars.bottom);
+                    | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+            boolean writes = insets.isVisible(WindowInsets.Type.ime());
+            boolean tabs = frame.getChildCount() > 1 && !writes; // between it and the edge
+            if (frame.getChildCount() > 1) {
+                View low = frame.getChildAt(1);
+                low.setVisibility(writes ? View.GONE : View.VISIBLE); // the keyboard needs room
+                if (tabs) low.setPadding(bars.left, 0, bars.right, bars.bottom);
+                FrameLayout.LayoutParams room = (FrameLayout.LayoutParams) all.getLayoutParams();
+                room.bottomMargin = tabs ? low.getHeight() : 0;
+                all.setLayoutParams(room);
+            }
             all.setPadding(bars.left, bars.top, bars.right, tabs ? 0 : bars.bottom);
             return WindowInsets.CONSUMED;
         });
@@ -227,9 +235,9 @@ final class Look {
     static void tabs(Activity activity, int here, int ground, int on, int off) {
         LinearLayout bar = row(activity);
         bar.setBackgroundColor(activity.getColor(ground));
-        String[] names = {"Playlists", "Graphe"};
-        int[] pictures = {R.drawable.list, R.drawable.graph};
-        Class<?>[] places = {MainActivity.class, GraphActivity.class};
+        String[] names = {"Playlists", "Créer", "Graphe"};
+        int[] pictures = {R.drawable.list, R.drawable.add, R.drawable.graph};
+        Class<?>[] places = {MainActivity.class, CreateActivity.class, GraphActivity.class};
         for (int i = 0; i < names.length; i++) {
             Class<?> place = places[i];
             TextView one = text(activity, R.style.Name, names[i]);

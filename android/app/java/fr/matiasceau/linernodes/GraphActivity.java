@@ -46,7 +46,7 @@ public final class GraphActivity extends Activity {
         place.setMargins(edge, 0, edge, Look.dp(this, Look.GAP));
         all.addView(card, place);
         show(null);
-        Look.tabs(this, 1, R.color.graph_card, R.color.graph_ink, R.color.graph_soft);
+        Look.tabs(this, 2, R.color.graph_card, R.color.graph_ink, R.color.graph_soft);
     }
 
     /** The legend is what shows and hides, too. */

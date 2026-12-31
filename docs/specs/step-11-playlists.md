@@ -1,6 +1,6 @@
 # SPEC: Step 11, one list of playlists, and a host with a name
 
-Status: approved, delivered step by step. Steps 1 and 2 are done.
+Status: approved, delivered step by step. Steps 1, 2 and 4 are done.
 
 ![A drawing of the screens still to make: creation by hand, creation by talk, page, settings](step-11-playlists.png)
 
@@ -40,13 +40,13 @@ The owner wants one list for the playlists of Spotify and of their own files, to
 
 ### Making a playlist
 
-One playlist being made, and two ways to fill it, under the same list of tracks. On a wide screen both ways are there side by side; on a phone a switch goes from one to the other, and nothing is lost.
+One playlist being made, and two ways to fill it, under the same list of tracks. A switch goes from one to the other, and nothing is lost. When the phone lies on its side, the list is on the left.
 
-- **Ajouter**: a field that suggests from the second letter, first from the library, then from Spotify. A suggestion says where the track is, with the square and the round. One press adds it. Tracks are dragged by their handle, and taken off by a swipe or from their menu: a drag is never the only way.
+- **Ajouter**: a field that suggests while one types. The library is searched as fzf does: letters in their order, words in any order, from the title, the artist or the album, without accents; "spknoevl" finds Speak No Evil. What was heard on Spotify is searched with it, at once. After a third of a second without a letter, Spotify itself is asked, which forgives wrong letters, and its results come below. A suggestion says where the track is, with the square and the round. One press adds it, or the key of the keyboard for the first one. Tracks are dragged by their handle, or moved and taken off from their menu: a drag is never the only way.
 - **Demander**: the talk of step 9, about this playlist. What it adds comes with an empty node until the owner keeps it, and says where it comes from.
-- **Joindre**: a photo, a picture or a text file, for instance the list of a shop or of a magazine. The phone makes a photo smaller. The radio has it read by the writer, matches each line to a real track, and asks when several fit. The file is read once and not kept. It counts in the budget. It is chosen in the picker of Android, which needs no permission.
+- **Joindre**: a photo, a picture, a PDF or a text file, for instance the list of a shop or of a magazine. The phone makes a photo smaller. The radio has it read by the writer, matches each line to a real track, and tells those it did not find. The file is read once and not kept. It counts in the budget. It is chosen in the picker of Android, or taken with the camera app, which need no permission. The writer is an AI outside of the house: the picture goes there.
 - It goes to Spotify, or to the owner's files. The choice may change: tracks that are not there turn grey, and nothing is lost.
-- A playlist being made is kept until it is saved or thrown away.
+- A playlist being made is kept on the phone until it is saved or thrown away. It is saved with the host or without: their pieces come some minutes after. In the owner's files it is a new M3U, and never takes the place of another.
 
 ### The graph
 
@@ -83,7 +83,7 @@ Behind a gear at the top of the main screen.
 1. Done: the list, its two identities, sort and filter; the page, to read; the graph, as an example.
 2. Done: summaries, descriptions, pictures.
 3. Changes and talk in the page of a playlist, for Spotify and for the owner's own files.
-4. Making a playlist, by hand and by talk, with files.
+4. Done: making a playlist, by hand and by talk, with files.
 5. The settings of the host, their name, the samples of voices.
 6. The graph of the real library.
 

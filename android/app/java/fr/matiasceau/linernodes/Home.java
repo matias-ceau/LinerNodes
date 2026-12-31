@@ -24,8 +24,12 @@ final class Home {
     }
 
     static byte[] ask(Context context, String path, byte[] body) throws IOException {
+        return ask(context, path, body, 8000);
+    }
+
+    static byte[] ask(Context context, String path, byte[] body, int wait) throws IOException {
         ByteArrayOutputStream got = new ByteArrayOutputStream();
-        ask(context, path, body, 8000, got, () -> true);
+        ask(context, path, body, wait, got, () -> true);
         return got.toByteArray();
     }
 

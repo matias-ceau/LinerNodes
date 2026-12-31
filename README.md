@@ -366,6 +366,10 @@ For an agent: `--json` on `plan`, `playlist`, `navidrome`, `spotify`, `now`, `la
 `--track ID` on `like`, `ban` and `forget`. [A skill](docs/agents/linernodes-radio/SKILL.md)
 tells it the rest.
 
+The app also makes playlists, in Spotify or among your files. Titles are found while you type,
+the way fzf does in your library, then on Spotify; or you tell the host what you want, with a
+photo of a list of records if you have one. The AI that writes for the host reads the photo.
+
 The same app plays the playlists of `radio navidrome` itself, the host included, and opens the
 one of Spotify. It gets your files as they are: only what Android cannot read (ALAC, APE,
 WavPack, AIFF) is turned into FLAC, with no loss. What you skip or like there teaches the radio.

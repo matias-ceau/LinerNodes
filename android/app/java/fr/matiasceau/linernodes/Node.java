@@ -9,13 +9,18 @@ import android.view.View;
 final class Node extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final boolean host, first, last;
-    private boolean now;
+    private boolean now, open;
 
     Node(Context context, boolean host, boolean first, boolean last) {
         super(context);
         this.host = host;
         this.first = first;
         this.last = last;
+    }
+
+    /** Not yet a part of the playlist: only proposed. */
+    void open() {
+        open = true;
     }
 
     void now(boolean plays) {
@@ -33,6 +38,10 @@ final class Node extends View {
         float size = Look.dp(getContext(), now ? 11 : host ? 7 : 5);
         paint.setColor(ink);
         canvas.drawCircle(x, y, size, paint);
+        if (open) {
+            paint.setColor(getContext().getColor(R.color.paper));
+            canvas.drawCircle(x, y, size - Look.dp(getContext(), 2), paint);
+        }
         if (host) {
             paint.setColor(getContext().getColor(R.color.voice));
             canvas.drawCircle(x, y, size - Look.dp(getContext(), 1.5f), paint);

@@ -109,7 +109,7 @@ public final class PlaylistActivity extends Activity {
         thread.addView(one);
     }
 
-    private static String length(int seconds) {
+    static String length(int seconds) {
         int minutes = Math.round(seconds / 60f);
         return minutes < 60 ? minutes + " min"
                 : minutes / 60 + " h " + (minutes % 60 < 10 ? "0" : "") + minutes % 60;

@@ -80,7 +80,7 @@ Sizes: 30 for the title of a screen, 20 for a section, 18 for a name, 17 for wha
 - Flat colour only: no shadow, no gradient.
 - 20 dp at the edges, 24 to 28 between sections, 10 between cards, 16 inside a card. On a wide screen the column stops at 600 dp.
 - Whatever is pressed is at least 48 dp high. A control without words has a description.
-- What plays comes on a **thread**: a line, a node for each track, a pink one for the host, a record with its hole for now.
+- What plays comes on a **thread**: a line, a node for each track, a pink one for the host, a record with its hole for now, an empty one for a track that is only proposed.
 
 ## Order of a screen
 
@@ -108,6 +108,7 @@ The playlists and covers of these pictures are examples.
 |---|---|---|
 | The app | ![The app, light](identity/app-light.png) | ![The app, dark](identity/app-dark.png) |
 | A playlist, and the graph | ![The page of a playlist](identity/page-light.png) | ![The graph](identity/graph.png) |
+| Making one, by hand and by talk | ![Titles found while typing](identity/create-light.png) | ![A photo read by the host](identity/create-dark.png) |
 | The player | ![The player, light](identity/player-light.png) | ![The player, dark](identity/player-dark.png) |
 
 ![The icon on the home screen, and at 48, 24 and 16 points](identity/icon.png)
