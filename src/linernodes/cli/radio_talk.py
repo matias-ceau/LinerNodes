@@ -267,10 +267,13 @@ def discuss(
         if place.hosted and not place.followed:  # it was changed by hand
             later = follow(place, store)
             place = _again(spotify, store, place)
-        about = place.uris.index(uri) + 1 if uri in place.uris else place.now
+        # A track named and no longer there is not to be taken for the one that plays.
+        about = place.uris.index(uri) + 1 if uri in place.uris else None
+        if not uri:
+            about = place.now
         count = len(place.found)
         if actions is not None:
-            answer = Answer("", [checked(one, count) for one in actions])
+            answer = Answer("", [checked(_this(one, about), count) for one in actions])
         else:
             shown = ("id", "uri")
             tracks = [
@@ -315,6 +318,17 @@ def discuss(
     ]
     done += [f"Non compris : {one}" for one in answer.refused]
     return place, answer, done, slow
+
+
+def _this(one: Any, about: int | None) -> Any:
+    """A button of the app names the track it shows: its number may have changed."""
+    if not isinstance(one, dict) or one.get("track") != "this":
+        return one
+    if one.get("do") == "undo":
+        return {"do": "undo"}
+    if about is None:
+        raise TalkError("ce titre n'est plus dans la playlist")
+    return {**one, "track": about}
 
 
 def _missing(place: Place) -> bool:

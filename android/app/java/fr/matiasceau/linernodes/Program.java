@@ -11,7 +11,7 @@ import org.json.JSONObject;
 /** The tracks of the playlists with a host, and what they say before some of them. */
 final class Program {
     static final class Track {
-        String id, uri, title, artist, after, afterTitle, voice, playlist;
+        String id, uri, title, artist, after, afterTitle, voice, playlist, why, text;
     }
 
     static final class Playlist {
@@ -50,6 +50,8 @@ final class Program {
             track.afterTitle = text(one, "after_title");
             track.voice = text(one, "voice");
             track.playlist = text(one, "playlist");
+            track.why = text(one, "shown");
+            track.text = text(one, "text");
             if (track.voice != null && !track.voice.matches("[0-9a-f]{16}\\.mp3")) {
                 throw new JSONException("not the name of a voice");
             }
@@ -77,6 +79,20 @@ final class Program {
             if (found == null) found = track;
         }
         return found;
+    }
+
+    /** The track of this program that another one had, in the same playlist. */
+    Track same(Track old) {
+        for (Track track : tracks) {
+            if (Objects.equals(track.uri, old.uri)
+                    && Objects.equals(track.playlist, old.playlist)) return track;
+        }
+        return null;
+    }
+
+    Playlist home(Track track) {
+        for (Playlist one : playlists) if (one.address.equals(track.playlist)) return one;
+        return null;
     }
 
     /** The title before which the host speaks next, or nothing. */

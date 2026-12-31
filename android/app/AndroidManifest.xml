@@ -24,6 +24,11 @@
             </intent-filter>
         </activity>
         <activity android:name=".PlayerActivity" android:exported="false" android:launchMode="singleTask" />
+        <activity
+            android:name=".TalkActivity"
+            android:exported="false"
+            android:label="Parler à la radio"
+            android:launchMode="singleTask" />
         <service
             android:name=".PlayerService"
             android:exported="false"

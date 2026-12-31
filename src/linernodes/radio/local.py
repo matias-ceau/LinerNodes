@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .french import french
 from .playlist import MARK
 
 COVERS = ("cover.jpg", "cover.png", "cover.jpeg", "folder.jpg")
@@ -71,6 +72,7 @@ class Local:
                         "title": title or artist,
                         "artist": artist if title else "",
                         "why": item.why,
+                        "shown": french(item.why),
                         "seconds": item.seconds,
                     }
                 )

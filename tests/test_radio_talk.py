@@ -8,6 +8,7 @@ import pytest
 from linernodes.cli import radio_commands, radio_talk
 from linernodes.radio import live
 from linernodes.radio.chooser import Choice, Chooser, trust
+from linernodes.radio.french import french
 from linernodes.radio.host import gaps
 from linernodes.radio.spotify import Found, Spotify, SpotifyError, steps
 from linernodes.radio.store import RadioStore, Verdict
@@ -361,7 +362,7 @@ def test_the_app_talks_and_reads_the_answer(mine):
         "text": "Bien vu",
         "playlist": LINK,
         "uri": uri(71),
-        "actions": [{"do": "judge", "track": 2, "verdict": "good"}],
+        "actions": [{"do": "judge", "track": "this", "verdict": "good"}],
     }
     mark = {live.MARK: "1"}
     with serving(folder) as ask:
@@ -382,6 +383,16 @@ def test_the_app_talks_and_reads_the_answer(mine):
     assert "validé" in said["done"][0]
     desk.quick.shutdown()
     desk.slow.shutdown()
+
+
+def test_a_button_never_takes_one_track_for_another(mine):
+    mine.playing = uri(71)
+    take = [{"do": "remove", "track": "this"}]
+    with RadioStore() as store, pytest.raises(TalkError, match="plus dans"):
+        radio_talk.discuss(store, "Retirer", LINK, uri(74), take)
+    with RadioStore() as store:
+        radio_talk.discuss(store, "Retirer", LINK, uri(72), take)
+    assert mine.lists[LINK] == [uri(n) for n in (2, 71, 73)]
 
 
 def test_a_talk_that_got_lost_is_not_waited_for(isolated_home):
@@ -413,3 +424,30 @@ def test_what_plays_is_asked_in_the_words_of_spotify(isolated_home, monkeypatch)
     assert Spotify().playing() is None
     assert urlsplit(LINK).path.startswith("/playlist/")
     assert issubclass(SpotifyError, RuntimeError)
+
+
+@pytest.mark.parametrize(
+    ("why", "said"),
+    [
+        (
+            "Marcus Miller, who arranged on the one before, leads here.",
+            (
+                "Marcus Miller a fait les arrangements sur le titre d'avant, et est en tête "
+                "d'affiche ici."
+            ),
+        ),
+        (
+            "Ron Carter plays double bass on both.",
+            "Sur les deux titres, Ron Carter joue de la contrebasse.",
+        ),
+        (
+            "Both are Jazz and Jazz Fusion.",
+            "Les mêmes genres : Jazz et Jazz Fusion.",
+        ),
+        ("Both came out on Blue Note.", "Tous deux parus chez Blue Note."),
+        ("Something else.", "Something else."),
+        ("", ""),
+    ],
+)
+def test_the_reasons_in_french(why, said):
+    assert french(why) == said

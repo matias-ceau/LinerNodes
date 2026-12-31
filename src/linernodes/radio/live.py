@@ -23,6 +23,7 @@ from urllib.parse import quote
 from ..backend.database.database import default_db_path
 from ..look import ICON, SIGN
 from .chooser import Choice
+from .french import french
 from .local import Item, Local
 from .playlist import Spoken
 from .spotify import NAME
@@ -219,7 +220,7 @@ def server(
             if self.path == "/":
                 self._answer(200, "text/html; charset=utf-8", self._page())
             elif self.path == f"/{PROGRAM}":
-                self._file(folder / PROGRAM, "application/json")
+                self._give_program()
             elif self.path == f"/{APP}":
                 self._file(folder / APP, "application/vnd.android.package-archive")
             elif voice:
@@ -295,6 +296,17 @@ def server(
                 return self._answer(400)
             say(identity, says)
             self._answer(200, "application/json", b"{}")
+
+        def _give_program(self) -> None:
+            """The program, its reasons in the language of the app."""
+            try:
+                program = _program(folder)
+            except (OSError, ValueError):
+                return self._answer(404)
+            for track in program["tracks"]:
+                track["shown"] = french(track.get("why") or "")
+            body = json.dumps(program, ensure_ascii=False).encode()
+            self._answer(200, "application/json", body)
 
         def _server(self) -> Server:
             assert isinstance(self.server, Server)

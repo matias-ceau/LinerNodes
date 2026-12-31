@@ -34,7 +34,7 @@ final class Radio {
                 item.id = id(said);
                 item.title = said.getString("title");
                 item.artist = said.getString("artist");
-                item.why = said.getString("why");
+                item.why = said.optString("shown", said.getString("why"));
                 item.host = said.getBoolean("host");
                 item.seconds = said.getInt("seconds");
                 radio.items.add(item);

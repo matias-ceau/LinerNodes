@@ -4,6 +4,7 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.RemoteInput;
 import android.app.Service;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
@@ -20,6 +21,7 @@ import android.media.MediaPlayer;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -45,7 +47,8 @@ import org.json.JSONObject;
 /** Hears from Spotify which track begins, takes the sound for a moment, and gives it back. */
 public final class HostService extends Service {
     static final String TAG = "LinerNodes";
-    static final String STOP = "stop", LIKE = "like", BAN = "ban", PASS = "pass", TRY = "try";
+    static final String STOP = "stop", LIKE = "like", BAN = "ban", PASS = "pass", TRY = "try",
+            TALK = "talk";
     private static final String METADATA = "com.spotify.music.metadatachanged";
     private static final String STATE = "com.spotify.music.playbackstatechanged";
     private static final long AGAIN_AFTER = 1800_000L; // the same piece, on the same phone
@@ -60,6 +63,7 @@ public final class HostService extends Service {
     static volatile long spotifyAt;
     static volatile boolean allowed; // to see the player of the phone
     static volatile Program program;
+    static volatile Program.Track playing; // as the program knows it
     static volatile String next = ""; // the track before which the host speaks
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -134,6 +138,12 @@ public final class HostService extends Service {
             case STOP -> stopSelf();
             case LIKE, BAN -> say(action);
             case PASS -> finish(true);
+            case TALK -> {
+                Bundle said = RemoteInput.getResultsFromIntent(intent);
+                CharSequence words = said == null ? null : said.getCharSequence(TALK);
+                if (words != null && !words.toString().isBlank()) talk(words.toString().trim());
+                else show("");
+            }
             case TRY -> web.execute(this::tryVoice);
             default -> {
                 listen();
@@ -147,6 +157,7 @@ public final class HostService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        playing = null;
         unregisterReceiver(spotify);
         finish(true);
         sessions.removeOnActiveSessionsChangedListener(players);
@@ -446,6 +457,35 @@ public final class HostService extends Service {
         });
     }
 
+    /** From the notification: say it, wait for the answer, and show it there. */
+    private void talk(String words) {
+        Program.Track track = current();
+        show("La radio réfléchit…");
+        new Thread(() -> {
+            String answer = "La radio n'a pas encore répondu";
+            try {
+                long number = Talk.say(this, words, track, null);
+                for (int tries = 0; tries < 90 && running; tries++) {
+                    Thread.sleep(2000);
+                    Talk one = Talk.last(this).get(number);
+                    if (one == null || one.state.equals("waiting")) continue;
+                    answer = one.all().isEmpty() ? "C'est noté" : one.all();
+                    break;
+                }
+            } catch (IOException | JSONException | IllegalArgumentException error) {
+                note("not said: " + error);
+                answer = "Non transmis, la radio ne répond pas";
+            } catch (InterruptedException ended) {
+                return;
+            }
+            String said = answer;
+            if (running) web.execute(() -> {
+                refresh(null); // the playlist may be another one now
+                tell(said);
+            });
+        }).start();
+    }
+
     /** Kept for the log of the phone, and for the radio at home, to find what went wrong. */
     private void note(String what) {
         Log.i(TAG, what);
@@ -486,7 +526,8 @@ public final class HostService extends Service {
     private void show(String what) {
         status = what;
         Program known = program;
-        next = known == null ? "" : known.next(current());
+        playing = current();
+        next = known == null ? "" : known.next(playing);
         if (running) getSystemService(NotificationManager.class).notify(1, notification());
     }
 
@@ -501,13 +542,24 @@ public final class HostService extends Service {
                 .setOngoing(true).setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setContentIntent(PendingIntent.getActivity(this, 0,
                         new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE));
+        made.setStyle(new Notification.BigTextStyle().bigText(line));
+        // Android shows three of them.
         if (player != null) made.addAction(button("Passer", PASS));
         if (track != null) {
             made.addAction(button("J'aime", LIKE));
-            made.addAction(button("Plus jamais", BAN));
+            if (player == null) made.addAction(button("Plus jamais", BAN));
         }
-        if (player == null) made.addAction(button("Arrêter", STOP));
+        made.addAction(answered());
+        if (player == null && track == null) made.addAction(button("Arrêter", STOP));
         return made.build();
+    }
+
+    private Notification.Action answered() {
+        // What is written goes into the intent: this one may be changed, by the system only.
+        PendingIntent said = PendingIntent.getService(this, 1,
+                new Intent(this, HostService.class).setAction(TALK), PendingIntent.FLAG_MUTABLE);
+        return new Notification.Action.Builder(null, "Dire…", said).addRemoteInput(
+                new RemoteInput.Builder(TALK).setLabel("Dire à la radio…").build()).build();
     }
 
     private Notification.Action button(String text, String action) {
