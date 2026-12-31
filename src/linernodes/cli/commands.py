@@ -27,7 +27,7 @@ class _CompletionShell(click.ParamType):
 _COMPLETION_SHELL = _CompletionShell()
 
 from linernodes.backend.player.mpd_controller import MpdController
-from linernodes.cli import radio_talk, sync_commands
+from linernodes.cli import radio_covers, radio_talk, sync_commands
 from linernodes.config.config_manager import ConfigManager
 from linernodes.knowledge_graph.graph_db import KnowledgeGraphDB
 from linernodes.knowledge_graph.markdown_cards import MarkdownCardGenerator
@@ -1209,6 +1209,8 @@ cli.add_command(sync_commands.sync)
 cli.add_command(sync_commands.enrich)
 cli.add_command(sync_commands.history)
 cli.add_command(sync_commands.notes)
-cli.add_command(radio_talk.radio)
+# Each file of the radio adds its commands to the same group.
+for made in (radio_talk, radio_covers):
+    cli.add_command(made.radio)
 database.add_command(sync_commands.rebuild)
 knowledge.add_command(sync_commands.related)

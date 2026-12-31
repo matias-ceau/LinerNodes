@@ -203,6 +203,8 @@ def put_aside(voices: Path, in_use: Collection[str | None], kept: Path) -> None:
 class Server(ThreadingHTTPServer):
     talk: Talked | None = None  # without it, nothing can be said
     talks: Callable[[], list[dict[str, Any]]] = list
+    # What each playlist shows of itself, by its address, or its ID for the own files.
+    covers: Callable[[], Mapping[str, Mapping[str, Any]]] = dict
 
 
 def server(
@@ -227,6 +229,10 @@ def server(
                 self._file(folder / "voices" / voice[1], "audio/mpeg")
             elif self.path == "/radios.json":
                 known = local.catalog() if local else {"radios": []}
+                covers = self._server().covers() if known["radios"] else {}
+                known["radios"] = [
+                    {**covers.get(one["id"], {}), **one} for one in known["radios"]
+                ]
                 body = json.dumps(known, ensure_ascii=False).encode()
                 self._answer(200, "application/json", body)
             elif self.path == "/talks.json":
@@ -305,6 +311,10 @@ def server(
                 return self._answer(404)
             for track in program["tracks"]:
                 track["shown"] = french(track.get("why") or "")
+            covers = self._server().covers()
+            program["playlists"] = [
+                {**covers.get(one["address"], {}), **one} for one in _playlists(program)
+            ]
             body = json.dumps(program, ensure_ascii=False).encode()
             self._answer(200, "application/json", body)
 
@@ -336,15 +346,16 @@ def server(
             playlists = []
             with suppress(OSError, ValueError):
                 playlists = _playlists(_program(folder))
+            covers = self._server().covers() if playlists else {}
             spotify = "".join(
                 f'<a class="card" href="{html.escape(one["address"])}">'
                 f"{html.escape(one['name'] or 'Ouvrir')}"
-                f"<small>Ouvrir dans Spotify</small>{_sleeve(one['name'])}</a>"
+                f"<small>Ouvrir dans Spotify</small>{_picture(covers.get(one['address'], {}), one['name'])}</a>"
                 for one in playlists
                 if one["address"]
             )
             if spotify:
-                spotify = f"<h2>Dans Spotify, avec l'animateur</h2>{spotify}"
+                spotify = f"<h2>Dans Spotify, avec Verso</h2>{spotify}"
             page = _PAGE.format(app=APP, link=html.escape(link), spotify=spotify)
             return page.encode()
 
@@ -418,6 +429,19 @@ def _program(folder: Path) -> dict[str, Any]:
     return json.loads((folder / PROGRAM).read_text(encoding="utf-8"))
 
 
+def _picture(cover: Mapping[str, Any], name: str) -> str:
+    """The picture drawn for this playlist, else a sleeve made from its name."""
+    one = cover.get("picture")
+    if not one:
+        return _sleeve(name)
+    lines = html.escape(" ".join(one["strokes"]))
+    holes = "".join(f'<circle cx="{x:g}" cy="{y:g}" r="2.6"/>' for x, y in one["holes"])
+    return (
+        '<svg class="own" viewBox="0 0 100 100" aria-hidden="true">'
+        f'<path d="{lines}"/>{holes}</svg>'
+    )
+
+
 def _sleeve(name: str) -> str:
     """The sleeve of a playlist: linked nodes as in the logo, in an order its name gives.
 
@@ -443,7 +467,7 @@ def _sleeve(name: str) -> str:
     places = [(50 + (x - middle[0]) * 30, 50 + (y - middle[1]) * 30) for x, y in nodes]
     line = "L".join(f"{x:g},{y:g}" for x, y in places)
     holes = "".join(f'<circle cx="{x:g}" cy="{y:g}" r="4.6"/>' for x, y in places)
-    return f'<svg viewBox="0 0 100 100" aria-hidden="true"><path d="M{line}"/>{holes}</svg>'
+    return f'<svg viewBox="0 0 100 100" aria-hidden="true"><g><path d="M{line}"/>{holes}</g></svg>'
 
 
 # The colours are those of docs/identity.md.
@@ -454,9 +478,9 @@ _PAGE = """<!doctype html><html lang="fr"><meta charset="utf-8">
 <link rel="icon" href="ICON">
 <style>
 :root{{color-scheme:light dark;--paper:#FFEAE1;--card:#FFF7F3;--ink:#0C3B3D;--soft:#3D6263;
---strong:#0F4A4C;--on:#FFEAE1;--sleeve:#0F4A4C;--pink:#FFB59B}}
+--strong:#0F4A4C;--on:#FFEAE1;--sleeve:#4A4590;--sign:#FFEAE1;--pink:#FFB59B}}
 @media(prefers-color-scheme:dark){{:root{{--paper:#08282A;--card:#113A3C;--ink:#FFEAE1;
---soft:#B4CCC9;--strong:#FFEAE1;--on:#0C3B3D;--sleeve:#1D5F61}}}}
+--soft:#B4CCC9;--strong:#FFEAE1;--on:#0C3B3D;--sleeve:#5D57A8}}}}
 *{{box-sizing:border-box}}
 body{{margin:0 auto;max-width:37rem;padding:1.5rem 1.25rem 3rem;background:var(--paper);
 color:var(--ink);font:1rem/1.5 Roboto,system-ui,sans-serif}}
@@ -471,9 +495,10 @@ a{{color:inherit;text-decoration:none;border-radius:4px}}
 a:focus-visible{{outline:3px solid var(--ink);outline-offset:3px}}
 .card{{display:grid;grid-template-columns:4rem minmax(0,1fr);column-gap:.9rem;padding:.65rem;
 margin:.6rem 0;background:var(--card);font-size:1.125rem;overflow-wrap:anywhere;align-items:end}}
-.card svg{{grid-area:1/1/3/2;background:var(--sleeve);border-radius:2px;fill:var(--sleeve)}}
-.card path{{fill:none;stroke:var(--pink);stroke-width:21;stroke-linecap:round;
-stroke-linejoin:round}}
+.card svg{{grid-area:1/1/3/2;background:var(--sleeve);border-radius:50%;fill:var(--sleeve)}}
+.card path{{fill:none;stroke:var(--sign);stroke-width:17;stroke-linecap:round;
+stroke-linejoin:round}}.card g{{transform:scale(.84);transform-origin:center}}
+.card .own path{{stroke-width:8.5}}
 .card small{{align-self:start}}
 small{{font:.875rem/1.5 Roboto,system-ui,sans-serif;color:var(--soft)}}
 ol{{list-style:none;margin:0;padding:0}}

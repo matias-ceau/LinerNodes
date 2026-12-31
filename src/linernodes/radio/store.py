@@ -11,6 +11,7 @@ from typing import Literal, NamedTuple, Self
 
 from ..backend.database.database import default_db_path
 from ..text import normalize_name
+from .cover import Cover, Picture
 
 Opinion = Literal["like", "ban", "none"]
 
@@ -178,6 +179,26 @@ MIGRATIONS = (
     );
     CREATE TRIGGER told_is_kept BEFORE DELETE ON told
     BEGIN SELECT RAISE(ABORT, 'what was told is never deleted'); END;
+    """,
+    """
+    CREATE TABLE seen (
+        id INTEGER PRIMARY KEY,
+        seen_at INTEGER NOT NULL,
+        playlist TEXT NOT NULL,
+        tracks TEXT NOT NULL
+    );
+    CREATE INDEX idx_seen_playlist ON seen(playlist);
+    CREATE TABLE covers (
+        id INTEGER PRIMARY KEY,
+        made_at INTEGER NOT NULL,
+        playlist TEXT NOT NULL,
+        tracks TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        description TEXT NOT NULL,
+        picture TEXT
+    );
+    CREATE TRIGGER covers_are_kept BEFORE DELETE ON covers
+    BEGIN SELECT RAISE(ABORT, 'covers are never deleted'); END;
     """,
 )
 
@@ -392,6 +413,64 @@ class RadioStore:
             (playlist,),
         ).fetchone()
         return json.loads(row[0]) if row else None
+
+    # --- What a playlist shows of itself
+
+    def see(self, at: int, playlist: str, name: str, tracks: list[str]) -> None:
+        """Note the tracks of a playlist when they are no longer those of the last time."""
+        row = self.conn.execute(
+            "SELECT tracks FROM seen WHERE playlist = ? ORDER BY id DESC LIMIT 1",
+            (playlist,),
+        ).fetchone()
+        if row and json.loads(row[0]) == tracks:
+            return
+        rows = [(at, playlist, json.dumps(tracks))]
+        if row is None:  # it may be older than the first time it is looked at
+            first = self.conn.execute(
+                "SELECT MIN(at) FROM (SELECT changed_at AS at FROM revisions "
+                "WHERE playlist = ? UNION ALL SELECT said_at FROM said WHERE playlist = ?)",
+                (playlist, name),
+            ).fetchone()[0]
+            if first is not None and first < at:
+                rows.insert(0, (first, playlist, "[]"))
+        with self.conn:
+            self.conn.executemany(
+                "INSERT INTO seen (seen_at, playlist, tracks) VALUES (?, ?, ?)", rows
+            )
+
+    def dates(self) -> dict[str, tuple[int, int]]:
+        """When each playlist was first seen, and last changed."""
+        rows = self.conn.execute(
+            "SELECT playlist, MIN(seen_at), MAX(seen_at) FROM seen GROUP BY playlist"
+        )
+        return {playlist: (first, last) for playlist, first, last in rows}
+
+    def cover(self, at: int, playlist: str, tracks: list[str], one: Cover) -> None:
+        picture = json.dumps(one.picture._asdict()) if one.picture else None
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO covers (made_at, playlist, tracks, summary, description, "
+                "picture) VALUES (?, ?, ?, ?, ?, ?)",
+                (at, playlist, json.dumps(tracks), *one[:2], picture),
+            )
+
+    def covers(self) -> dict[str, tuple[list[str], Cover]]:
+        """The last cover of each playlist, with the tracks it was made from."""
+        rows = self.conn.execute(
+            "SELECT playlist, tracks, summary, description, picture "
+            "FROM covers ORDER BY id"
+        )
+        return {
+            playlist: (
+                json.loads(tracks),
+                Cover(
+                    summary,
+                    description,
+                    Picture(**json.loads(picture)) if picture else None,
+                ),
+            )
+            for playlist, tracks, summary, description, picture in rows
+        }
 
     def spent(self, since: int) -> float:
         """What the host cost, in dollars."""

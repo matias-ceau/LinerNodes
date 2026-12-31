@@ -346,6 +346,8 @@ linernodes radio present 'https://open.spotify.com/playlist/...' --stop
 linernodes radio show                # the playlist that plays: each track, why it is there, what is said
 linernodes radio talk "why this one after Echoes?"      # question it, or ask for a change, in your words
 linernodes radio do '[{"do": "remove", "track": 7}]'    # the same without an AI between, for an agent
+linernodes radio covers              # a few words and a picture for each playlist that has none
+linernodes radio covers --again "My playlist"           # once more, for this one
 ```
 
 `radio spotify --host` does the same between the tracks of Spotify on an Android phone: a small

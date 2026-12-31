@@ -1073,6 +1073,16 @@ def radio_present(playlist: str, every: int, stop: bool, as_json: bool) -> None:
         _print(shelf, choices, as_json, last, playlist=address, host=said)
 
 
+def _local(config: ConfigManager) -> Local | None:
+    """The radio's own files, when Navidrome is set up."""
+    playlists, served = (config.get("navidrome", key) for key in ("playlists", "music"))
+    if not playlists or not served:
+        return None
+    folder = Path(playlists).expanduser() / "linernodes"
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser()
+    return Local(folder, served, list(_folders()), cache / "linernodes" / "sounds")
+
+
 @radio.command("serve")
 @click.option("--port", default=8379, show_default=True, type=click.IntRange(1, 65535))
 def radio_serve(port: int) -> None:
@@ -1081,13 +1091,7 @@ def radio_serve(port: int) -> None:
     Listens to this machine only.
     """
 
-    config = ConfigManager()
-    playlists, served = (config.get("navidrome", key) for key in ("playlists", "music"))
-    local = None
-    if playlists and served:
-        folder = Path(playlists).expanduser() / "linernodes"
-        cache = Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser()
-        local = Local(folder, served, list(_folders()), cache / "linernodes" / "sounds")
+    local = _local(ConfigManager())
 
     def say(identity: str, says: str) -> None:
         with RadioStore() as store:
@@ -1108,7 +1112,8 @@ def radio_serve(port: int) -> None:
     def tell(line: str) -> None:
         print(f"phone {line}", flush=True)
 
-    from .radio_talk import Desk  # which is made of the commands of this file
+    from . import radio_covers  # both are made of the commands of this file
+    from .radio_talk import Desk
 
     desk, folder = Desk(), live.default_folder()
     with (
@@ -1116,6 +1121,8 @@ def radio_serve(port: int) -> None:
         live.server(folder, port, say, tell, local, heard) as server,
     ):
         server.talk, server.talks = desk.talk, desk.talks
+        server.covers = radio_covers.shown
+        radio_covers.watch(local)
         click.echo(f"http://127.0.0.1:{port}")
         with suppress(KeyboardInterrupt):
             server.serve_forever()
