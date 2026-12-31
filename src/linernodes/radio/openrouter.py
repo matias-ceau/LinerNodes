@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import base64
 import http.client
 import json
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -49,12 +50,20 @@ class OpenRouter:
         said = self._json("GET", "/api/v1/credits")["data"]
         return float(said["total_credits"]) - float(said["total_usage"])
 
-    def write(self, model: str, prompt: str) -> tuple[str, float]:
-        """The answer of a model, and what it cost."""
+    def write(
+        self, model: str, prompt: str, pictures: Sequence[bytes] = ()
+    ) -> tuple[str, float]:
+        """The answer of a model that may look at JPEG pictures, and what it cost."""
+        content: Any = prompt
+        if pictures:
+            content = [{"type": "text", "text": prompt}]
+            for one in pictures:
+                url = f"data:image/jpeg;base64,{base64.b64encode(one).decode()}"
+                content.append({"type": "image_url", "image_url": {"url": url}})
         said = self._json(
             "POST",
             "/api/v1/chat/completions",
-            {"model": model, "messages": [{"role": "user", "content": prompt}]},
+            {"model": model, "messages": [{"role": "user", "content": content}]},
         )
         try:
             text = said["choices"][0]["message"]["content"]

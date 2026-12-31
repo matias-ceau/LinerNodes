@@ -1,0 +1,490 @@
+"""Make a playlist from the phone: suggest tracks, take what is said of it, and save it."""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import re
+import secrets
+import threading
+import time
+from collections import OrderedDict
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+import click
+
+from ..backend.database.database import default_db_path
+from ..config.config_manager import ConfigManager
+from ..radio import live, picked
+from ..radio.chooser import Choice
+from ..radio.find import Entry, Hit, Index, matches
+from ..radio.making import OWN, SPOTIFY, Piece, changed, prompt, understood
+from ..radio.playlist import write_playlist
+from ..radio.shelf import Shelf, Track
+from ..radio.spotify import Found, SpotifyError
+from ..radio.store import RadioStore
+from ..radio.talk import MOST, TalkError
+from ..text import normalize_name
+from . import radio_commands, radio_talk
+from .radio_commands import Purse
+from .radio_talk import ERRORS, EVERY, find
+
+LONGEST = 24 * 60  # minutes: a track that somebody asks for may last
+FILES, PICTURE, TEXT = 4, 4_000_000, 20_000  # at most: files, bytes, characters
+KEPT = 100  # answers, and searches, that may be asked for again
+FRESH = 600  # seconds a search of Spotify holds
+_URI = re.compile(r"spotify:track:\w{22}")
+
+Report = dict[str, Any]
+
+
+def entries(own: Shelf, heard: Shelf | None) -> list[Entry]:
+    """What the owner has, with its address on Spotify when known, then what they heard."""
+    found = [_entry(track, track.path) for track in own.tracks]
+    if heard is None:
+        return found
+    addresses: dict[str, str] = {}
+    others: dict[str, Entry] = {}
+    songs = {one.song for one in found}
+    for track in heard.tracks:
+        one = _entry(track, "")
+        if one.song in songs:
+            addresses.setdefault(one.song, one.uri)
+        elif one.uri not in others:
+            others[one.uri] = one
+    found = [one._replace(uri=addresses.get(one.song, one.uri)) for one in found]
+    return [*found, *others.values()]
+
+
+def _entry(track: Track, path: str) -> Entry:
+    return Entry(
+        track.title,
+        track.artist,
+        track.album,
+        track.year,
+        track.seconds,
+        path,
+        track.uri,
+        track.heard,
+    )
+
+
+def _of(found: Found) -> Entry:
+    names = ", ".join(name for _, name in found.artists)
+    return Entry(
+        found.title,
+        names,
+        found.album,
+        found.year,
+        found.seconds,
+        uri=found.uri,
+    )
+
+
+def identity(path: str) -> str:
+    """What the phone names a file of the owner: it never sees where it is."""
+    return hashlib.sha256(path.encode(errors="surrogatepass")).hexdigest()[:16]
+
+
+class Maker:
+    def __init__(self) -> None:
+        self._index: Index | None = None
+        self._own: dict[str, Entry] = {}
+        self._made: object = None  # the state of the files the index was made from
+        self._lock = threading.Lock()
+        self._work, self._slow = ThreadPoolExecutor(2), ThreadPoolExecutor(1)
+        self._reports: OrderedDict[str, Report] = OrderedDict()
+        self._searched: OrderedDict[str, tuple[float, list[Entry]]] = OrderedDict()
+
+    # --- What can be put in a playlist
+
+    def prepare(self) -> None:
+        """Read the library before it is asked for: it takes some seconds."""
+        threading.Thread(target=self._read, name="maker", daemon=True).start()
+
+    def _read(self) -> Index:
+        with self._lock:
+            library = default_db_path()
+            changed_ = library.stat().st_mtime_ns if library.exists() else 0
+            # What is heard changes at every track, and counts for little: once an hour.
+            now = (changed_, time.time() // 3600)
+            if self._index is None or now != self._made:
+                try:
+                    own: Shelf | None = radio_commands._shelf(LONGEST)
+                except click.ClickException:
+                    own = None  # nothing at home: Spotify remains
+                try:
+                    heard = radio_commands._spotify_shelf(LONGEST)
+                except click.ClickException:
+                    heard = None
+                found = entries(own, heard) if own else []
+                if not own and heard:
+                    found = [_entry(track, "") for track in heard.tracks]
+                self._own = {identity(e.path): e for e in found if e.path}
+                self._index, self._made = Index(found), now
+            return self._index
+
+    def _known(self) -> Index | None:
+        """The index if it is ready. An old one does while a new one is made."""
+        if self._index is None or not self._lock.locked():
+            self.prepare()
+        return self._index
+
+    def suggest(self, typed: str, where: str) -> Report:
+        """Tracks for what is being typed: those that are known, or those of Spotify."""
+        typed = " ".join(typed.split())[:200]
+        if where == SPOTIFY:
+            if len(typed) < 2:
+                return {"ready": True, "tracks": []}
+            hits = [
+                matches(one, typed) or Hit(one, 0, []) for one in self._spotify(typed)
+            ]
+            # Those with every word first. Spotify forgives more, and says it better.
+            hits.sort(key=lambda hit: not hit.score)
+            return {"ready": True, "tracks": [_shown(h.entry, h.marks) for h in hits]}
+        index = self._known()
+        if index is None:
+            return {"ready": False, "tracks": []}
+        found = index.search(typed, 12, own=where == OWN)
+        return {"ready": True, "tracks": [_shown(h.entry, h.marks) for h in found]}
+
+    def _spotify(self, typed: str) -> list[Entry]:
+        key, now = typed.casefold(), time.monotonic()
+        kept = self._searched.get(key)
+        if kept and now - kept[0] < FRESH:
+            return kept[1]
+        songs: dict[str, Entry] = {}
+        for one in radio_talk.Spotify().suggest(typed):
+            songs.setdefault(_of(one).song, _of(one))
+        self._searched[key] = now, list(songs.values())
+        while len(self._searched) > KEPT:
+            self._searched.popitem(last=False)
+        return self._searched[key][1]
+
+    def match(self, artist: str, title: str, where: str) -> Report:
+        """The same track in the other place, if it is there."""
+        found = self._find(artist, title, where)
+        return {"ready": True, "tracks": [_shown(found)] if found else []}
+
+    def _find(self, artist: str, title: str, where: str) -> Entry | None:
+        known = self._read().match(artist, title, own=where == OWN)
+        if where == OWN or (known and known.uri):
+            return known
+        try:
+            same = find(radio_talk.Spotify(), artist, title)
+        except SpotifyError:
+            if known is None:
+                raise
+            return None
+        if same is None:
+            return None
+        # One name at a time is enough to be found, but the whole says who plays.
+        return known._replace(uri=same.uri) if known else _of(same)
+
+    # --- What takes some time
+
+    def start(self, asked: dict[str, Any]) -> str:
+        """Begin what is asked, and return the number of the report. Raises TalkError."""
+        do = asked.get("do")
+        to = asked.get("to")
+        if do not in ("ask", "save") or to not in (OWN, SPOTIFY):
+            raise TalkError("not something to do")
+        pieces = [self._piece(one) for one in _list(asked, "tracks", 3 * MOST)]
+        name = " ".join(str(asked.get("name") or "").split())[:100]
+        number = secrets.token_hex(8)
+        work: Callable[[], Report]
+        if do == "ask":
+            text = " ".join(str(asked.get("text") or "").split())[:4000]
+            texts, pictures = _files(_list(asked, "files", FILES))
+            if not text and not texts and not pictures:
+                raise TalkError("nothing is said")
+            before = [
+                {"who": str(one.get("who"))[:10], "said": str(one.get("said"))[:1000]}
+                for one in _list(asked, "before", 100)[-8:]
+                if isinstance(one, dict)
+            ]
+
+            def work() -> Report:
+                return self._ask(text, name, to, pieces, before, texts, pictures)
+        else:
+            if not name or not pieces:
+                raise TalkError("a playlist has a name and tracks")
+            host = asked.get("host") is True
+
+            def work() -> Report:
+                return self._save(name, to, pieces, host)
+
+        self._reports[number] = {"state": "working"}
+        while len(self._reports) > KEPT:
+            self._reports.popitem(last=False)
+        self._work.submit(self._hold, number, work)
+        return number
+
+    def report(self, number: str) -> Report | None:
+        return self._reports.get(number)
+
+    def _hold(self, number: str, work: Callable[[], Report]) -> None:
+        try:
+            self._reports[number] = {"state": "done", **work()}
+        except Exception as error:  # noqa: BLE001 - the phone waits for an answer
+            self._reports[number] = {"state": "failed", "answer": _plain(error)}
+            print(f"maker: {type(error).__name__}: {error}", flush=True)
+
+    def _piece(self, one: Any) -> Piece:
+        """A track the phone sends back: only what is known here is trusted."""
+        if not isinstance(one, dict):
+            raise TalkError("not a track")
+        own, uri = str(one.get("own") or ""), str(one.get("uri") or "")
+        if uri and not _URI.fullmatch(uri):
+            raise TalkError("not a track of Spotify")
+        if own and own not in self._own:
+            self._read()
+        known = self._own.get(own)
+        if known:
+            return Piece(known._replace(uri=uri or known.uri))
+        title, artist = (str(one.get(k) or "").strip()[:300] for k in _NAMES)
+        if not title:
+            raise TalkError("a track has a title")
+        year, seconds = (one.get(k) for k in ("year", "seconds"))
+        return Piece(
+            Entry(
+                title,
+                artist,
+                str(one.get("album") or "")[:300],
+                year if type(year) is int else None,
+                seconds if type(seconds) is int else 0,
+                uri=uri,
+            )
+        )
+
+    def _ask(
+        self,
+        text: str,
+        name: str,
+        to: str,
+        pieces: Sequence[Piece],
+        before: Sequence[dict[str, str]],
+        texts: Sequence[dict[str, str]],
+        pictures: Sequence[bytes],
+    ) -> Report:
+        index, config = self._read(), ConfigManager()
+        asked = prompt(
+            text or "Ajoute ce que tu lis dans ce fichier.",
+            config.get("host", "language", "French"),
+            name,
+            to,
+            pieces,
+            before,
+            texts,
+            len(pictures),
+            artists=_artists(index, to == OWN),
+            at_home=_named(index, text) if to == OWN else [],
+        )
+        with RadioStore() as store:
+            now = int(time.time())
+            asked_ = Purse(store, config, name or "new").write(asked, pictures)
+        made = understood(asked_, len(pieces))
+        wanted = {
+            (a["artist"], a["title"]): None for a in made.actions if a["do"] == "add"
+        }
+        with ThreadPoolExecutor(4) as pool:
+            found = dict(
+                zip(
+                    wanted,
+                    pool.map(lambda w: self._find(w[0], w[1], to), wanted),
+                    strict=True,
+                )
+            )
+        after, missing = changed(pieces, made.actions, lambda *who: found[who])
+        return {
+            "at": now,
+            "answer": made.text,
+            "name": made.name,
+            "tracks": [_shown(p.entry) | {"news": p.news} for p in after],
+            "missing": missing,
+        }
+
+    # --- Saving
+
+    def _save(self, name: str, to: str, pieces: Sequence[Piece], host: bool) -> Report:
+        return (self._save_own if to == OWN else self._save_spotify)(name, pieces, host)
+
+    def _save_spotify(self, name: str, pieces: Sequence[Piece], host: bool) -> Report:
+        uris: list[str] = []
+        missing = []
+        for piece in pieces:
+            entry = piece.entry
+            uri = entry.uri
+            if not uri:
+                same = self._find(entry.artist, entry.title, SPOTIFY)
+                uri = same.uri if same else ""
+            if not uri:
+                missing.append(f"{entry.title}, {entry.artist}")
+            elif uri not in uris:
+                uris.append(uri)
+        if not uris:
+            raise TalkError("aucun de ces titres n'est sur Spotify")
+        spotify = radio_talk.Spotify()
+        address = spotify.create(name, uris)
+
+        def show() -> None:
+            """In the list of the app, before the host has anything to say."""
+            name_, place, found = spotify.playlist(address)
+            shelf, choices = radio_commands._picked(found)
+            about = radio_commands._stories_of(shelf, choices)
+            folder, now = live.default_folder(), int(time.time())
+            live.save(folder, choices, {}, {}, now, place, name_ or name, about)
+
+        def present() -> None:
+            radio_talk._run(
+                radio_commands.radio_present, playlist=address, every=EVERY, stop=False
+            )
+
+        line = f"« {name} » est dans Spotify"
+        try:
+            show()
+        except Exception as error:  # noqa: BLE001 - it is made: to try again would make two
+            print(f"maker: {type(error).__name__}: {error}", flush=True)
+            line += ", mais pas encore dans cette liste"
+        if host:
+            self._slow.submit(_told, present)
+        return {"answer": line, "missing": missing, "address": address}
+
+    def _save_own(self, name: str, pieces: Sequence[Piece], host: bool) -> Report:
+        config = ConfigManager()
+        local = radio_commands._local(config)
+        if local is None or not local.folder.parent.is_dir():
+            raise TalkError("le dossier des playlists de Navidrome n'est pas réglé")
+        file = re.sub(r"[^\w ,.-]", "_", name).strip(" .") or "playlist"
+        path = local.folder / f"{file}.m3u"
+        there = {one.name.casefold() for one in local.folder.glob("*.m3u")}
+        if path.name.casefold() in there or path.is_symlink():
+            raise TalkError(f"une playlist s'appelle déjà « {name} »")
+        shelf = radio_commands._shelf(LONGEST)
+        tracks, missing = [], []
+        for piece in pieces:
+            entry = piece.entry
+            known = entry if entry.path else self._find(entry.artist, entry.title, OWN)
+            track = shelf.by_path.get(known.path) if known else None
+            if track is None:
+                missing.append(f"{entry.title}, {entry.artist}")
+            elif track not in tracks:
+                tracks.append(track)
+        if not tracks:
+            raise TalkError("aucun de ces titres n'est chez vous")
+        choices: list[Choice] = []
+        for track in tracks:
+            last = choices[-1].track if choices else None
+            kind, why = picked.tie(shelf, last, track) if last else ("start", "")
+            choices.append(Choice(track, kind, why))
+        path.parent.mkdir(exist_ok=True)
+        write_playlist(path, choices, shelf.music, name, local.served)
+
+        def present() -> None:
+            voices = path.with_name(f"{path.stem} voices")
+            with RadioStore() as store:
+                pieces, _ = radio_commands._present(
+                    shelf, choices, store, voices, name, EVERY
+                )
+            # Taken away or changed meanwhile, it is no longer ours to write.
+            if pieces and path.exists():
+                write_playlist(path, choices, shelf.music, name, local.served, pieces)
+
+        if host:
+            self._slow.submit(_told, present)
+        return {
+            "answer": f"« {name} » est dans vos fichiers",
+            "missing": missing,
+            "id": hashlib.sha256(str(path).encode()).hexdigest()[:16],
+        }
+
+
+_NAMES = ("title", "artist")
+
+
+def _told(work: Callable[[], None]) -> None:
+    try:
+        work()
+    except Exception as error:  # noqa: BLE001 - the playlist is there without its host
+        print(f"maker: {type(error).__name__}: {error}", flush=True)
+
+
+def _plain(error: Exception) -> str:
+    if isinstance(error, (*ERRORS, click.ClickException)):
+        said = error.message if isinstance(error, click.ClickException) else str(error)
+        return f"Cela n'a pas marché : {said}"
+    return "Cela n'a pas marché. Le journal de la radio dit pourquoi."
+
+
+def _list(asked: dict[str, Any], key: str, most: int) -> list[Any]:
+    found = asked.get(key) or []
+    if not isinstance(found, list) or len(found) > most:
+        raise TalkError(f"{key}: a list of {most} at most")
+    return found
+
+
+def _files(files: list[Any]) -> tuple[list[dict[str, str]], list[bytes]]:
+    """The texts, and the pictures that are ones."""
+    texts, pictures = [], []
+    for one in files:
+        if not isinstance(one, dict):
+            raise TalkError("not a file")
+        if "text" in one:
+            text = str(one["text"])[:TEXT]
+            texts.append({"name": str(one.get("name") or "")[:100], "text": text})
+            continue
+        try:
+            picture = base64.b64decode(str(one.get("picture") or ""), validate=True)
+        except (binascii.Error, ValueError) as error:
+            raise TalkError("not a picture") from error
+        if not picture.startswith(b"\xff\xd8\xff") or len(picture) > PICTURE:
+            raise TalkError("not a JPEG picture, or too large")
+        pictures.append(picture)
+    return texts, pictures
+
+
+def _shown(entry: Entry, marks: Sequence[int] = ()) -> Report:
+    return {
+        "own": identity(entry.path) if entry.path else "",
+        "uri": entry.uri,
+        "song": entry.song,
+        "title": entry.title,
+        "artist": entry.artist,
+        "album": entry.album,
+        "year": entry.year,
+        "seconds": entry.seconds,
+        "marks": list(marks),
+    }
+
+
+def _artists(index: Index, own: bool) -> list[str]:
+    """Those they listen to most."""
+    heard: dict[str, int] = {}
+    for one in index:
+        if one.path or not own:
+            heard[one.artist] = heard.get(one.artist, 0) + one.heard + 1
+    return sorted(heard, key=lambda name: -heard[name])[:250]
+
+
+def _named(index: Index, text: str) -> list[dict[str, str]]:
+    """What they own by the artists, or from the albums, that they name."""
+    said = " " + " ".join(normalize_name(word) for word in text.split()) + " "
+    joined = said.replace(" ", "")
+    found = []
+    for one in index:
+        names = [
+            n for n in (normalize_name(one.artist), normalize_name(one.album)) if n
+        ]
+        # A short name may be a part of any word: it has to be a word.
+        if one.path and any(
+            (n in joined) if len(n) > 5 else (f" {n} " in said) for n in names
+        ):
+            found.append(one)
+    found.sort(key=lambda one: -one.heard)
+    return [
+        {"title": one.title, "artist": one.artist, "album": one.album}
+        for one in found[:200]
+    ]

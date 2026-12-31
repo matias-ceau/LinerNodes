@@ -160,7 +160,7 @@ def choices(
     made = []
     for number, track in enumerate(tracks):
         before = tracks[number - 1] if number else None
-        kind, why = _tie(shelf, before, track) if before else ("start", "")
+        kind, why = tie(shelf, before, track) if before else ("start", "")
         made.append(Choice(track, kind, why))
     return made
 
@@ -210,7 +210,7 @@ def _track(
     )
 
 
-def _tie(shelf: Shelf, before: Track, after: Track) -> tuple[str, str]:
+def tie(shelf: Shelf, before: Track, after: Track) -> tuple[str, str]:
     ways = [link for link in shelf.links(before) if after in link.tracks]
     if not ways:
         return "", ""

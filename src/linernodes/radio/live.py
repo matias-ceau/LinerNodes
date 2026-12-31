@@ -17,8 +17,8 @@ from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
-from urllib.parse import quote
+from typing import Any, Protocol
+from urllib.parse import parse_qs, quote, urlsplit
 
 from ..backend.database.database import default_db_path
 from ..look import ICON, SIGN
@@ -31,6 +31,7 @@ from .spotify import NAME
 PROGRAM, APP = "program.json", "linernodes.apk"
 KEPT = "kept voices"  # those of the playlists before
 PIECES = "pieces.json"  # what they were about
+LARGEST = 20_000_000  # bytes of what is sent to make a playlist, with its pictures
 SAYS = ("like", "ban")
 MARK = "X-LinerNodes"  # a page of the web cannot send it without being allowed to
 _VOICE = re.compile(r"/voices/([0-9a-f]{16}\.mp3)")
@@ -200,7 +201,17 @@ def put_aside(voices: Path, in_use: Collection[str | None], kept: Path) -> None:
             )  # named after its text: same name, same text
 
 
+class Making(Protocol):
+    """What makes a playlist with the phone."""
+
+    def suggest(self, typed: str, where: str) -> dict[str, Any]: ...
+    def match(self, artist: str, title: str, where: str) -> dict[str, Any]: ...
+    def start(self, asked: dict[str, Any]) -> str: ...
+    def report(self, number: str) -> dict[str, Any] | None: ...
+
+
 class Server(ThreadingHTTPServer):
+    maker: Making | None = None
     talk: Talked | None = None  # without it, nothing can be said
     talks: Callable[[], list[dict[str, Any]]] = list
     # What each playlist shows of itself, by its address, or its ID for the own files.
@@ -242,6 +253,8 @@ def server(
                 }
                 body = json.dumps(said, ensure_ascii=False).encode()
                 self._answer(200, "application/json", body)
+            elif self.path.startswith(("/find.json?", "/make/")):
+                self._maker_says()
             elif own and local:
                 self._own(local, *own.groups())
             else:
@@ -261,11 +274,48 @@ def server(
             else:
                 self._answer(404)
 
+        def _maker_says(self) -> None:
+            maker, asked = self._server().maker, urlsplit(self.path)
+            if not maker:
+                return self._answer(404)
+            if asked.path != "/find.json":
+                return self._give(maker.report(asked.path.removeprefix("/make/")))
+            said = {k: v[0] for k, v in parse_qs(asked.query).items()}
+            where = said.get("in", "")
+            try:
+                if "title" in said:
+                    names = said.get("artist", ""), said["title"]
+                    return self._give(maker.match(*names, where))
+                self._give(maker.suggest(said.get("q", ""), where))
+            except RuntimeError as error:  # Spotify does not answer
+                tell(f"not found: {error}")
+                self._answer(502)
+
+        def _give(self, said: dict[str, Any] | None) -> None:
+            if said is None:
+                return self._answer(404)
+            body = json.dumps(said, ensure_ascii=False).encode()
+            self._answer(200, "application/json", body)
+
+        def _make(self, size: int) -> None:
+            maker = self._server().maker
+            if not maker or not 0 < size <= LARGEST:
+                return self._answer(400)
+            try:
+                asked = json.loads(self.rfile.read(size))
+                number = maker.start(asked)
+            except (ValueError, AttributeError, TypeError, RuntimeError) as error:
+                tell(f"not made: {error}")
+                return self._answer(400)
+            self._give({"id": number})
+
         def do_POST(self) -> None:
             try:
                 size = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 size = -1
+            if self.path == "/make" and self.headers.get(MARK):
+                return self._make(size)
             if self.path not in (
                 "/say",
                 "/log",

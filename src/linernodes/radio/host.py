@@ -318,12 +318,18 @@ def _seconds(path: Path) -> int:
     return round(MP3(path).info.length)
 
 
-def by_agy(model: str) -> Writer:
+def by_agy(model: str) -> Callable[..., str]:
     """Write with the Antigravity command, on the subscription of the owner."""
 
-    def write_(prompt: str) -> str:
+    def write_(prompt: str, pictures: Sequence[bytes] = ()) -> str:
+        # An @ before a path gives the file to the AI: only ours are given.
+        prompt = prompt.replace("@", "＠")
+        for number in range(1, len(pictures) + 1):
+            prompt += f"\n@picture-{number}.jpg"
         # An empty folder, no permission: the articles it reads were written by anybody.
         with tempfile.TemporaryDirectory() as nowhere:
+            for number, picture in enumerate(pictures, 1):
+                (Path(nowhere) / f"picture-{number}.jpg").write_bytes(picture)
             try:
                 done = subprocess.run(
                     ["agy", "-p", prompt, "--model", model, "--output-format", "json"]

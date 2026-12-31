@@ -189,6 +189,12 @@ class Spotify:
         page = self._call("GET", f"/search?{asked}").get("tracks") or {}
         return [_found(item) for item in page.get("items") or () if item]
 
+    def suggest(self, typed: str) -> list[Found]:
+        """What Spotify makes of words still being typed: it forgives cut and wrong ones."""
+        asked = urlencode({"q": typed, "type": "track", "limit": 10})
+        page = self._call("GET", f"/search?{asked}").get("tracks") or {}
+        return [_found(item) for item in page.get("items") or () if item]
+
     def write(self, uris: list[str], new: bool = False) -> str:
         """Put the tracks in the playlist of the radio, and nowhere else. Return its address."""
         playlist = None if new else self.kept.get("playlist")

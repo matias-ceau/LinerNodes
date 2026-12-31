@@ -10,7 +10,7 @@ import re
 import signal
 import sqlite3
 import time
-from collections.abc import Callable, Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing, contextmanager, nullcontext, suppress
 from pathlib import Path
@@ -477,15 +477,17 @@ class Purse:
             self.paid = paid
         return self.paid
 
-    def write(self, prompt: str) -> str:
+    def write(self, prompt: str, pictures: Sequence[bytes] = ()) -> str:
+        seen = (pictures,) if pictures else ()
         try:
-            return by_agy(self.config.get("host", "agy", "gemini-4-neon-low"))(prompt)
+            ask = by_agy(self.config.get("host", "agy", "gemini-4-neon-low"))
+            return ask(prompt, *seen)
         except HostError as error:
             click.echo(f"{error}: writing with OpenRouter", err=True)
         paid = self.open()
         self.check()
         model = self.config.get("host", "writer", "google/gemini-3.8-flash")
-        text, cost = paid.write(model, prompt)
+        text, cost = paid.write(model, prompt, *seen)
         self.store.spoke(int(time.time()), self.playlist, "", "", cost)
         return text
 
@@ -1112,7 +1114,10 @@ def radio_serve(port: int) -> None:
     def tell(line: str) -> None:
         print(f"phone {line}", flush=True)
 
-    from . import radio_covers  # both are made of the commands of this file
+    from . import (
+        radio_covers,
+        radio_maker,
+    )  # they are made of the commands of this file
     from .radio_talk import Desk
 
     desk, folder = Desk(), live.default_folder()
@@ -1122,6 +1127,8 @@ def radio_serve(port: int) -> None:
     ):
         server.talk, server.talks = desk.talk, desk.talks
         server.covers = radio_covers.shown
+        server.maker = maker = radio_maker.Maker()
+        maker.prepare()
         radio_covers.watch(local)
         click.echo(f"http://127.0.0.1:{port}")
         with suppress(KeyboardInterrupt):
