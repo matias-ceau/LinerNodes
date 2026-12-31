@@ -12,9 +12,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.view.View;
-import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.Switch;
 import android.widget.TextView;
 import java.util.List;
 
@@ -23,7 +23,7 @@ public final class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private LinearLayout all, spotify, host, radios, step, grey, controls;
     private TextView title, voice, state;
-    private Button onOff, tryIt;
+    private Switch there; // the host, or nobody
     private Program listed;
     private List<Radio> shown;
     private Boolean awake; // what the card of the host shows
@@ -51,7 +51,16 @@ public final class MainActivity extends Activity {
     /** What the host does now, and the little there is to set. */
     private LinearLayout host() {
         LinearLayout card = Look.card(this);
-        title = Look.add(card, Look.section(this, ""), 0);
+        LinearLayout head = Look.add(card, Look.row(this), 0);
+        title = Look.section(this, "");
+        head.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        there = Look.toggle(this, "Animateur", v -> {
+            if (HostService.running) stopService(new Intent(this, HostService.class));
+            else start("");
+            main.removeCallbacksAndMessages(null);
+            main.postDelayed(this::refresh, 300); // not before it is done, or it would jump back
+        });
+        head.addView(there);
         voice = Look.add(card, Look.voice(this, ""), 6);
         state = Look.add(card, Look.body(this, ""), 6);
         step = Look.add(card, Look.column(this), 0);
@@ -74,12 +83,8 @@ public final class MainActivity extends Activity {
                 new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                         Uri.fromParts("package", getPackageName(), null)))), Look.GAP);
         controls = Look.add(card, Look.row(this), 16);
-        tryIt = Look.share(controls, Look.secondary(this, "Essayer la voix",
+        Look.share(controls, Look.secondary(this, "Essayer la voix",
                 v -> start(HostService.TRY)));
-        onOff = Look.share(controls, Look.secondary(this, "", v -> {
-            if (HostService.running) stopService(new Intent(this, HostService.class));
-            else start("");
-        }));
         return card;
     }
 
@@ -225,7 +230,8 @@ public final class MainActivity extends Activity {
         Look.say(state, more);
         step.setVisibility(asks ? View.VISIBLE : View.GONE);
         controls.setVisibility(linked ? View.VISIBLE : View.GONE);
-        Look.say(onOff, HostService.running ? "Arrêter" : "Démarrer");
+        there.setVisibility(linked ? View.VISIBLE : View.GONE);
+        there.setChecked(HostService.running);
         colour(runs && !asks);
         // A step to do comes first. Then the playlists do.
         int at = all.indexOfChild(host), wanted = asks || !linked ? 1 : 2;
@@ -241,12 +247,14 @@ public final class MainActivity extends Activity {
     }
 
     /** The host has their own colour, when they are there. */
-    private void colour(boolean there) {
-        if (awake != null && awake == there) return;
-        awake = there;
-        Look.ground(host, there ? R.color.voice : R.color.card);
+    private void colour(boolean awakes) {
+        if (awake != null && awake == awakes) return;
+        awake = awakes;
+        Look.ground(host, awakes ? R.color.voice : R.color.card);
+        Look.tint(there, awakes ? R.color.on_voice : R.color.ink,
+                awakes ? R.color.voice : R.color.card);
         for (View one : new View[] {title, voice, state, controls}) {
-            Look.on(one, there ? R.color.on_voice : R.color.ink);
+            Look.on(one, awakes ? R.color.on_voice : R.color.ink);
         }
     }
 }

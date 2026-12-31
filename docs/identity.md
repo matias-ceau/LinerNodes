@@ -79,7 +79,8 @@ The music first, then what the host does now, then what is set. A step of the fi
 
 - French, « vous », with every accent and French quotation marks with their spaces.
 - The host says « je », in serif: « Je parlerai avant « Footprints ». » The app speaks of them as « l'animateur ».
-- A title says the state, a button says the act: « L'animateur est prêt », « Arrêter ».
+- A title says the state, a button says the act: « L'animateur est prêt », « Essayer la voix ».
+- What is on or off, as the host, is a switch beside its title, never a button whose word changes.
 - When something fails, say what to do: « Tailscale est-il activé ? »
 - No exclamation mark, no emoji, no technical word.
 

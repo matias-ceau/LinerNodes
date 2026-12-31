@@ -6,6 +6,7 @@ import android.content.res.ColorStateList;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.text.SpannableString;
 import android.text.style.ImageSpan;
 import android.view.Gravity;
@@ -18,6 +19,7 @@ import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 
 /** The look of every screen, as docs/identity.md tells it. */
@@ -198,6 +200,55 @@ final class Look {
         made.setContentDescription(spoken);
         made.setOnClickListener(then);
         made.setLayoutParams(new LinearLayout.LayoutParams(dp(context, size), dp(context, size)));
+        return made;
+    }
+
+    /** For what is on or off. The words beside it must say which, so it has none. */
+    static Switch toggle(Context context, String spoken, View.OnClickListener then) {
+        Switch made = new Switch(context);
+        made.setContentDescription(spoken);
+        made.setMinimumHeight(dp(context, 48));
+        made.setMinimumWidth(dp(context, 48));
+        made.setPadding(dp(context, GAP), 0, 0, 0);
+        made.setOnClickListener(then);
+        tint(made, R.color.ink, R.color.card);
+        return made;
+    }
+
+    /**
+     * The colour of a switch that is on, and the one of the ground that it lies on. The one of
+     * Android is too pale on them: this one is full when on, and an outline when off.
+     */
+    static void tint(Switch view, int on, int ground) {
+        Context context = view.getContext();
+        int line = context.getColor(R.color.ink_soft), full = context.getColor(on);
+        StateListDrawable track = new StateListDrawable(), thumb = new StateListDrawable();
+        int[] checked = {android.R.attr.state_checked};
+        track.addState(checked, pill(context, 52, full, full));
+        track.addState(new int[0], pill(context, 52, 0, line));
+        int round = context.getColor(ground);
+        thumb.addState(checked, knob(context, round));
+        thumb.addState(new int[0], knob(context, line));
+        view.setTrackDrawable(track);
+        view.setThumbDrawable(thumb);
+        view.setTrackTintList(null);
+        view.setThumbTintList(null);
+        view.setSwitchMinWidth(dp(context, 52));
+    }
+
+    private static GradientDrawable pill(Context context, int width, int inside, int edge) {
+        GradientDrawable made = new GradientDrawable();
+        made.setSize(dp(context, width), dp(context, 32));
+        made.setCornerRadius(dp(context, 16));
+        made.setColor(inside);
+        made.setStroke(dp(context, 2), edge);
+        return made;
+    }
+
+    /** Its clear edge keeps it off the track. A Switch would take an inset for its own. */
+    private static GradientDrawable knob(Context context, int color) {
+        GradientDrawable made = pill(context, 32, color, 0);
+        made.setStroke(dp(context, 12), 0);
         return made;
     }
 
