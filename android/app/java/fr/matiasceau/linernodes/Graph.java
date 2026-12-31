@@ -11,7 +11,8 @@ import org.json.JSONObject;
 final class Graph {
     enum Kind {
         ALBUM("Albums", R.color.node_album, 15), ARTIST("Artistes", R.color.node_artist, 15),
-        PERSON("Personnes", R.color.node_person, 8), GENRE("Genres", R.color.node_genre, 9),
+        PERSON("Personnes", R.color.node_person, 8),
+        FRIEND("Recommandé par", R.color.node_friend, 9), GENRE("Genres", R.color.node_genre, 9),
         LABEL("Labels", R.color.node_label, 9), NOTE("Vos notes", R.color.node_note, 8);
 
         final String name;

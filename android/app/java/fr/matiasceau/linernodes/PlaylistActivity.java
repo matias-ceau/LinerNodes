@@ -371,15 +371,7 @@ public final class PlaylistActivity extends Asking {
                 + (open ? "  ▾" : "  ▴"));
         talk.removeAllViews();
         for (Talk one : mine.subList(Math.max(0, count - HELD), count)) {
-            String of = one.about.isEmpty() || one.asked.contains(one.about) ? ""
-                    : "\n(« " + one.about + " »)";
-            said(talk, false, one.asked + of);
-            if (!one.answer.isEmpty()) said(talk, true, one.answer);
-            for (String line : one.done) {
-                TextView made = Look.add(talk, Look.body(this, line), 6);
-                android.text.util.Linkify.addLinks(made, android.text.util.Linkify.WEB_URLS);
-            }
-            if (one.waited()) waits(talk);
+            said(talk, one, R.color.paper);
         }
     }
 }

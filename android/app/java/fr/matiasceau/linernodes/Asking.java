@@ -1,6 +1,5 @@
 package fr.matiasceau.linernodes;
 
-import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
@@ -15,6 +14,7 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.util.Log;
+import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -36,7 +36,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /** A screen where one writes to the host, with files to join. */
-abstract class Asking extends Activity {
+abstract class Asking extends Sized {
     static final String AWAY = "La radio ne répond pas. Tailscale est-il activé ?";
     private static final int PHOTO = 1, FILE = 2;
 
@@ -79,6 +79,7 @@ abstract class Asking extends Activity {
                 false, v -> join()));
         words = field(hint, InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                 | InputType.TYPE_TEXT_FLAG_MULTI_LINE, 4);
+        words.setTextSize(16);
         write.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
         write.addView(Look.disc(this, 48, R.drawable.send, "Envoyer", true, v -> send.run()));
     }
@@ -99,19 +100,45 @@ abstract class Asking extends Activity {
         return made;
     }
 
-    /** What is said by the host is pink, and nothing else. */
-    static TextView said(LinearLayout talk, boolean host, String text) {
+    /** What was asked is on the right, the host along a pink line: no heavy ground nor letters. */
+    static TextView said(LinearLayout talk, boolean host, String text, int ground) {
         android.content.Context context = talk.getContext();
         TextView said = host ? Look.voice(context, text) : Look.body(context, text);
+        said.setTextSize(15);
+        said.setTextIsSelectable(true);
         if (host) {
-            int inside = Look.dp(context, 12);
-            said.setPadding(inside, inside, inside, inside);
-            Look.ground(said, R.color.voice);
-            said.setTextColor(context.getColor(R.color.on_voice));
-        } else {
-            said.setTypeface(null, android.graphics.Typeface.BOLD);
+            LinearLayout row = new LinearLayout(context);
+            View line = new View(context);
+            line.setBackgroundColor(context.getColor(R.color.voice));
+            row.addView(line, new LinearLayout.LayoutParams(Look.dp(context, 3), -1));
+            said.setPadding(Look.dp(context, 10), 0, 0, 0);
+            row.addView(said, new LinearLayout.LayoutParams(0, -2, 1));
+            Look.add(talk, row, 8);
+            return said;
         }
-        return Look.add(talk, said, 10);
+        said.setPadding(Look.dp(context, 12), Look.dp(context, 6), Look.dp(context, 12),
+                Look.dp(context, 6));
+        Look.ground(said, ground);
+        LinearLayout.LayoutParams place = new LinearLayout.LayoutParams(-2, -2);
+        place.gravity = Gravity.END;
+        place.setMargins(Look.dp(context, 48), Look.dp(context, 14), 0, 0);
+        talk.addView(said, place);
+        return said;
+    }
+
+    /** One thing asked, what was answered, and what was done. */
+    static void said(LinearLayout talk, Talk one, int ground) {
+        String of = one.about.isEmpty() || one.asked.contains(one.about) ? ""
+                : "\n(« " + one.about + " »)";
+        said(talk, false, one.asked + of, ground);
+        if (!one.answer.isEmpty()) said(talk, true, one.answer, ground);
+        for (String line : one.done) {
+            TextView made = Look.small(talk.getContext(), line);
+            made.setPadding(Look.dp(talk.getContext(), 13), 0, 0, 0); // under what was answered
+            android.text.util.Linkify.addLinks(made, android.text.util.Linkify.WEB_URLS);
+            Look.add(talk, made, 4);
+        }
+        if (one.waited()) waits(talk);
     }
 
     static void waits(LinearLayout talk) {

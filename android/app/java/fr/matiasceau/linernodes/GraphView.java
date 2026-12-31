@@ -181,6 +181,12 @@ final class GraphView extends View {
                         at[1] + size * 0.8f, paint);
                 canvas.restore();
             }
+            case FRIEND -> { // a ring: they are around the music
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(size * 0.5f);
+                canvas.drawCircle(at[0], at[1], size * 0.75f, paint);
+                paint.setStyle(Paint.Style.FILL);
+            }
             default -> canvas.drawCircle(at[0], at[1], size, paint);
         }
         if (one.kind.first()) { // the hole of a record

@@ -471,7 +471,7 @@ public class CreateActivity extends Asking {
     private void talk() {
         talk.removeAllViews();
         for (Draft.Said one : draft.talk) {
-            said(talk, one.host(), one.text());
+            said(talk, one.host(), one.text(), R.color.paper);
         }
         if (draft.work.equals("ask")) {
             waits(talk);

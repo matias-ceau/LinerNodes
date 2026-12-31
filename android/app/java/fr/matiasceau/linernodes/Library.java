@@ -23,16 +23,17 @@ import org.json.JSONObject;
 
 /**
  * The library as the owner's notes tell it. It answers as the radio does to "/graph.json", with
- * the same rules as its atlas.py. Who recommended an album is private: it is never read.
+ * the same rules as its atlas.py.
  */
 final class Library {
     static final String MARK = "note/"; // how the ID of a note starts: the radio has others
     private static final int MOST = 60, FOUND = 20;
+    private static final int GIVEN = 40; // albums next to the one who recommended them
     private static final int LINKED = 8; // an album with less makes a poor map to begin with
     private static final List<String> KINDS =
-            List.of("album", "artist", "person", "note", "genre", "label");
-    private static final int[] NEAR = {14, 10, 10, 6, 5, 4};
-    private static final double[] SHARES = {0.4, 0.25, 0.2, 0.05, 0.05, 0.05};
+            List.of("album", "artist", "person", "friend", "note", "genre", "label");
+    private static final int[] NEAR = {14, 10, 10, 5, 6, 5, 4};
+    private static final double[] SHARES = {0.4, 0.25, 0.15, 0.05, 0.05, 0.05, 0.05};
     // What makes an album without making its music.
     private static final Set<String> ASIDE = Set.of("art direction", "artwork", "booklet editor",
             "cover art", "design", "design/illustration", "graphic design", "illustration",
@@ -127,13 +128,13 @@ final class Library {
 
     /** A line of the owner: a field with links, genres, or links in a sentence. */
     private static void own(String line, JSONArray links, Set<String> genres) {
-        if (line.toLowerCase(Locale.ROOT).contains("recommended_by")) return;
         Matcher genre = GENRE.matcher(line);
         while (genre.find()) genres.add(genre.group(1));
         Matcher field = FIELD.matcher(line);
         String key = field.find() ? field.group(1).toLowerCase(Locale.ROOT) : "";
         String how = key.equals("artist") || key.equals("label") ? key
-                : FIELDS.containsKey(key) ? "does" : key.equals("member_of") ? "tie" : "free";
+                : FIELDS.containsKey(key) ? "does" : key.equals("member_of") ? "tie"
+                : key.equals("recommended_by") ? "gives" : "free";
         Matcher link = LINK.matcher(line);
         while (link.find()) links.put(link(how, link, FIELDS.getOrDefault(key, "")));
     }
@@ -192,6 +193,8 @@ final class Library {
     private final Map<String, Node> nodes = new LinkedHashMap<>();
     private final Map<String, Node> files = new HashMap<>(); // by the name of their file
     private final Set<Node> performers = new HashSet<>();
+    private final Set<Node> makers = new HashSet<>(); // of music, whatever they do
+    private final Map<Node, Set<Node>> given = new HashMap<>(); // albums, by who recommended them
     private final Map<String, Set<Node>> songs = new HashMap<>();
 
     Library(Collection<JSONObject> notes, Map<String, String> french) throws JSONException {
@@ -257,6 +260,14 @@ final class Library {
             }
             if (there == null) there = person(to, link.getString(2));
             tie(from, there);
+            if (how.equals("gives")) {
+                if (from.kind.equals("album")) {
+                    given.computeIfAbsent(there, one -> new HashSet<>()).add(from);
+                }
+                continue;
+            }
+            makers.add(there);
+            if (from.kind.equals("person")) makers.add(from);
             if (how.equals("artist")) performers.add(there);
             Node who = from.kind.equals("person") ? from : there;
             for (String role : roles) {
@@ -282,12 +293,15 @@ final class Library {
         String artist = note.getString("artist"), year = note.getString("year");
         Set<String> who = new HashSet<>(people(artist));
         for (Node one : album.links) {
-            if (!performers.contains(one)) continue;
+            if (!performers.contains(one) || gave(one, album)) continue;
             if (artist.isEmpty()) artist = one.name;
             who.add(plain(one.name));
         }
         album.says = (artist.isEmpty() ? "Album" : "Album " + of(artist))
                 + (year.isEmpty() ? "" : ", " + year);
+        List<String> by = album.links.stream().filter(one -> gave(one, album))
+                .map(one -> one.name).sorted().toList();
+        if (!by.isEmpty()) album.says += "\nRecommandé par " + String.join(", ", by);
         JSONArray titles = note.getJSONArray("songs");
         for (int i = 0; i < titles.length(); i++) {
             for (String one : who) {
@@ -298,11 +312,24 @@ final class Library {
     }
 
     private String kind(Node one) {
-        return performers.contains(one) ? "artist" : one.kind;
+        if (performers.contains(one)) return "artist";
+        return one.kind.equals("person") && given.containsKey(one) && !makers.contains(one)
+                ? "friend" : one.kind;
+    }
+
+    private boolean gave(Node one, Node album) {
+        return given.getOrDefault(one, Set.of()).contains(album);
+    }
+
+    private static String albums(long count) {
+        return count + (count > 1 ? " albums" : " album");
     }
 
     private String says(Node one) {
-        long count = one.links.stream().filter(n -> n.kind.equals("album")).count();
+        int gave = given.getOrDefault(one, Set.of()).size();
+        if (kind(one).equals("friend")) return "Vous a recommandé " + albums(gave);
+        long count = one.links.stream().filter(n -> n.kind.equals("album") && !gave(one, n))
+                .count();
         String what = switch (kind(one)) {
             case "artist" -> "Artiste";
             case "genre" -> "Genre";
@@ -316,7 +343,8 @@ final class Library {
                 yield does.isEmpty() ? "Musique" : first(String.join(", ", does));
             }
         };
-        return count == 0 ? what : what + ", " + count + (count > 1 ? " albums" : " album");
+        return (count == 0 ? what : what + ", " + albums(count))
+                + (gave == 0 ? "" : "\nVous a recommandé " + albums(gave));
     }
 
     // --- What is asked of it
@@ -362,7 +390,7 @@ final class Library {
         for (int k = 0; k < NEAR.length; k++) {
             String kind = KINDS.get(k);
             middle.links.stream().filter(n -> kind(n).equals(kind)).sorted(WEIGHT)
-                    .limit(NEAR[k]).forEach(chosen::add);
+                    .limit(k == 0 && kind(middle).equals("friend") ? GIVEN : NEAR[k]).forEach(chosen::add);
         }
         Map<Node, Integer> ties = new HashMap<>();
         for (Node one : chosen) {

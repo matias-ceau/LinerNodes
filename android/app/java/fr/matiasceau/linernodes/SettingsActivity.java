@@ -1,6 +1,5 @@
 package fr.matiasceau.linernodes;
 
-import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -35,7 +34,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /** What may be set of the host, which the radio keeps, and of this phone. */
-public final class SettingsActivity extends Activity {
+public final class SettingsActivity extends Sized {
     private static final String[] LENGTHS = {"short", "normal", "long"};
     private static final String[] LONG = {"Courtes", "Normales", "Longues"};
     private static final int[] MONTHS = {0, 1, 2, 5, 10, 20}; // dollars
@@ -54,6 +53,11 @@ public final class SettingsActivity extends Activity {
         super.onCreate(before);
         LinearLayout all = Look.screen(this);
         Look.add(all, Look.title(this, "Réglages"), 4);
+        int now = java.util.Arrays.binarySearch(SIZES, size(this));
+        String[] sizes = new String[SIZES.length];
+        for (int i = 0; i < sizes.length; i++) sizes[i] = SIZES[i] + "\u00a0%";
+        row(all, "Taille de l'app", sizes[Math.max(0, now)], v ->
+                choose("Taille de l'app", sizes, now, which -> size(SIZES[which])));
         state = Look.add(all, Look.body(this, "Lecture des réglages…"), 12);
         state.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         host = Look.add(all, Look.column(this), 0);
@@ -133,7 +137,8 @@ public final class SettingsActivity extends Activity {
     private void show(JSONObject said) {
         held = said;
         HostService.named(this, said.optString("name"));
-        Look.say(state, "Pour ses prochaines interventions : rien de ce qui est enregistré "
+        Look.say(state, "Pour les prochaines interventions de "
+                + said.optString("name") + " : rien de ce qui est enregistré "
                 + "n'est refait.");
         host.removeAllViews();
         String name = said.optString("name"), tone = said.optString("tone");

@@ -1,7 +1,6 @@
 package fr.matiasceau.linernodes;
 
 import android.Manifest;
-import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -21,7 +20,7 @@ import java.util.List;
 import java.util.Set;
 
 /** The host, and all the playlists. */
-public final class MainActivity extends Activity {
+public final class MainActivity extends Sized {
     private final Handler main = new Handler(Looper.getMainLooper());
     private LinearLayout all, host, choice, lists, step, grey, controls;
     private TextView title, voice, state;

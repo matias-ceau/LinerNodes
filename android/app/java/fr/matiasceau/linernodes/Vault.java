@@ -32,7 +32,7 @@ import org.json.JSONObject;
 final class Vault {
     static final int PICK = 40; // the request to the picker of folders
     private static final String FOLDER = "notes", INDEX = "notes.json";
-    private static final int FORM = 1; // of what is kept: another one is read again
+    private static final int FORM = 2; // of what is kept: another one is read again
     private static final int DEEP = 4, FOLDERS = 200; // how far the notes are looked for
     private static final long FRESH = 30_000; // for so long the folder is not looked at again
 

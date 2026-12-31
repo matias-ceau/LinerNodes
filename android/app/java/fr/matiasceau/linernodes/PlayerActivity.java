@@ -1,6 +1,5 @@
 package fr.matiasceau.linernodes;
 
-import android.app.Activity;
 import android.content.Intent;
 import android.graphics.Typeface;
 import android.os.Bundle;
@@ -18,7 +17,7 @@ import java.util.List;
 import java.util.Locale;
 
 /** What plays, why, and what comes next. */
-public final class PlayerActivity extends Activity {
+public final class PlayerActivity extends Sized {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final List<TextView> lines = new ArrayList<>();
     private final List<Node> nodes = new ArrayList<>();

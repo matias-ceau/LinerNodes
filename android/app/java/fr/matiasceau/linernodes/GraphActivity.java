@@ -1,6 +1,5 @@
 package fr.matiasceau.linernodes;
 
-import android.app.Activity;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.drawable.GradientDrawable;
@@ -34,7 +33,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /** The library as a graph, where albums and artists come first: a part of it at a time. */
-public final class GraphActivity extends Activity {
+public final class GraphActivity extends Sized {
     private static final String KEPT = "graph.json"; // the last part seen
     private static final String EXAMPLE = "Un exemple, en attendant votre bibliothèque.";
 
@@ -335,7 +334,8 @@ public final class GraphActivity extends Activity {
         one.setTextColor(getColor(R.color.graph_ink));
         one.setPadding(0, 0, Look.dp(this, 18), 0);
         GradientDrawable mark = new GradientDrawable();
-        mark.setColor(getColor(kind.color));
+        if (kind == Graph.Kind.FRIEND) mark.setStroke(Look.dp(this, 4), getColor(kind.color));
+        else mark.setColor(getColor(kind.color));
         if (kind != Graph.Kind.ALBUM && kind != Graph.Kind.GENRE) {
             mark.setCornerRadius(Look.dp(this, 7));
         }
@@ -415,6 +415,10 @@ public final class GraphActivity extends Activity {
             case ALBUM -> "Une playlist autour de l'album « " + note.name + " »" + by(note);
             case GENRE -> "Une playlist de " + note.name;
             case LABEL -> "Une playlist du label " + note.name;
+            // The host does not know them, and need not: the albums say enough.
+            case FRIEND -> "Une playlist à partir de ces albums :\n" + String.join("\n",
+                    note.links.stream().filter(one -> one.kind == Graph.Kind.ALBUM).limit(12)
+                            .map(one -> "« " + one.name + " »" + by(one)).toList());
             default -> "Une playlist autour de " + note.name;
         };
     }

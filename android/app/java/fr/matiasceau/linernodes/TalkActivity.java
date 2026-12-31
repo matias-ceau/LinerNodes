@@ -1,37 +1,27 @@
 package fr.matiasceau.linernodes;
 
-import android.app.Activity;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
-import android.text.InputType;
 import android.text.TextUtils;
 import android.util.Log;
 import android.view.View;
-import android.view.WindowInsets;
-import android.view.WindowManager;
-import android.view.inputmethod.InputMethodManager;
-import android.widget.Button;
-import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 /** Why each track is there, what one thinks of it, and anything else to say to the radio. */
-public final class TalkActivity extends Activity {
-    private final Handler main = new Handler(Looper.getMainLooper());
-    private ExecutorService web;
-    private TextView place, title, artist, why, host, state;
+public final class TalkActivity extends Asking {
+    private TextView place, title, why;
     private LinearLayout passage, talks;
-    private EditText words;
     private Program shown;
     private Program.Track track; // the one spoken of
     private boolean chosen; // by hand: it no longer follows what plays
@@ -41,76 +31,75 @@ public final class TalkActivity extends Activity {
     @Override
     protected void onCreate(Bundle before) {
         super.onCreate(before);
-        web = Executors.newSingleThreadExecutor();
-        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
-        LinearLayout all = Look.screen(this);
-        Look.add(all, Look.title(this, "Parler à la radio"), 0);
-
-        passage = Look.add(all, Look.card(this), Look.EDGE);
-        LinearLayout head = Look.row(this);
-        place = Look.small(this, "");
-        head.addView(place, new LinearLayout.LayoutParams(0, -2, 1));
-        head.addView(Look.disc(this, 48, R.drawable.before, "Titre d'avant dans la playlist",
+        LinearLayout all = Look.still(this, R.color.paper);
+        int edge = Look.dp(this, Look.EDGE);
+        passage = Look.row(this);
+        passage.setPadding(edge, Look.dp(this, 12), edge - Look.dp(this, 14), Look.dp(this, 10));
+        passage.setBackgroundColor(getColor(R.color.card));
+        LinearLayout about = Look.column(this);
+        title = Look.add(about, Look.name(this, ""), 0);
+        place = Look.add(about, Look.small(this, ""), 2);
+        why = Look.add(about, Look.small(this, ""), 4);
+        why.setMaxLines(2);
+        why.setEllipsize(TextUtils.TruncateAt.END);
+        about.setMinimumHeight(Look.dp(this, 48));
+        about.setOnClickListener(v -> // all of it, or its beginning
+                why.setMaxLines(why.getMaxLines() == 2 ? Integer.MAX_VALUE : 2));
+        passage.addView(about, new LinearLayout.LayoutParams(0, -2, 1));
+        passage.addView(Look.disc(this, 48, R.drawable.before, "Titre d'avant dans la playlist",
                 false, v -> go(-1)));
-        head.addView(Look.disc(this, 48, R.drawable.after, "Titre d'après dans la playlist",
+        passage.addView(Look.disc(this, 48, R.drawable.after, "Titre d'après dans la playlist",
                 false, v -> go(1)));
-        Look.add(passage, head, 0);
-        title = Look.add(passage, Look.name(this, ""), 0);
-        artist = Look.add(passage, Look.body(this, ""), 0);
-        why = Look.add(passage, Look.voice(this, ""), Look.GAP);
-        host = Look.add(passage, Look.small(this, ""), Look.GAP);
-        host.setMaxLines(3);
-        host.setEllipsize(TextUtils.TruncateAt.END);
-        host.setMinHeight(Look.dp(this, 48));
-        host.setOnClickListener(v ->
-                host.setMaxLines(host.getMaxLines() == 3 ? Integer.MAX_VALUE : 3));
-        LinearLayout verdict = Look.row(this);
-        Look.share(verdict, Look.secondary(this, "Ça tient", v -> judge("good")));
-        Look.share(verdict, Look.secondary(this, "Ça ne tient pas", v -> judge("bad")));
-        Look.add(passage, verdict, Look.GAP);
-        LinearLayout change = Look.row(this);
-        Look.share(change, Look.secondary(this, "Retirer", v -> act("Retirer", "remove")));
-        Look.share(change, Look.secondary(this, "Tout expliquer", v -> say(
-                "Explique-moi comment cette playlist est construite, et ses points faibles.",
-                null)));
-        Look.add(passage, change, Look.GAP);
+        all.addView(passage, new LinearLayout.LayoutParams(-1, -2));
 
-        words = new EditText(this);
-        words.setHint("Moins de rock, un titre précis, pourquoi celui-là, une autre playlist…");
-        words.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-        words.setMinLines(2);
-        words.setMaxLines(6);
-        words.setTextColor(getColor(R.color.ink));
-        words.setHintTextColor(getColor(R.color.ink_soft));
-        Look.add(all, words, Look.EDGE);
-        if (before != null) words.setText(before.getCharSequence("words"));
-        LinearLayout send = Look.row(this);
-        Look.share(send, Look.secondary(this, "Annuler le dernier changement",
-                v -> act("Annuler le dernier changement", "undo")));
-        Button tell = Look.primary(this, "Dire", v -> {
+        talks = Look.column(this);
+        talks.setPadding(edge, 0, edge, Look.dp(this, Look.GAP));
+        ScrollView view = new ScrollView(this);
+        view.addView(talks);
+        all.addView(view, new LinearLayout.LayoutParams(-1, 0, 1));
+        // The last thing said stays in sight, with the keyboard too.
+        View.OnLayoutChangeListener last = (v, l, t, r, b, ol, ot, or, ob) -> {
+            if (b - t != ob - ot) view.post(() -> view.scrollTo(0, talks.getHeight()));
+        };
+        view.addOnLayoutChangeListener(last);
+        talks.addOnLayoutChangeListener(last);
+
+        LinearLayout low = Look.column(this);
+        low.setBackgroundColor(getColor(R.color.card));
+        low.setPadding(edge, 0, edge, Look.dp(this, 10));
+        LinearLayout ways = Look.row(this);
+        way(ways, "Ça tient", () -> judge("good"));
+        way(ways, "Ça ne tient pas", () -> judge("bad"));
+        way(ways, "Retirer", () -> act("Retirer", "remove"));
+        way(ways, "Annuler le dernier changement",
+                () -> act("Annuler le dernier changement", "undo"));
+        way(ways, "Tout expliquer", () -> say("Explique-moi comment cette playlist est "
+                + "construite, et ses points faibles.", null));
+        HorizontalScrollView slide = new HorizontalScrollView(this);
+        slide.setHorizontalScrollBarEnabled(false);
+        slide.addView(ways);
+        Look.add(low, slide, 0);
+        state(low);
+        writing(low, "Moins de rock, pourquoi celui-là…", () -> {
             String text = words.getText().toString().trim();
-            if (!text.isEmpty()) say(text, null);
+            if (!text.isEmpty() || !joined.isEmpty()) say(text, null);
         });
-        Look.share(send, tell);
-        Look.add(all, send, Look.GAP);
-        // The keyboard takes half of the screen: what is written stays above it, with its button.
-        ((View) all.getParent()).addOnLayoutChangeListener((view, l, t, r, b, ol, ot, or, ob) ->
-                view.post(() -> {
-                    WindowInsets now = view.getRootWindowInsets();
-                    if (!words.hasFocus() || now == null
-                            || !now.isVisible(WindowInsets.Type.ime())) return;
-                    int[] at = new int[2], from = new int[2];
-                    send.getLocationInWindow(at);
-                    view.getLocationInWindow(from);
-                    // The way of the system does not count the room left for the keyboard.
-                    int under = at[1] + send.getHeight() + Look.dp(this, Look.GAP)
-                            - from[1] - view.getHeight() + now.getInsets(
-                            WindowInsets.Type.ime()).bottom;
-                    if (under > 0) view.scrollBy(0, under);
-                }));
-        state = Look.add(all, Look.body(this, ""), Look.GAP);
-        talks = Look.add(all, Look.column(this), Look.GAP);
+        files();
+        if (before != null) words.setText(before.getCharSequence("words"));
+        all.addView(low, new LinearLayout.LayoutParams(-1, -2));
+        boolean lying = getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_LANDSCAPE;
+        all.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> v.post(() -> {
+            shown(slide, !lying || !writes()); // the keyboard leaves no room for all
+            shown(passage, track != null && (!lying || !writes()));
+        }));
+    }
+
+    private void way(LinearLayout ways, String words, Runnable then) {
+        TextView one = Look.link(this, words, v -> then.run());
+        one.setTextSize(14);
+        one.setPadding(0, 0, Look.dp(this, 20), 0);
+        ways.addView(one);
     }
 
     @Override
@@ -136,12 +125,7 @@ public final class TalkActivity extends Activity {
     protected void onPause() {
         super.onPause();
         main.removeCallbacksAndMessages(null);
-    }
-
-    @Override
-    protected void onDestroy() {
-        super.onDestroy();
-        web.shutdownNow();
+        asking = false;
     }
 
     // --- The track spoken of
@@ -160,7 +144,7 @@ public final class TalkActivity extends Activity {
         if (to < 0 || to >= same.size()) return;
         track = same.get(to);
         chosen = true;
-        host.setMaxLines(3);
+        why.setMaxLines(2);
         show();
     }
 
@@ -201,17 +185,16 @@ public final class TalkActivity extends Activity {
         List<Program.Track> same = around();
         int number = same.indexOf(track) + 1;
         Program.Playlist home = shown.home(track);
-        Look.say(place, (track == HostService.playing ? "En ce moment, " : "")
-                + "titre " + number + " sur " + same.size()
-                + (home == null ? "" : "\n" + home.name));
-        Look.say(title, track.title == null ? "" : track.title);
-        Look.say(artist, track.artist == null ? "" : track.artist);
+        Look.say(title, (track.title == null ? "" : track.title)
+                + (track.artist == null ? "" : " – " + track.artist));
+        Look.say(place, (track == HostService.playing ? "En ce moment, titre " : "Titre ")
+                + number + " sur " + same.size()
+                + (home == null ? "" : ", " + home.name));
         boolean known = track.why != null && !track.why.isEmpty();
-        Look.say(why, known ? "Pourquoi ici : " + track.why : number <= 1
-                ? "C'est le premier titre."
-                : "Aucun lien connu avec le titre d'avant.");
-        Look.say(host, track.text == null || track.text.isEmpty() ? ""
-                : HostService.name(this) + " en dit : " + track.text);
+        Look.say(why, (known ? track.why : number <= 1 ? "C'est le premier titre."
+                : "Aucun lien connu avec le titre d'avant.")
+                + (track.text == null || track.text.isEmpty() ? ""
+                : "\n" + HostService.name(this) + " en dit : " + track.text));
     }
 
     // --- What is said
@@ -235,27 +218,34 @@ public final class TalkActivity extends Activity {
 
     private void say(String text, JSONObject action) {
         if (asking) return; // pressed twice
+        JSONArray sent = new JSONArray();
+        try {
+            if (action == null) sent = written();
+        } catch (JSONException impossible) {
+            throw new IllegalStateException(impossible);
+        }
         asking = true;
         Program.Track about = track;
+        JSONArray files = sent;
         Look.say(state, "Envoi…");
         web.execute(() -> {
-            String said;
+            boolean said = false;
             try {
-                Talk.say(this, text, about, action);
-                said = "";
+                Talk.say(this, text, about == null ? "" : about.playlist,
+                        about == null ? "" : about.uri, action, files);
+                said = true;
             } catch (IOException | JSONException | IllegalArgumentException error) {
                 Log.i(HostService.TAG, "not said: " + error);
-                said = "Non transmis : la radio ne répond pas. Tailscale est-il activé ?";
             }
-            String result = said;
-            main.post(() -> {
+            boolean gone = said;
+            back(() -> {
                 asking = false;
-                Look.say(state, result);
-                if (result.isEmpty() && action == null
-                        && text.equals(words.getText().toString().trim())) {
-                    words.setText("");
-                    getSystemService(InputMethodManager.class)
-                            .hideSoftInputFromWindow(words.getWindowToken(), 0);
+                Look.say(state, gone ? "" : AWAY);
+                if (gone && action == null) {
+                    if (text.equals(words.getText().toString().trim())) words.setText("");
+                    joined = new ArrayList<>();
+                    files();
+                    hideKeyboard();
                 }
                 main.removeCallbacks(asked);
                 ask();
@@ -275,7 +265,7 @@ public final class TalkActivity extends Activity {
                 Log.i(HostService.TAG, "no talks: " + error);
             }
             Talk.Last found = last;
-            main.post(() -> {
+            back(() -> {
                 if (found != null) list(found);
                 main.removeCallbacks(asked);
                 main.postDelayed(asked, waited ? 1500 : 6000);
@@ -297,23 +287,6 @@ public final class TalkActivity extends Activity {
         if (now.toString().equals(seen)) return;
         seen = now.toString();
         talks.removeAllViews();
-        for (int i = last.talks.size() - 1; i >= 0; i--) {
-            Talk one = last.talks.get(i);
-            LinearLayout card = Look.add(talks, Look.card(this), Look.GAP);
-            if (!one.about.isEmpty()) {
-                Look.add(card, Look.small(this, "À propos de « " + one.about + " »"), 0);
-            }
-            Look.add(card, Look.name(this, one.asked), 0);
-            if (!one.answer.isEmpty()) Look.add(card, Look.voice(this, one.answer), Look.GAP);
-            for (String line : one.done) {
-                TextView made = Look.add(card, Look.body(this, line), 6);
-                android.text.util.Linkify.addLinks(made, android.text.util.Linkify.WEB_URLS);
-            }
-            if (one.waited()) {
-                TextView wait = Look.add(card, Look.small(this, one.state.equals("working")
-                        ? "En cours, quelques minutes…" : "La radio réfléchit…"), Look.GAP);
-                wait.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-            }
-        }
+        for (Talk one : last.talks) said(talks, one, R.color.card);
     }
 }

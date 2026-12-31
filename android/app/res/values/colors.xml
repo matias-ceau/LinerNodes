@@ -29,6 +29,7 @@
     <color name="node_album">#E8795A</color>
     <color name="node_artist">#32A8A6</color>
     <color name="node_person">#BC7BE4</color>
+    <color name="node_friend">#F2C14E</color>
     <color name="node_genre">#46A614</color>
     <color name="node_label">#B62325</color>
     <color name="node_note">#FFEAE1</color>
