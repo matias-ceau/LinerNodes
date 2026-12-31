@@ -72,8 +72,7 @@ def test_a_map_has_a_size(home):  # noqa: F811
     assert known.around("nobody") == []
 
 
-def test_who_recommended_an_album_is_private(home):  # noqa: F811
-    before = set(atlas().notes)
+def test_who_recommended_an_album_is_in_the_map(home):  # noqa: F811
     with LinerDatabase().connection() as conn:
         album = conn.execute("SELECT entity_id FROM albums").fetchone()[0]
         conn.execute(
@@ -85,7 +84,30 @@ def test_who_recommended_an_album_is_private(home):  # noqa: F811
             (album,),
         )
         conn.commit()
-    assert set(atlas().notes) == before
+    known = atlas()
+    friend = known.notes["person:f"]
+    assert (friend.kind, friend.says) == ("friend", "Vous a recommandé 1 album")
+    assert known.notes[album].says.endswith("\nRecommandé par A Friend")
+    assert friend in known.around(album)
+    assert known.around("person:f")[1].id == album
+    assert known.find("friend") == [friend]
+
+
+def test_an_artist_who_recommended_an_album_stays_an_artist(home):  # noqa: F811
+    with LinerDatabase().connection() as conn:
+        (_, artist), (other, _) = conn.execute(
+            "SELECT source_id, target_id FROM relationships "
+            "WHERE relationship_type = 'performed_by' ORDER BY id LIMIT 2"
+        ).fetchall()
+        conn.execute(
+            "INSERT INTO relationships (id, source_id, target_id, relationship_type, origin, "
+            "created_at) VALUES ('r', ?, ?, 'recommended_by', 'note', '')",
+            (other, artist),
+        )
+        conn.commit()
+    note = atlas().notes[artist]
+    assert note.kind == "artist"
+    assert note.says == "Artiste, 1 album\nVous a recommandé 1 album"
 
 
 def test_the_phone_gets_a_map_and_the_playlists_of_its_notes(held):

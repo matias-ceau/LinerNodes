@@ -1,7 +1,7 @@
 """The graph of the library, a part at a time: thousands of notes at once are a cloud, no map.
 
-It holds the albums the owner has, who made them, and what ties those who did. Albums and
-artists come first. Who recommended an album stays out of it: that is private.
+It holds the albums the owner has, who made them, who recommended them, and what ties those
+who did. Albums and artists come first. It is for the owner only: an AI never gets it.
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from collections import Counter, defaultdict
-from collections.abc import Collection, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -19,7 +19,8 @@ from .shelf import SAME
 
 MOST = 60  # notes of one map
 # How many of each kind come next to the one in the middle, in this order.
-NEAR = {"album": 14, "artist": 10, "person": 10, "genre": 5, "label": 4}
+NEAR = {"album": 14, "artist": 10, "person": 10, "friend": 5, "genre": 5, "label": 4}
+GIVEN = 40  # albums next to the one who recommended them
 FOUND = 20  # answers to a search
 TIES = ("member_of", "influenced_by", "taught_by", "collaborated_with")
 # What makes an album without making its music.
@@ -54,10 +55,13 @@ class Atlas:
         albums = self._albums(conn)
         performers: set[str] = set()
         links: list[tuple[str, str]] = []
+        self._made: dict[str, set[str]] = defaultdict(set)
+        self._given: dict[str, set[str]] = defaultdict(set)
         for album, other, kind, does in conn.execute(
             "SELECT source_id, target_id, relationship_type, role FROM relationships "
             "WHERE source_id IN (SELECT entity_id FROM albums) AND relationship_type "
-            "IN ('performed_by', 'contributor', 'has_genre', 'released_by')"
+            "IN ('performed_by', 'contributor', 'has_genre', 'released_by', "
+            "'recommended_by')"
         ):
             if kind == "contributor":
                 if does in ASIDE:
@@ -65,6 +69,7 @@ class Atlas:
                 roles[other][does] += 1
             elif kind == "performed_by":
                 performers.add(other)
+            (self._given if kind == "recommended_by" else self._made)[other].add(album)
             links.append((album, other))
         wanted = {other for _, other in links}
         for identity, kind, name in conn.execute(
@@ -75,6 +80,8 @@ class Atlas:
             if identity in wanted and not name.startswith("["):
                 if kind in ("artist", "person"):
                     kind = "artist" if identity in performers else "person"
+                    if identity in self._given and identity not in self._made:
+                        kind = "friend"
                 self.notes[identity] = Note(identity, kind, name)
         for one, other in links:
             self._link(one, other)
@@ -99,9 +106,17 @@ class Atlas:
         ):
             if note := self.notes.get(identity):
                 note.listens, note.last_at = listens, last_at
+        for album in albums:
+            by = [
+                self.notes[i].name
+                for i in self._given
+                if album in self._given[i] and i in self.notes
+            ]
+            if by:
+                self.notes[album].says += f"\nRecommandé par {', '.join(sorted(by))}"
         for note in self.notes.values():
             if note.kind != "album":
-                note.says = self._says(note, roles[note.id], albums)
+                note.says = self._says(note, roles[note.id])
             if note.kind in ("artist", "person"):
                 self._artists[normalize_name(note.name)].add(note.id)
 
@@ -136,15 +151,18 @@ class Atlas:
             self.notes[one].links.add(other)
             self.notes[other].links.add(one)
 
-    def _says(self, note: Note, roles: Counter[str], albums: Collection[str]) -> str:
-        count = len(note.links & set(albums))
-        many = f"{count} album{'s' if count > 1 else ''}"
+    def _says(self, note: Note, roles: Counter[str]) -> str:
+        given = f"a recommandé {_albums(len(self._given.get(note.id, ())))}"
+        if note.kind == "friend":
+            return f"Vous {given}"
+        count = len(self._made.get(note.id, ()))
         what = {"artist": "Artiste", "genre": "Genre", "label": "Label"}.get(note.kind)
         if what is None:
             does = [role(one) for one, _ in roles.most_common(4)]
             what = ", ".join(list(dict.fromkeys(filter(None, does)))[:2])
             what = what[:1].upper() + what[1:] or "Musique"
-        return f"{what}, {many}" if count else what
+        says = f"{what}, {_albums(count)}" if count else what
+        return f"{says}\nVous {given}" if note.id in self._given else says
 
     def middle(self) -> str:
         """Where to begin: the album heard last, else the one with the most links."""
@@ -161,6 +179,8 @@ class Atlas:
         near = [self.notes[other] for other in self.notes[identity].links]
         for kind, count in NEAR.items():
             some = sorted((n for n in near if n.kind == kind), key=_weight)
+            if kind == "album" and self.notes[identity].kind == "friend":
+                count = GIVEN
             chosen += [n.id for n in some[:count]]
         # A genre or a label leads everywhere: nothing is reached through them.
         through = [
@@ -178,7 +198,7 @@ class Atlas:
             for kind in NEAR
         ]
         room = most - len(chosen)
-        shares = (0.4, 0.3, 0.2, 0.05, 0.05)
+        shares = (0.4, 0.3, 0.15, 0.05, 0.05, 0.05)
         for row, share in zip(rows, shares, strict=True):
             chosen += row[: round(room * share)]
         return [self.notes[i] for i in chosen]
@@ -215,6 +235,10 @@ class Atlas:
 def _words(name: str) -> list[str]:
     parts = re.split(r"[\s/-]+", name.strip())
     return [normalize_name(one) for one in parts if one]
+
+
+def _albums(count: int) -> str:
+    return f"{count} album{'s' if count > 1 else ''}"
 
 
 def _of(name: str) -> str:
