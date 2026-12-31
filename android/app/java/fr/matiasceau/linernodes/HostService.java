@@ -57,7 +57,7 @@ public final class HostService extends Service {
     static final String SPOTIFY = "com.spotify.music";
 
     // What the screen shows.
-    static final String SPEAKS = "L'animateur parle";
+    static final String NAME = "Verso", SPEAKS = NAME + " parle";
     static volatile boolean running;
     static volatile String status = "";
     static volatile long spotifyAt;
@@ -373,7 +373,7 @@ public final class HostService extends Service {
                 return;
             }
         }
-        tell("Cette playlist n'a pas d'animateur");
+        tell(NAME + " n'a encore rien enregistré");
     }
 
     // --- The radio at home
@@ -526,7 +526,12 @@ public final class HostService extends Service {
     private void show(String what) {
         status = what;
         Program known = program;
+        Program.Track before = playing;
         playing = current();
+        if (playing != null && playing.playlist != null
+                && (before == null || !playing.playlist.equals(before.playlist))) {
+            Shelf.played(this, playing.playlist);
+        }
         next = known == null ? "" : known.next(playing);
         if (running) getSystemService(NotificationManager.class).notify(1, notification());
     }

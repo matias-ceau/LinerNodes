@@ -32,6 +32,14 @@ final class Look {
         return Math.round(size * context.getResources().getDisplayMetrics().density);
     }
 
+    static float within(float value, float least, float most) {
+        return Math.max(least, Math.min(most, value));
+    }
+
+    static int within(int value, int least, int most) {
+        return Math.max(least, Math.min(most, value));
+    }
+
     /** Make a column that scrolls the content of the screen, clear of the bars and the camera. */
     @SuppressWarnings("deprecation") // the way that Android 13 and 14 know
     static LinearLayout screen(Activity activity) {
@@ -51,7 +59,30 @@ final class Look {
             int room = view.getResources().getDisplayMetrics().widthPixels - bars.left - bars.right;
             int side = Math.max(edge, (room - dp(activity, WIDEST)) / 2);
             frame.setPadding(0, bars.top, 0, 0); // what scrolls does not go under the clock
-            view.setPadding(bars.left + side, edge, bars.right + side, bars.bottom + edge);
+            boolean tabs = frame.getChildCount() > 1; // which lie between it and the edge
+            if (tabs) frame.getChildAt(1).setPadding(bars.left, 0, bars.right, bars.bottom);
+            view.setPadding(bars.left + side, edge, bars.right + side,
+                    (tabs ? 0 : bars.bottom) + edge);
+            return WindowInsets.CONSUMED;
+        });
+        activity.setContentView(frame);
+        return all;
+    }
+
+    /** Make a column that fills the screen and does not scroll, on a ground of this colour. */
+    @SuppressWarnings("deprecation") // the way that Android 13 and 14 know
+    static LinearLayout still(Activity activity, int ground) {
+        LinearLayout all = column(activity);
+        FrameLayout frame = new FrameLayout(activity);
+        frame.setBackgroundColor(activity.getColor(ground));
+        frame.addView(all);
+        activity.getWindow().setDecorFitsSystemWindows(false);
+        frame.setOnApplyWindowInsetsListener((view, insets) -> {
+            android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars()
+                    | WindowInsets.Type.displayCutout());
+            boolean tabs = frame.getChildCount() > 1; // which lie between it and the edge
+            if (tabs) frame.getChildAt(1).setPadding(bars.left, 0, bars.right, bars.bottom);
+            all.setPadding(bars.left, bars.top, bars.right, tabs ? 0 : bars.bottom);
             return WindowInsets.CONSUMED;
         });
         activity.setContentView(frame);
@@ -166,6 +197,75 @@ final class Look {
         made.setText(text);
         made.setOnClickListener(then);
         return made;
+    }
+
+    /** Something small to press, that is only words. */
+    static TextView link(Context context, String text, View.OnClickListener then) {
+        TextView made = body(context, text);
+        made.setTypeface(null, android.graphics.Typeface.BOLD);
+        made.setMinHeight(dp(context, 48));
+        made.setGravity(Gravity.CENTER_VERTICAL);
+        made.setBackground(new RippleDrawable(ripple(context), null, null));
+        made.setOnClickListener(then);
+        return made;
+    }
+
+    /** One choice among those of a row: the one that holds is full. */
+    static void chip(LinearLayout row, String text, boolean holds, View.OnClickListener then) {
+        Button made = holds ? primary(row.getContext(), text, then)
+                : secondary(row.getContext(), text, then);
+        made.setSelected(holds);
+        made.setMinHeight(dp(row.getContext(), 48));
+        made.setPadding(dp(row.getContext(), 14), 0, dp(row.getContext(), 14), 0);
+        LinearLayout.LayoutParams place = new LinearLayout.LayoutParams(-2, -2);
+        if (row.getChildCount() > 0) place.leftMargin = dp(row.getContext(), 8);
+        row.addView(made, place);
+    }
+
+    /** The places of the app, at the bottom of the screens that are one. */
+    @SuppressWarnings("deprecation") // the way that Android 13 knows
+    static void tabs(Activity activity, int here, int ground, int on, int off) {
+        LinearLayout bar = row(activity);
+        bar.setBackgroundColor(activity.getColor(ground));
+        String[] names = {"Playlists", "Graphe"};
+        int[] pictures = {R.drawable.list, R.drawable.graph};
+        Class<?>[] places = {MainActivity.class, GraphActivity.class};
+        for (int i = 0; i < names.length; i++) {
+            Class<?> place = places[i];
+            TextView one = text(activity, R.style.Name, names[i]);
+            one.setTextSize(15);
+            one.setGravity(Gravity.CENTER);
+            int ink = activity.getColor(i == here ? on : off);
+            one.setTextColor(ink);
+            Drawable picture = activity.getDrawable(pictures[i]);
+            picture.setBounds(0, 0, dp(activity, 24), dp(activity, 24));
+            picture.setTint(ink);
+            one.setCompoundDrawables(null, picture, null, null);
+            one.setCompoundDrawablePadding(dp(activity, 2));
+            one.setPadding(0, dp(activity, 8), 0, dp(activity, 8));
+            one.setSelected(i == here);
+            one.setBackground(new RippleDrawable(ripple(activity), null,
+                    new android.graphics.drawable.ColorDrawable(-1)));
+            if (i != here) {
+                one.setOnClickListener(v -> {
+                    activity.startActivity(new android.content.Intent(activity, place)
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
+                    activity.overridePendingTransition(0, 0);
+                });
+            }
+            bar.addView(one, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        ViewGroup frame = activity.findViewById(android.R.id.content);
+        frame = (ViewGroup) frame.getChildAt(0);
+        FrameLayout.LayoutParams low = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        frame.addView(bar, low);
+        View above = frame.getChildAt(0);
+        bar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            FrameLayout.LayoutParams room = (FrameLayout.LayoutParams) above.getLayoutParams();
+            if (room.bottomMargin == b - t) return;
+            room.bottomMargin = b - t;
+            above.post(() -> above.setLayoutParams(room));
+        });
     }
 
     /** A picture before the text of a button, in its colour. */

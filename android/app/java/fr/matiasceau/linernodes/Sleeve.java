@@ -10,20 +10,25 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The sleeve of a playlist: linked nodes as in the logo, in an order that its name gives.
- * `_sleeve` of live.py draws the same one.
+ * The picture of a playlist. The owner's own files are a sleeve: square, petrol. What comes from
+ * Spotify is a record: round, indigo. On it is what was drawn for this playlist, else linked nodes
+ * as in the logo, in an order that its name gives. `_picture` of live.py draws the same ones.
  */
 final class Sleeve extends View {
     private final List<int[]> nodes;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
     private final int ground, sign;
+    private final Cover cover;
+    private final boolean round;
 
-    Sleeve(Context context, String name) {
+    Sleeve(Context context, String name, Cover cover, boolean spotify) {
         super(context);
         nodes = nodes(name);
-        ground = context.getColor(R.color.sleeve);
-        sign = context.getColor(R.color.sleeve_sign);
+        this.cover = cover;
+        round = spotify;
+        ground = context.getColor(spotify ? R.color.record : R.color.sleeve);
+        sign = context.getColor(spotify ? R.color.record_sign : R.color.sleeve_sign);
         paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setStrokeJoin(Paint.Join.ROUND);
     }
@@ -66,7 +71,19 @@ final class Sleeve extends View {
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(ground);
         float corner = Look.dp(getContext(), 2);
-        canvas.drawRoundRect(0, 0, side, side, corner, corner, paint);
+        if (round) canvas.drawCircle(side / 2, side / 2, side / 2, paint);
+        else canvas.drawRoundRect(0, 0, side, side, corner, corner, paint);
+        if (cover.strokes != null) {
+            canvas.scale(side / 100, side / 100);
+            stroke(8.5f);
+            canvas.drawPath(cover.strokes, paint);
+            hole();
+            for (int i = 0; i < cover.holes.length; i += 2) {
+                canvas.drawCircle(cover.holes[i], cover.holes[i + 1], 2.6f, paint);
+            }
+            return;
+        }
+        if (round) canvas.scale(0.84f, 0.84f, side / 2, side / 2); // clear of the edge
         path.rewind();
         for (int i = 0; i < nodes.size(); i++) {
             float x = side / 2 + (nodes.get(i)[0] - middleX) * step;
@@ -74,15 +91,23 @@ final class Sleeve extends View {
             if (i == 0) path.moveTo(x, y);
             else path.lineTo(x, y);
         }
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(side * 0.21f);
-        paint.setColor(sign);
+        stroke(side * (round ? 0.17f : 0.21f));
         canvas.drawPath(path, paint);
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(ground);
+        hole();
         for (int[] node : nodes) {
             canvas.drawCircle(side / 2 + (node[0] - middleX) * step,
                     side / 2 + (node[1] - middleY) * step, side * 0.046f, paint);
         }
+    }
+
+    private void stroke(float width) {
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(width);
+        paint.setColor(sign);
+    }
+
+    private void hole() {
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(ground);
     }
 }

@@ -114,6 +114,12 @@ public final class TalkActivity extends Activity {
     }
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+    }
+
+    @Override
     protected void onSaveInstanceState(Bundle kept) {
         super.onSaveInstanceState(kept);
         kept.putCharSequence("words", words.getText());
@@ -174,6 +180,18 @@ public final class TalkActivity extends Activity {
         if (track == null && program != null && !program.tracks.isEmpty()) {
             track = program.tracks.get(0);
         }
+        String asked = getIntent().getStringExtra(PlaylistActivity.KEY);
+        if (asked != null && program != null) { // from the page of a playlist
+            getIntent().removeExtra(PlaylistActivity.KEY);
+            if (track == null || !asked.equals(track.playlist)) {
+                for (Program.Track one : program.tracks) {
+                    if (!asked.equals(one.playlist)) continue;
+                    track = one;
+                    chosen = true;
+                    break;
+                }
+            }
+        }
         if (track != before || place.length() == 0) show();
     }
 
@@ -193,7 +211,7 @@ public final class TalkActivity extends Activity {
                 ? "C'est le premier titre."
                 : "Aucun lien connu avec le titre d'avant.");
         Look.say(host, track.text == null || track.text.isEmpty() ? ""
-                : "L'animateur en dit : " + track.text);
+                : HostService.NAME + " en dit : " + track.text);
     }
 
     // --- What is said

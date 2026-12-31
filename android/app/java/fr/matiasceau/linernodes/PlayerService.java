@@ -488,7 +488,7 @@ public final class PlayerService extends Service {
         MediaMetadata.Builder said = new MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, item.title)
                 .putString(MediaMetadata.METADATA_KEY_ARTIST,
-                        item.host ? "L'animateur" : item.artist)
+                        item.host ? HostService.NAME : item.artist)
                 .putLong(MediaMetadata.METADATA_KEY_DURATION, duration());
         if (cover != null) said.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, cover);
         session.setMetadata(said.build());
@@ -513,7 +513,7 @@ public final class PlayerService extends Service {
         return new Notification.Builder(this, "player").setSmallIcon(R.drawable.logo)
                 .setColor(getColor(R.color.petrol))
                 .setContentTitle(item == null ? "LinerNodes" : item.title)
-                .setContentText(item == null ? "" : item.host ? "L'animateur" : item.artist)
+                .setContentText(item == null ? "" : item.host ? HostService.NAME : item.artist)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setStyle(new Notification.MediaStyle().setMediaSession(session.getSessionToken()))
                 .setContentIntent(PendingIntent.getActivity(this, 0,

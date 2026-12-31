@@ -16,6 +16,7 @@ final class Radio {
 
     String id, name;
     long madeAt;
+    Cover cover;
     final List<Item> items = new ArrayList<>();
 
     static List<Radio> all(String text) throws JSONException {
@@ -27,6 +28,7 @@ final class Radio {
             radio.id = id(one);
             radio.name = one.getString("name");
             radio.madeAt = one.getLong("made_at");
+            radio.cover = new Cover(one);
             JSONArray items = one.getJSONArray("items");
             for (int n = 0; n < items.length(); n++) {
                 JSONObject said = items.getJSONObject(n);

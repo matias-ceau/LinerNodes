@@ -17,4 +17,19 @@
     <color name="ripple">#33808080</color>
     <color name="sleeve">@color/petrol</color>
     <color name="sleeve_sign">@color/pink</color>
+    <!-- Round, for what comes from Spotify. -->
+    <color name="record">#4A4590</color>
+    <color name="record_sign">#FFEAE1</color>
+    <!-- The graph, day and night: those of look.py. -->
+    <color name="graph_paper">#08282A</color>
+    <color name="graph_ink">#FFEAE1</color>
+    <color name="graph_card">#113A3C</color>
+    <color name="graph_soft">#B4CCC9</color>
+    <color name="graph_line">#6F9594</color>
+    <color name="node_album">#E8795A</color>
+    <color name="node_artist">#32A8A6</color>
+    <color name="node_person">#BC7BE4</color>
+    <color name="node_genre">#46A614</color>
+    <color name="node_label">#B62325</color>
+    <color name="node_note">#FFEAE1</color>
 </resources>

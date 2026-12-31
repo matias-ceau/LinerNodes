@@ -3,7 +3,6 @@ package fr.matiasceau.linernodes;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.net.Uri;
@@ -12,20 +11,25 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.view.View;
+import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.Switch;
 import android.widget.TextView;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
-/** The two ways to listen: Spotify with its host, or the radio's own files. */
+/** The host, and all the playlists. */
 public final class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
-    private LinearLayout all, spotify, host, radios, step, grey, controls;
+    private LinearLayout all, host, choice, lists, step, grey, controls;
     private TextView title, voice, state;
     private Switch there; // the host, or nobody
     private Program listed;
     private List<Radio> shown;
+    private final Set<String> unfolded = new HashSet<>(); // the playlists whose words are shown
+    private TextView sample;
     private Boolean awake; // what the card of the host shows
 
     @Override
@@ -41,9 +45,13 @@ public final class MainActivity extends Activity {
         name.setPadding(Look.dp(this, 10), 0, 0, 0);
         head.addView(name);
         Look.add(all, head, 4);
-        spotify = Look.add(all, Look.column(this), 0);
-        host = Look.add(all, host(), 24);
-        radios = Look.add(all, Look.column(this), 0);
+        host = Look.add(all, host(), Look.EDGE);
+        choice = Look.add(all, Look.column(this), 0);
+        lists = Look.add(all, Look.column(this), 0);
+        // Hardly ever of use: it stays out of the way.
+        sample = Look.add(all, Look.link(this, "Essayer la voix de " + HostService.NAME,
+                v -> start(HostService.TRY)), 16);
+        Look.tabs(this, 0, R.color.card, R.color.ink, R.color.ink_soft);
         requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 1);
         if (before == null) opened(getIntent());
     }
@@ -54,7 +62,7 @@ public final class MainActivity extends Activity {
         LinearLayout head = Look.add(card, Look.row(this), 0);
         title = Look.section(this, "");
         head.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        there = Look.toggle(this, "Animateur", v -> {
+        there = Look.toggle(this, HostService.NAME, v -> {
             if (HostService.running) stopService(new Intent(this, HostService.class));
             else start("");
             main.removeCallbacksAndMessages(null);
@@ -82,11 +90,9 @@ public final class MainActivity extends Activity {
         Look.add(grey, Look.secondary(this, "Ouvrir les infos de l'appli", v -> startActivity(
                 new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                         Uri.fromParts("package", getPackageName(), null)))), Look.GAP);
-        controls = Look.add(card, Look.row(this), 16);
-        Look.share(controls, Look.secondary(this, "Lui parler",
+        controls = Look.add(card, Look.row(this), 0);
+        controls.addView(Look.link(this, "Lui parler",
                 v -> startActivity(new Intent(this, TalkActivity.class))));
-        Look.share(controls, Look.secondary(this, "Essayer la voix",
-                v -> start(HostService.TRY)));
         return card;
     }
 
@@ -125,76 +131,92 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (HostService.running && !HostService.allowed) start(""); // back from the settings
+        if (HostService.running) start(""); // back from the settings, or something is new
         new Thread(() -> PlayerService.refresh(this)).start();
         refresh();
     }
 
-    private void open(Program.Playlist playlist) {
-        if (!HostService.running) start(""); // or nobody would speak
-        Intent open = new Intent(Intent.ACTION_VIEW, Uri.parse(playlist.address));
-        try {
-            startActivity(new Intent(open).setPackage(HostService.SPOTIFY));
-        } catch (ActivityNotFoundException absent) {
-            startActivity(open);
+    /** What to show of the list, and in which order. */
+    private void choice(boolean some) {
+        choice.removeAllViews();
+        if (!some) return;
+        LinearLayout filters = Look.add(choice, Look.row(this), 24);
+        for (int i = 0; i < Shelf.FILTERS.length; i++) {
+            int wanted = i;
+            Look.chip(filters, Shelf.FILTERS[i], i == Shelf.filter(this),
+                    v -> choose("filter", wanted));
+        }
+        TextView order = Look.add(choice, Look.link(this, Shelf.SORTS[Shelf.sort(this)] + "  ▾",
+                v -> new AlertDialog.Builder(this).setTitle("Ordre de la liste")
+                        .setSingleChoiceItems(Shelf.SORTS, Shelf.sort(this), (dialog, which) -> {
+                            choose("sort", which);
+                            dialog.dismiss();
+                        }).show()), 0);
+        order.setContentDescription("Ordre : " + Shelf.SORTS[Shelf.sort(this)]);
+    }
+
+    private void choose(String what, int which) {
+        HostService.kept(this).edit().putInt(what, which).apply();
+        list();
+    }
+
+    private void list() {
+        listed = HostService.program;
+        shown = PlayerService.radios;
+        lists.removeAllViews();
+        choice(!Shelf.all().isEmpty());
+        List<Shelf.One> found = Shelf.shown(this);
+        for (Shelf.One one : found) Look.add(lists, playlist(one), 10);
+        if (found.isEmpty() && choice.getChildCount() > 0) {
+            Look.add(lists, Look.body(this, "Aucune playlist ici."), Look.GAP);
         }
     }
 
-    private void list(Program program) {
-        listed = program;
-        spotify.removeAllViews();
-        if (program == null || program.playlists.isEmpty()) return;
-        Look.add(spotify, Look.section(this, "Dans Spotify, avec l'animateur"), 24);
-        for (Program.Playlist playlist : program.playlists) {
-            int tracks = 0, voices = 0;
-            for (Program.Track track : program.tracks) {
-                if (!playlist.address.equals(track.playlist)) continue;
-                tracks++;
-                if (track.voice != null) voices++;
-            }
-            Look.add(spotify, playlist(playlist.name, tracks, voices, v -> open(playlist)), 10);
-        }
-    }
-
-    /** One press on it plays it. */
-    private View playlist(String name, int tracks, int voices, View.OnClickListener then) {
-        LinearLayout one = Look.pressed(this, then);
+    /** The row opens its page, the arrow its summary, and the last button plays it. */
+    private View playlist(Shelf.One one) {
+        LinearLayout card = Look.pressed(this, v -> startActivity(new Intent(this,
+                PlaylistActivity.class).putExtra(PlaylistActivity.KEY, one.key)));
+        card.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout row = Look.row(this);
         int side = Look.dp(this, 64);
-        one.addView(new Sleeve(this, name), new LinearLayout.LayoutParams(side, side));
+        row.addView(new Sleeve(this, one.name, one.cover, one.spotify()),
+                new LinearLayout.LayoutParams(side, side));
         LinearLayout words = Look.column(this);
-        words.setPadding(Look.dp(this, 14), 0, Look.dp(this, 8), 0);
-        Look.add(words, Look.name(this, name), 0);
-        Look.add(words, Look.small(this, tracks + (tracks > 1 ? " titres" : " titre")
-                + (voices > 1 ? ", " + voices + " interventions"
-                : voices == 1 ? ", 1 intervention" : "")), 2);
-        one.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
-        ImageView play = new ImageView(this);
-        play.setImageResource(R.drawable.play);
-        play.setImageTintList(getColorStateList(R.color.ink));
-        one.addView(play, new LinearLayout.LayoutParams(Look.dp(this, 28), Look.dp(this, 28)));
-        return one;
+        words.setPadding(Look.dp(this, 14), 0, 0, 0);
+        Look.add(words, Look.name(this, one.name), 0);
+        Look.add(words, Look.small(this, one.source()), 2);
+        row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+        Look.add(card, row, 0);
+        LinearLayout more = Look.add(card, Look.column(this), 0);
+        if (!one.cover.summary.isEmpty()) {
+            Look.add(more, Look.voice(this, one.cover.summary), 10);
+        }
+        String dates = Shelf.dates(one.cover);
+        String spoken = one.voices > 1 ? one.voices + " interventions de " + HostService.NAME
+                : one.voices == 1 ? "1 intervention de " + HostService.NAME : "";
+        String small = dates + (dates.isEmpty() || spoken.isEmpty() ? "" : "\n") + spoken;
+        if (!small.isEmpty()) Look.add(more, Look.small(this, small), 6);
+        more.setPadding(Look.dp(this, 2), 0, Look.dp(this, 2), Look.dp(this, 4));
+        if (more.getChildCount() > 0) row.addView(arrow(one, more));
+        row.addView(Look.disc(this, 48, R.drawable.play, "Écouter " + one.name, false,
+                v -> Shelf.play(this, one)));
+        return card;
     }
 
-    private void play(Radio radio) {
-        Radio now = PlayerService.radio;
-        if (now == null || !now.id.equals(radio.id) || now.madeAt != radio.madeAt) {
-            startForegroundService(new Intent(this, PlayerService.class)
-                    .setAction(PlayerService.PLAY).putExtra("radio", radio.id)
-                    .putExtra("index", PlayerService.last(this, radio)));
-        }
-        startActivity(new Intent(this, PlayerActivity.class));
-    }
-
-    private void list(List<Radio> found) {
-        shown = found;
-        radios.removeAllViews();
-        if (found.isEmpty()) return;
-        Look.add(radios, Look.section(this, "Vos fichiers, joués ici"), 28);
-        for (Radio radio : found) {
-            int tracks = radio.tracks();
-            Look.add(radios, playlist(radio.name, tracks, radio.items.size() - tracks,
-                    v -> play(radio)), 10);
-        }
+    private View arrow(Shelf.One one, View more) {
+        ImageButton arrow = Look.disc(this, 48, R.drawable.unfold, "", false, null);
+        Runnable turn = () -> {
+            boolean open = unfolded.contains(one.key);
+            more.setVisibility(open ? View.VISIBLE : View.GONE);
+            arrow.setRotation(open ? 180 : 0);
+            arrow.setContentDescription((open ? "Replier " : "En quelques mots : ") + one.name);
+        };
+        arrow.setOnClickListener(v -> {
+            if (!unfolded.remove(one.key)) unfolded.add(one.key);
+            turn.run();
+        });
+        turn.run();
+        return arrow;
     }
 
     @Override
@@ -207,24 +229,23 @@ public final class MainActivity extends Activity {
         boolean linked = !HostService.kept(this).getString("server", "").isEmpty();
         boolean runs = linked && HostService.running;
         boolean asks = runs && !HostService.allowed;
-        if (listed != HostService.program) list(HostService.program);
-        if (shown != PlayerService.radios) list(PlayerService.radios);
+        if (listed != HostService.program || shown != PlayerService.radios) list();
         boolean speaks = HostService.SPEAKS.equals(HostService.status);
         String line = "", more = "";
         if (!linked) {
             Look.say(title, "Relier ce téléphone");
             more = "Ouvrez la page de votre radio sur ce téléphone, puis « Ouvrir l'app ».";
         } else if (!runs) {
-            Look.say(title, "L'animateur est arrêté");
+            Look.say(title, HostService.NAME + " est arrêté");
         } else if (asks) {
-            Look.say(title, "Une étape pour l'animateur");
+            Look.say(title, "Une étape pour " + HostService.NAME);
             line = HostService.spotifyAt == 0 || HostService.next.isEmpty() ? "" : before();
             more = HostService.status;
         } else {
-            Look.say(title, speaks ? HostService.SPEAKS : "L'animateur est prêt");
+            Look.say(title, speaks ? HostService.SPEAKS : HostService.NAME + " est prêt");
             line = !HostService.next.isEmpty() ? before()
-                    : "Lancez une de ces playlists, sans lecture aléatoire : je parlerai entre "
-                    + "les morceaux.";
+                    : "Lancez une playlist, sans lecture aléatoire : je parlerai entre les "
+                    + "morceaux.";
             more = HostService.spotifyAt == 0 ? "En attente de Spotify : lancez un titre."
                     : speaks ? "" : HostService.status;
         }
@@ -232,15 +253,10 @@ public final class MainActivity extends Activity {
         Look.say(state, more);
         step.setVisibility(asks ? View.VISIBLE : View.GONE);
         controls.setVisibility(linked ? View.VISIBLE : View.GONE);
+        sample.setVisibility(linked ? View.VISIBLE : View.GONE);
         there.setVisibility(linked ? View.VISIBLE : View.GONE);
         there.setChecked(HostService.running);
         colour(runs && !asks);
-        // A step to do comes first. Then the playlists do.
-        int at = all.indexOfChild(host), wanted = asks || !linked ? 1 : 2;
-        if (at != wanted) {
-            all.removeView(host);
-            all.addView(host, wanted);
-        }
         main.postDelayed(this::refresh, 1000);
     }
 

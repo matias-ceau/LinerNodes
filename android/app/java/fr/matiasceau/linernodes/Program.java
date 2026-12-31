@@ -16,10 +16,12 @@ final class Program {
 
     static final class Playlist {
         final String name, address; // on Spotify
+        final Cover cover;
 
-        Playlist(String name, String address) {
+        Playlist(String name, String address, Cover cover) {
             this.name = name;
             this.address = address;
+            this.cover = cover;
         }
     }
 
@@ -35,7 +37,7 @@ final class Program {
             JSONObject one = lists.getJSONObject(i);
             String address = one.getString("address");
             if (address.startsWith("https://open.spotify.com/")) {
-                playlists.add(new Playlist(one.getString("name"), address));
+                playlists.add(new Playlist(one.getString("name"), address, new Cover(one)));
             }
         }
         JSONArray found = said.getJSONArray("tracks");

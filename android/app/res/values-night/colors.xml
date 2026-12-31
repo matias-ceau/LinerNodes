@@ -9,4 +9,7 @@
     <color name="strong">#FFEAE1</color>
     <color name="on_strong">#0C3B3D</color>
     <color name="sleeve">#1D5F61</color>
+    <!-- Round, for what comes from Spotify. -->
+    <color name="record">#5D57A8</color>
+    <color name="record_sign">#FFEAE1</color>
 </resources>
