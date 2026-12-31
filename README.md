@@ -1,4 +1,6 @@
-# 🎭 LinerNodes - The Infinite Record Shop
+<img src="docs/identity/logo.svg" alt="" width="96">
+
+# LinerNodes - The Infinite Record Shop
 
 *Where Ron Carter's bass lines from 1963 meet MC Solaar's French rap from 1991*
 
@@ -30,7 +32,7 @@ uv run linernodes interface graph --port 8503
 # Open browser → localhost:8503
 ```
 
-Every **red node** is an album universe. Every **teal node** is an artist bridge. Every **blue speck** is a track carrying musical genetics across decades.
+Every **coral square** is an album universe. Every **teal dot** is an artist bridge. Every **blue dot** is a track carrying musical genetics across decades.
 
 ### 🌊 The Oceanic Flow
 The web interface where exploration meets experience:
