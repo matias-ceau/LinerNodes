@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections import Counter
 from collections.abc import Iterable
@@ -20,6 +21,29 @@ class Advice(NamedTuple):
     says: str  # "more", "less", "never", "so" for the host, "none" once taken back
     until: int | None = None
     at: int = 0
+
+
+class Verdict(NamedTuple):
+    """What the owner thinks of a passage, or of a whole playlist without recordings."""
+
+    playlist: str
+    before: str
+    recording: str
+    kind: str  # of the link
+    why: str
+    verdict: str  # "good" or "bad", "none" once taken back
+    note: str = ""
+
+
+class Talk(NamedTuple):
+    number: int
+    at: int
+    playlist: str
+    about: str  # the track it was said about
+    asked: str
+    state: str  # "waiting", "working", "done" or "failed"
+    answer: str
+    done: list[str]  # what was done, a line each
 
 
 # Numbered steps that only add.
@@ -85,6 +109,41 @@ MIGRATIONS = (
     );
     CREATE TRIGGER said_is_kept BEFORE DELETE ON said
     BEGIN SELECT RAISE(ABORT, 'what the host said is never deleted'); END;
+    """,
+    """
+    CREATE TABLE talks (
+        id INTEGER PRIMARY KEY,
+        asked_at INTEGER NOT NULL,
+        playlist TEXT NOT NULL,
+        about TEXT NOT NULL,
+        asked TEXT NOT NULL,
+        state TEXT NOT NULL,
+        answer TEXT NOT NULL,
+        done TEXT NOT NULL
+    );
+    CREATE TRIGGER talks_are_kept BEFORE DELETE ON talks
+    BEGIN SELECT RAISE(ABORT, 'talks are never deleted'); END;
+    CREATE TABLE judged (
+        id INTEGER PRIMARY KEY,
+        judged_at INTEGER NOT NULL,
+        playlist TEXT NOT NULL,
+        before TEXT NOT NULL,
+        recording TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        why TEXT NOT NULL,
+        verdict TEXT NOT NULL,
+        note TEXT NOT NULL
+    );
+    CREATE TRIGGER judged_is_kept BEFORE DELETE ON judged
+    BEGIN SELECT RAISE(ABORT, 'verdicts are never deleted'); END;
+    CREATE TABLE revisions (
+        id INTEGER PRIMARY KEY,
+        changed_at INTEGER NOT NULL,
+        playlist TEXT NOT NULL,
+        uris TEXT NOT NULL
+    );
+    CREATE TRIGGER revisions_are_kept BEFORE DELETE ON revisions
+    BEGIN SELECT RAISE(ABORT, 'revisions are never deleted'); END;
     """,
 )
 
@@ -202,6 +261,79 @@ class RadioStore:
                 (at, playlist, recording, text, cost),
             )
 
+    # --- What is said to the radio
+
+    def ask(self, at: int, playlist: str, about: str, asked: str) -> int:
+        with self.conn:
+            row = self.conn.execute(
+                "INSERT INTO talks (asked_at, playlist, about, asked, state, answer, done) "
+                "VALUES (?, ?, ?, ?, 'waiting', '', '[]')",
+                (at, playlist, about, asked),
+            )
+        return int(row.lastrowid or 0)
+
+    def answer(
+        self, number: int, state: str, answer: str, done: Iterable[str], playlist: str
+    ) -> None:
+        said = json.dumps(list(done), ensure_ascii=False)
+        with self.conn:
+            self.conn.execute(
+                "UPDATE talks SET state = ?, answer = ?, done = ?, playlist = ? "
+                "WHERE id = ?",
+                (state, answer, said, playlist, number),
+            )
+
+    def talks(self, count: int) -> list[Talk]:
+        """The last ones, the oldest first."""
+        rows = self.conn.execute(
+            "SELECT id, asked_at, playlist, about, asked, state, answer, done "
+            "FROM talks ORDER BY id DESC LIMIT ?",
+            (count,),
+        ).fetchall()
+        return [Talk._make((*row[:-1], json.loads(row[-1]))) for row in reversed(rows)]
+
+    def judge(self, at: int, one: Verdict) -> None:
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO judged (playlist, before, recording, kind, why, verdict, "
+                "note, judged_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (*one, at),
+            )
+
+    def verdicts(self) -> dict[tuple[str, str], Verdict]:
+        """The last word on each passage, by the recordings before and after."""
+        rows = self.conn.execute(
+            "SELECT playlist, before, recording, kind, why, verdict, note "
+            "FROM judged WHERE recording != '' ORDER BY id"
+        )
+        last = {(one.before, one.recording): one for one in map(Verdict._make, rows)}
+        return {passage: one for passage, one in last.items() if one.verdict != "none"}
+
+    def judged(self, playlist: str) -> list[Verdict]:
+        """What was thought of a whole playlist."""
+        rows = self.conn.execute(
+            "SELECT playlist, before, recording, kind, why, verdict, note "
+            "FROM judged WHERE recording = '' AND playlist = ? ORDER BY id",
+            (playlist,),
+        )
+        return list(map(Verdict._make, rows))
+
+    def changed(self, at: int, playlist: str, uris: Iterable[str]) -> None:
+        """Keep the order a playlist had before a change."""
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO revisions (changed_at, playlist, uris) VALUES (?, ?, ?)",
+                (at, playlist, json.dumps(list(uris))),
+            )
+
+    def before(self, playlist: str) -> list[str] | None:
+        """The order before the last change."""
+        row = self.conn.execute(
+            "SELECT uris FROM revisions WHERE playlist = ? ORDER BY id DESC LIMIT 1",
+            (playlist,),
+        ).fetchone()
+        return json.loads(row[0]) if row else None
+
     def spent(self, since: int) -> float:
         """What the host cost, in dollars."""
         return self.conn.execute(
@@ -213,6 +345,14 @@ class RadioStore:
             "SELECT text FROM said WHERE text != '' ORDER BY id DESC LIMIT ?", (count,)
         )
         return [text for (text,) in rows]
+
+    def reason(self, recording: str) -> tuple[str, str]:
+        """The kind and words of the last link that gave a recording."""
+        row = self.conn.execute(
+            "SELECT kind, why FROM offered WHERE recording = ? ORDER BY id DESC LIMIT 1",
+            (recording,),
+        ).fetchone()
+        return row or ("", "")
 
     def given(self, recording: str) -> tuple[str, str] | None:
         """The artist and title of a recording played or put in a playlist before."""

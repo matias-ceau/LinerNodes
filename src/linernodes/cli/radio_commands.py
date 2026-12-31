@@ -10,7 +10,7 @@ import re
 import signal
 import sqlite3
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing, contextmanager, nullcontext, suppress
 from pathlib import Path
@@ -32,6 +32,7 @@ from ..radio.chooser import Choice, Chooser, NothingToPlay
 from ..radio.host import (
     HostError,
     by_agy,
+    gaps,
     material,
     places,
     record,
@@ -46,7 +47,7 @@ from ..radio.openrouter import OpenRouter, OpenRouterError, find_key
 from ..radio.player import Radio, connect
 from ..radio.playlist import Spoken, check_owned, write_playlist
 from ..radio.shelf import Shelf, Track
-from ..radio.spotify import NAME, Spotify
+from ..radio.spotify import NAME, Found, Spotify
 from ..radio.spotify_shelf import SpotifyShelf
 from ..radio.store import Advice, Opinion, RadioStore
 from ..radio.taste import Taste, kind_of, votes
@@ -442,6 +443,50 @@ def _print_said(said: list[dict[str, str]], as_json: bool) -> None:
         click.echo(f"Before {one['before']}: {one['text']}\n")
 
 
+class Purse:
+    """What the host may cost, and who writes: the subscription first, else what is paid."""
+
+    def __init__(self, store: RadioStore, config: ConfigManager, playlist: str) -> None:
+        self.store, self.config, self.playlist = store, config, playlist
+        self.month = float(config.get("host", "month", 2.0))
+        year, month = time.localtime()[:2]
+        self.first = int(time.mktime((year, month, 1, 0, 0, 0, 0, 0, -1)))
+        self.paid: OpenRouter | None = None
+
+    def spent(self) -> float:
+        return self.store.spent(self.first)
+
+    def check(self) -> None:
+        spent = self.spent()
+        if spent >= self.month:
+            raise HostError(f"{spent:.2f} dollars this month, {self.month:.2f} allowed")
+
+    def open(self) -> OpenRouter:
+        if self.paid is None:
+            file = self.config.get("host", "key_file")
+            paid = OpenRouter(find_key(Path(file) if file else None))
+            self.check()
+            reserve = float(self.config.get("host", "reserve", 3.0))
+            if paid.left() < reserve:
+                raise HostError(
+                    f"less than {reserve:.2f} dollars are left on OpenRouter"
+                )
+            self.paid = paid
+        return self.paid
+
+    def write(self, prompt: str) -> str:
+        try:
+            return by_agy(self.config.get("host", "agy", "gemini-4-neon-low"))(prompt)
+        except HostError as error:
+            click.echo(f"{error}: writing with OpenRouter", err=True)
+        paid = self.open()
+        self.check()
+        model = self.config.get("host", "writer", "google/gemini-3.8-flash")
+        text, cost = paid.write(model, prompt)
+        self.store.spoke(int(time.time()), self.playlist, "", "", cost)
+        return text
+
+
 def _present(
     shelf: Shelf,
     choices: list[Choice],
@@ -450,6 +495,8 @@ def _present(
     playlist: str,
     every: int,
     stories_first: bool = False,  # to speak where there is the most to tell
+    beside: Collection[int]
+    | None = None,  # speak only where they are missed around these
 ) -> tuple[dict[int, Spoken], list[dict[str, str]]]:
     """What the host says, by the number of the track it comes before.
 
@@ -459,32 +506,9 @@ def _present(
     spoken: dict[int, Spoken] = {}
     said: list[dict[str, str]] = []
     try:
-        month = float(config.get("host", "month", 2.0))
-        reserve = float(config.get("host", "reserve", 3.0))
-        file = config.get("host", "key_file")
-        paid = OpenRouter(find_key(Path(file) if file else None))
-        first = int(time.mktime((*time.localtime(now)[:2], 1, 0, 0, 0, 0, 0, -1)))
-
-        def check() -> None:
-            spent = store.spent(first)
-            if spent >= month:
-                raise HostError(f"{spent:.2f} dollars this month, {month:.2f} allowed")
-
-        check()
-        if paid.left() < reserve:
-            raise HostError(f"less than {reserve:.2f} dollars are left on OpenRouter")
-
-        def writer(prompt: str) -> str:
-            try:
-                return by_agy(config.get("host", "agy", "gemini-4-neon-low"))(prompt)
-            except HostError as error:
-                click.echo(f"{error}: writing with OpenRouter", err=True)
-            check()
-            model = config.get("host", "writer", "google/gemini-3.8-flash")
-            text, cost = paid.write(model, prompt)
-            store.spoke(now, playlist, "", "", cost)
-            return text
-
+        purse = Purse(store, config, playlist)
+        paid = purse.open()
+        writer, check = purse.write, purse.check
         where = places(choices, every)
         some = choices if stories_first else [choices[n] for n in where]
         _ask_stories(shelf, some, config)
@@ -493,8 +517,12 @@ def _present(
             def story(mbid: str) -> str:
                 return stories.text(lookups, mbid)
 
-            if stories_first:
+            if beside is not None:
+                where = gaps(choices, beside, every, told(shelf, story))
+            elif stories_first:
                 where = places(choices, every, told(shelf, story))
+            if not where:
+                return spoken, said
             given = material(shelf, choices, where, story)
         advice = [a.name for a in store.advice(now) if a.kind == "host"]
         pieces = write(
@@ -510,7 +538,7 @@ def _present(
             while pieces:
                 check()
                 # One at a time near the limit of the month, to stop right at it.
-                far = store.spent(first) + AT_ONCE * DEAREST < month
+                far = purse.spent() + AT_ONCE * DEAREST < purse.month
                 some, pieces = (
                     pieces[: AT_ONCE if far else 1],
                     pieces[AT_ONCE if far else 1 :],
@@ -538,6 +566,11 @@ def _present(
     except (HostError, OpenRouterError, ServiceError) as error:
         click.echo(f"The host is cut short: {error}", err=True)
     return spoken, said
+
+
+def _stories_of(shelf: Shelf, choices: list[Choice]) -> list[list[str]]:
+    """What each track has its articles under, to answer about it later."""
+    return [sorted(subjects(shelf, [choice])) for choice in choices]
 
 
 def _ask_stories(shelf: Shelf, choices: list[Choice], config: ConfigManager) -> None:
@@ -637,7 +670,8 @@ def radio_spotify(
             )
             texts = dict(zip(pieces, (one["text"] for one in said), strict=True))
             now = int(time.time())
-            live.save(folder, choices, pieces, texts, now, address, NAME)
+            about = _stories_of(shelf, choices)
+            live.save(folder, choices, pieces, texts, now, address, NAME, about)
             _print_said(said, as_json)
             last = f"{len(choices)} tracks: {address}"
             _print(shelf, choices, as_json, last, playlist=address, host=said)
@@ -867,6 +901,19 @@ def radio_taste(as_json: bool) -> None:
         click.echo("Nothing yet: linernodes radio like, ban or advise")
 
 
+def _picked(found: list[Found]) -> tuple[Shelf, list[Choice]]:
+    """The tracks of a playlist, with what is known of them."""
+    config = ConfigManager()
+    contact = config.get("services", "contact") or config.get("listenbrainz", "contact")
+    with (
+        LookupStore() as lookups,
+        closing(PoliteClient(wikidata.HOST, contact)) as client,
+    ):
+        known = picked.identify(lookups, found, client)
+    shelf = _spotify_shelf(24 * 60, made=picked.PickedShelf)
+    return shelf, picked.choices(shelf, found, known)
+
+
 @radio.command("present")
 @click.argument("playlist")
 @click.option(
@@ -893,17 +940,7 @@ def radio_present(playlist: str, every: int, stop: bool, as_json: bool) -> None:
             return
         if not found:
             raise click.ClickException("This playlist holds no track.")
-        config = ConfigManager()
-        contact = config.get("services", "contact") or config.get(
-            "listenbrainz", "contact"
-        )
-        with (
-            LookupStore() as lookups,
-            closing(PoliteClient(wikidata.HOST, contact)) as client,
-        ):
-            known = picked.identify(lookups, found, client)
-        shelf = _spotify_shelf(24 * 60, made=picked.PickedShelf)
-        choices = picked.choices(shelf, found, known)
+        shelf, choices = _picked(found)
         with RadioStore() as store:
             pieces, said = _present(
                 shelf, choices, store, folder / "voices", name, every, True
@@ -912,7 +949,8 @@ def radio_present(playlist: str, every: int, stop: bool, as_json: bool) -> None:
                 raise click.ClickException("The host said nothing: nothing changed.")
             _remember(store, choices)
         texts = dict(zip(pieces, (one["text"] for one in said), strict=True))
-        live.save(folder, choices, pieces, texts, now, address, name)
+        about = _stories_of(shelf, choices)
+        live.save(folder, choices, pieces, texts, now, address, name, about)
         _print_said(said, as_json)
         last = f"{len(said)} pieces for {len(choices)} tracks: {address}"
         _print(shelf, choices, as_json, last, playlist=address, host=said)
@@ -953,10 +991,14 @@ def radio_serve(port: int) -> None:
     def tell(line: str) -> None:
         print(f"phone {line}", flush=True)
 
+    from .radio_talk import Desk  # which is made of the commands of this file
+
+    desk, folder = Desk(), live.default_folder()
     with (
         _clear_errors(),
-        live.server(live.default_folder(), port, say, tell, local, heard) as server,
+        live.server(folder, port, say, tell, local, heard) as server,
     ):
+        server.talk, server.talks = desk.talk, desk.talks
         click.echo(f"http://127.0.0.1:{port}")
         with suppress(KeyboardInterrupt):
             server.serve_forever()

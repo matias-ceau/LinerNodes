@@ -202,6 +202,55 @@ class Spotify:
             self._call(method, items, {"uris": uris[start : start + AT_ONCE]})
         return f"https://open.spotify.com/playlist/{playlist}"
 
+    def create(self, name: str, uris: list[str]) -> str:
+        """Make a playlist beside the others, and return its address."""
+        wanted = {"name": name, "description": "Asked of LinerNodes.", "public": False}
+        playlist = self._call("POST", "/me/playlists", wanted)["id"]
+        for start in range(0, len(uris), AT_ONCE):
+            some = {"uris": uris[start : start + AT_ONCE]}
+            self._call("POST", f"/playlists/{playlist}/items", some)
+        return f"https://open.spotify.com/playlist/{playlist}"
+
+    def change(self, address: str, wanted: list[str]) -> None:
+        """Bring a playlist to these tracks, touching only those that differ."""
+        items = f"/playlists/{address.rpartition('/')[2]}/items"
+        now, offset = [], 0
+        while True:
+            page = self._call("GET", f"{items}?limit=50&offset={offset}")
+            for item in page.get("items") or ():
+                one = item.get("item") or item.get("track") or {}
+                if one.get("type") != "track" or not one.get("id"):
+                    raise SpotifyError(
+                        "this playlist holds something else than tracks of Spotify: "
+                        "it can only be changed in its app"
+                    )
+                now.append(one["uri"])
+            if not page.get("next"):
+                break
+            offset += 50
+        gone = sorted(set(now) - set(wanted))
+        for start in range(0, len(gone), AT_ONCE):
+            some = [{"uri": uri} for uri in gone[start : start + AT_ONCE]]
+            self._call("DELETE", items, {"items": some})
+        for method, body in steps([uri for uri in now if uri in set(wanted)], wanted):
+            self._call(method, items, body)
+
+    def playing(self) -> tuple[str, str] | None:
+        """The track that plays, and the address of its playlist if it has one."""
+        said = self._call("GET", "/me/player/currently-playing")
+        track = (said.get("item") or {}).get("uri")
+        if not track or not said.get("is_playing"):
+            return None
+        kind, _, one = ((said.get("context") or {}).get("uri") or "").rpartition(":")
+        home = f"https://open.spotify.com/playlist/{one}"
+        return track, home if kind == "spotify:playlist" else ""
+
+    def queue(self, uri: str) -> None:
+        self._call("POST", f"/me/player/queue?{urlencode({'uri': uri})}")
+
+    def skip(self) -> None:
+        self._call("POST", "/me/player/next")
+
     def playlist(self, place: str) -> tuple[str, str, list[Found]]:
         """The name, address and tracks of a playlist, from its link."""
         asked = _PLAYLIST.fullmatch(place.strip())
@@ -228,6 +277,34 @@ class Spotify:
         2026-12-30, at the creation as with a later change. Only its app is sure to.
         """
         return self._call("GET", f"/playlists/{self.kept['playlist']}")["public"]
+
+
+def steps(now: list[str], wanted: list[str]) -> list[tuple[str, dict[str, Any]]]:
+    """The requests that bring a playlist from one order to another."""
+    now, made = list(now), []
+    for place, uri in enumerate(wanted):
+        if place < len(now) and now[place] == uri:
+            continue
+        if place + 1 < len(now) and now[place + 1] == uri and now[place] in wanted:
+            # One track goes further: not each of the others one step up.
+            to = min(wanted.index(now[place]) + 1, len(now))
+            if to > place + 1:
+                made.append(("PUT", _move(place, to)))
+                now.insert(to - 1, now.pop(place))
+        if now[place : place + 1] == [uri]:
+            continue
+        if uri in now[place:]:
+            old = now.index(uri, place)
+            made.append(("PUT", _move(old, place)))
+            now.insert(place, now.pop(old))
+        else:
+            made.append(("POST", {"uris": [uri], "position": place}))
+            now.insert(place, uri)
+    return made
+
+
+def _move(old: int, before: int) -> dict[str, int]:
+    return {"range_start": old, "insert_before": before, "range_length": 1}
 
 
 def _found(item: dict[str, Any]) -> Found:

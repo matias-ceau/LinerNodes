@@ -41,6 +41,14 @@ class Choice:
     surprise: bool = False  # chosen without the tastes
 
 
+def trust(judged: Iterable[tuple[str, str]]) -> dict[str, float]:
+    """How much more a kind of link is followed, from its verdicts: from half to twice."""
+    votes_: dict[str, int] = defaultdict(int)
+    for kind, verdict in judged:
+        votes_[kind] += 1 if verdict == "good" else -1
+    return {kind: 2 ** (n / (abs(n) + 3)) for kind, n in votes_.items()}
+
+
 class NothingToPlay(RuntimeError):
     """No track is left that the options allow."""
 
@@ -75,6 +83,8 @@ class Chooser:
         self._skips: dict[str, int] = {}
         self._recent: set[str] = set()
         self.taste = Taste(shelf)
+        self._refused: set[tuple[str, str]] = set()  # passages judged bad
+        self._trust: dict[str, float] = {}
         self._surprising = False
 
     def first(self, tracks: list[Track] | None = None) -> Choice:
@@ -150,13 +160,19 @@ class Chooser:
         kinds: dict[str, list[tuple[Link, list[Track]]]] = defaultdict(list)
         for link in links:
             open_ = self._open(link.tracks, again=again, fresh=fresh)
-            tracks = [t for t in open_ if wanted(t)]
+            tracks = [
+                t
+                for t in open_
+                if wanted(t) and (before.recording, t.recording) not in self._refused
+            ]
             if tracks:
                 kinds[link.kind].append((link, tracks))
         if not kinds:
             return None
         names = sorted(kinds)
-        kind = self.rng.choices(names, [WEIGHTS[k] for k in names])[0]
+        kind = self.rng.choices(
+            names, [WEIGHTS[k] * self._trust.get(k, 1.0) for k in names]
+        )[0]
         ways = kinds[kind]
         weights = [
             way.weight * fmean(self._liking(t) for t in open_) for way, open_ in ways
@@ -243,5 +259,8 @@ class Chooser:
             self.store.advice(self.clock()),
             votes(self._opinions, self._skips, self.liked, self.banned),
         )
+        verdicts = self.store.verdicts()
+        self._refused = {p for p, one in verdicts.items() if one.verdict == "bad"}
+        self._trust = trust((v.kind, v.verdict) for v in verdicts.values())
         since = self.clock() - AGAIN_AFTER
         self._recent = {r for r, at in self.store.last_given().items() if at > since}

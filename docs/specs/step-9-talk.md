@@ -1,0 +1,38 @@
+# SPEC: Step 9, talk to the radio
+
+Status: in progress, 2026-12-31.
+
+## Why
+
+The owner could like, ban and advise, and the next playlist would change. They want to steer the playlist that plays, question why it is made so, agree with it or take it apart, and ask for something precise: in the app, or through an agent (Hermes).
+
+## What it does
+
+- `linernodes radio talk "TEXT"`: say anything about a playlist on Spotify. The radio answers from what it knows, and does what is asked. The app of the phone has the same, in a screen and in the notification.
+- `linernodes radio show [LINK] --json`: the playlist as it is, numbered, with why each track follows the one before and what the host says of it, and the track that plays.
+- `linernodes radio do ACTIONS`: the same actions as JSON, without any AI between, for an agent that already understood.
+
+| Action | What it does |
+| --- | --- |
+| `remove`, `move`, `add`, `order` | change the playlist on Spotify |
+| `like`, `ban` | the opinion of a track; `ban` also takes it off |
+| `judge` | `good` or `bad`, about the passage from one track to the next, or the whole playlist |
+| `advise`, `host` | the lasting advice, as `radio advise` |
+| `queue` | play a track right after this one, without changing the playlist |
+| `make` | make the radio's own playlist again, from an artist, a genre, a mood |
+| `create` | a new playlist with the tracks named, presented by the host |
+| `undo` | put back the playlist as it was before the last change |
+
+## Design
+
+- **The AI only chooses among the actions.** What it answers is checked: a track number that does not exist, or an unknown action, is refused and said so. A track to add must be found on Spotify.
+- **Facts come from the data.** Links, credits, listens and articles are given to it. It says when it does not know. Ideas of tracks may be its own.
+- **Every change can be undone**: the order before each change is kept in `radio.db`.
+- **A changed playlist keeps its dates**: tracks are taken off, put in and moved one by one, never all written again. A playlist that holds podcasts or files is left alone, as their places cannot be told.
+- **The host follows.** What they say names the track before: where the order changed, the old piece is dropped at once and a new one is made in the background, under the limit of the month. Changes made by hand in Spotify are followed at the next word.
+- **A verdict teaches.** A passage judged bad is never made again, and its reason is not told. The kinds of links judged good come more often, the others less, between half and twice.
+- What was asked, answered, judged and changed is never deleted.
+
+## Not done
+
+- The radios of the owner's own files take opinions, advice and questions, but their list is not changed in place.

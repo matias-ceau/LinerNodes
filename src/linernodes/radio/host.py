@@ -7,7 +7,7 @@ import json
 import re
 import subprocess
 import tempfile
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -50,6 +50,31 @@ def places(
             break
         ideal = found[-1] + every
         found.append(max(some, key=lambda n: (worth(choices[n]), -abs(n - ideal))))
+    return found
+
+
+def gaps(
+    choices: Sequence[Choice],
+    spoken: Collection[int],
+    every: int,
+    worth: Callable[[Choice], int],
+) -> list[int]:
+    """Where the host is missed, once a playlist changed around what they say already."""
+    found, last = [], None
+    for place in range(len(choices)):
+        if place in spoken:
+            last = place
+        elif last is None:
+            found.append(place)
+            last = place
+        elif place >= last + every:
+            near = [n for n in (place, place + 1, place + 2) if n < len(choices)]
+            if any(n in spoken for n in near):
+                continue
+            some = [n for n in near[:2] if not _goes_on(choices, n)]
+            if some:
+                last = max(some, key=lambda n: (worth(choices[n]), -n))
+                found.append(last)
     return found
 
 

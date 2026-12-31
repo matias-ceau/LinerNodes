@@ -1,0 +1,673 @@
+"""Talk to the radio: change the playlist that plays, question it, ask for something."""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import sys
+import time
+from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager, redirect_stdout, suppress
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+import click
+
+from ..config.config_manager import ConfigManager
+from ..knowledge_graph.lookups import LookupStore, default_lookups_path
+from ..radio import live, stories
+from ..radio.host import HostError
+from ..radio.openrouter import OpenRouterError
+from ..radio.playlist import Spoken
+from ..radio.spotify import Found, Spotify, SpotifyError
+from ..radio.store import Advice, RadioStore, Verdict
+from ..radio.talk import (
+    LAST,
+    Action,
+    Answer,
+    TalkError,
+    checked,
+    edited,
+    prompt,
+    understood,
+)
+from ..text import normalize_name
+from . import radio_commands
+from .radio_commands import Purse, _clear_errors, _json, _stories_of, radio
+
+EVERY = 4  # tracks between two words of the host, where a playlist changed
+TOLD = 20_000  # characters of the articles given to answer
+LOST = 900  # seconds after which a talk without an answer will have none
+CHANGES = ("remove", "ban", "move", "add", "order", "undo")
+Later = Callable[[], list[str]]  # what takes minutes, and the lines that tell it
+
+
+@dataclass
+class Place:
+    """A playlist as it is on Spotify, with what the program says of it."""
+
+    name: str
+    address: str
+    found: list[Found]
+    tracks: list[dict[str, Any]]  # of the program, in the order of `found`
+    now: int | None  # the number of the track that plays, from 1
+    hosted: bool
+    followed: bool  # the program knows it as it is
+
+    @property
+    def uris(self) -> list[str]:
+        return [one.uri for one in self.found]
+
+    def pair(self, number: int) -> tuple[str, str]:
+        """The recordings of a passage, by the number of its second track."""
+        before = self.tracks[number - 2]["id"] if number > 1 else ""
+        return before, self.tracks[number - 1]["id"]
+
+
+def look(spotify: Spotify, store: RadioStore, link: str = "", uri: str = "") -> Place:
+    """The playlist asked for, else the one that plays, else the last one presented."""
+    program = live.read(live.default_folder())
+    hosted = [one["address"] for one in program["playlists"] if one["address"]]
+    playing = None
+    with suppress(SpotifyError):  # an access given before it could be asked
+        playing = spotify.playing()
+    if not link:
+        heard, home = playing or ("", "")
+        of = {t["uri"]: t.get("playlist") for t in reversed(program["tracks"])}
+        link = home if home in hosted else of.get(uri or heard) or ""
+        if not link and not hosted:
+            raise TalkError(
+                "no playlist is known: give its link, or `linernodes radio spotify`"
+            )
+        link = link or hosted[0]
+    name, address, found = spotify.playlist(link)
+    return _placed(spotify, store, name, address, found, playing)
+
+
+def _placed(
+    spotify: Spotify,
+    store: RadioStore,
+    name: str,
+    address: str,
+    found: list[Found],
+    playing: tuple[str, str] | None,
+) -> Place:
+    known = {
+        (t["uri"], t["after"]): t
+        for t in live.read(live.default_folder())["tracks"]
+        if t.get("playlist") == address
+    }
+    alone = {uri: t for (uri, _), t in reversed(known.items())}
+    tracks, before = [], None
+    for one in found:
+        same = known.get((one.uri, before))
+        track = dict(same or {"id": alone.get(one.uri, {}).get("id", one.uri)})
+        if same and "why" not in same:  # a program of before
+            track["kind"], track["why"] = store.reason(same["id"])
+        tracks.append(track)
+        before = one.uri
+    uris = [one.uri for one in found]
+    now = None
+    if playing and playing[1] in ("", address) and playing[0] in uris:
+        now = uris.index(playing[0]) + 1
+    order = [t["uri"] for t in known.values()]
+    return Place(name, address, found, tracks, now, bool(known), order == uris)
+
+
+def follow(place: Place, store: RadioStore) -> Later | None:
+    """Bring the program to the playlist as it is. What is said wrongly now is dropped.
+
+    Returns what makes the missing voices, if the host presents this playlist.
+    """
+    folder, now = live.default_folder(), int(time.time())
+    shelf, choices = radio_commands._picked(place.found)
+    verdicts, kept = store.verdicts(), live.said_before(folder)
+    pieces: dict[int, Spoken] = {}
+    texts: dict[int, str] = {}
+    before = ""
+    for number, choice in enumerate(choices):
+        was = place.tracks[number]
+        why, recording = was.get("why") or "", choice.track.recording
+        judged = verdicts.get((before, recording))
+        refused = judged is not None and judged.verdict == "bad"
+        # Refused after it was said: what was said may lean on it.
+        voice, text = was.get("voice"), was.get("text") or ""
+        if refused and why:
+            voice = None
+        elif not voice and not refused:
+            uri = choice.track.uri
+            last = choices[number - 1].track.uri if number else ""
+            voice, text = kept.get((uri, last), (None, ""))
+        if voice:
+            pieces[number], texts[number] = Spoken(f"voices/{voice}", "", 0), text
+        if refused:
+            choices[number] = replace(choice, kind="", why="")
+        elif why:
+            choices[number] = replace(choice, kind=was.get("kind") or "", why=why)
+        before = recording
+    speaks = any(
+        t.get("voice")
+        for t in live.read(folder)["tracks"]
+        if t.get("playlist") == place.address
+    )
+    about = _stories_of(shelf, choices)
+    live.save(folder, choices, pieces, texts, now, place.address, place.name, about)
+    if not speaks:
+        return None
+
+    def later() -> list[str]:
+        with RadioStore() as own:  # another thread may do it
+            made, said = radio_commands._present(
+                shelf, choices, own, folder / "voices", place.name, EVERY, beside=pieces
+            )
+        voices = {
+            (
+                choices[n].track.uri,
+                choices[n - 1].track.uri if n else None,
+            ): (Path(piece.file).name, one["text"])
+            for (n, piece), one in zip(made.items(), said, strict=True)
+        }
+        if voices:
+            live.add_voices(folder, place.address, voices, int(time.time()))
+        return []
+
+    return later
+
+
+def find(spotify: Spotify, artist: str, title: str) -> Found | None:
+    """A track by its names, never one of somebody else."""
+    who, what = normalize_name(artist), normalize_name(title)
+    near = []
+    for one in spotify.search(artist, title):
+        names = [normalize_name(name) for _, name in one.artists]
+        same = normalize_name(one.title)
+        if not any(who == n or who in n.split(" & ") for n in names):
+            continue
+        if same == what:
+            return one
+        if same.startswith(what) or what.startswith(same):
+            near.append(one)
+    return near[0] if near else None
+
+
+@contextmanager
+def _in_turn() -> Iterator[None]:
+    """One talk at a time, from the app as from a command."""
+    folder = live.default_folder()
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / ".talk").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def facts(place: Place, store: RadioStore) -> list[dict[str, Any]]:
+    """Each track, why it is there and what is said of it."""
+    verdicts, opinions = store.verdicts(), store.opinions()
+    made = []
+    for number, (one, track) in enumerate(
+        zip(place.found, place.tracks, strict=True), 1
+    ):
+        judged = verdicts.get(place.pair(number))
+        made.append(
+            {
+                "number": number,
+                "id": track["id"],
+                "uri": one.uri,
+                "title": one.title,
+                "artist": ", ".join(name for _, name in one.artists),
+                "album": one.album,
+                "year": one.year,
+                "why": track.get("why") or "",
+                "host_says": track.get("text") or "",
+                "verdict": judged.verdict if judged else None,
+                "opinion": opinions.get(track["id"]),
+            }
+        )
+    return made
+
+
+def _told(place: Place, about: int | None, asked: str) -> dict[str, str]:
+    """The articles of the track they speak of, and of those they name."""
+    path = default_lookups_path()
+    if not path.exists():
+        return {}
+    said = f" {normalize_name(asked)} "
+    wanted = [about] if about else []
+    for number, one in enumerate(place.found, 1):
+        names = [one.title.partition(" - ")[0], *(name for _, name in one.artists)]
+        if number != about and any(f" {normalize_name(n)} " in said for n in names):
+            wanted.append(number)
+    found: dict[str, str] = {}
+    seen: set[str] = set()
+    with LookupStore(path, create=False) as lookups:
+        for number in wanted[:4]:
+            for key in place.tracks[number - 1].get("about") or ():
+                text = "" if key in seen else stories.text(lookups, key)
+                seen.add(key)
+                if text:
+                    title = place.found[number - 1].title
+                    share = TOLD // (3 * min(len(wanted), 4))
+                    found[f"{title} ({len(found) + 1})"] = text[:share]
+    return found
+
+
+def discuss(
+    store: RadioStore,
+    asked: str,
+    link: str = "",
+    uri: str = "",
+    actions: list[Any] | None = None,
+) -> tuple[Place, Answer, list[str], list[Later]]:
+    """Answer, do what is quick, and return what remains to do."""
+    spotify, config = Spotify(), ConfigManager()
+    with _in_turn():
+        place, later = look(spotify, store, link, uri), None
+        if place.hosted and not place.followed:  # it was changed by hand
+            later = follow(place, store)
+            place = _again(spotify, store, place)
+        about = place.uris.index(uri) + 1 if uri in place.uris else place.now
+        count = len(place.found)
+        if actions is not None:
+            answer = Answer("", [checked(one, count) for one in actions])
+        else:
+            shown = ("id", "uri")
+            tracks = [
+                {k: v for k, v in one.items() if v and k not in shown}
+                for one in facts(place, store)
+            ]
+            now = int(time.time())
+            answer = understood(
+                Purse(store, config, place.name).write(
+                    prompt(
+                        asked,
+                        config.get("host", "language", "French"),
+                        place.name,
+                        tracks,
+                        place.now,
+                        about,
+                        articles=_told(place, about, asked),
+                        their_tastes=[a._asdict() for a in store.advice(now)],
+                        what_they_thought_of_the_whole=[
+                            {"verdict": v.verdict, "note": v.note}
+                            for v in store.judged(place.address)
+                        ],
+                        said_before=[
+                            {"they": t.asked, "you": t.answer, "done": t.done}
+                            for t in store.talks(LAST + 1)
+                            if t.answer or t.done
+                        ],
+                    )
+                ),
+                count,
+            )
+        done, new = _do(spotify, store, place, answer.actions)
+        if new is not None:
+            later = new
+        elif later is None and place.hosted and _missing(place):
+            later = follow(place, store)
+    slow = [later] if later else []
+    slow += [
+        lambda one=one: _long(spotify, one)
+        for one in answer.actions
+        if one["do"] in ("make", "create")
+    ]
+    done += [f"Non compris : {one}" for one in answer.refused]
+    return place, answer, done, slow
+
+
+def _missing(place: Place) -> bool:
+    """Whether the program was written before it told the reasons."""
+    return any("about" not in track for track in place.tracks)
+
+
+def _again(spotify: Spotify, store: RadioStore, place: Place) -> Place:
+    playing = (place.uris[place.now - 1], "") if place.now else None
+    return _placed(spotify, store, place.name, place.address, place.found, playing)
+
+
+def _do(
+    spotify: Spotify, store: RadioStore, place: Place, actions: list[Action]
+) -> tuple[list[str], Later | None]:
+    """Do what is quick. Return a line for each, and how to make the voices missed."""
+    now, done = int(time.time()), []
+    judged = False
+    for one in actions:
+        number = one.get("track")
+        what = place.found[number - 1] if number else None
+        title = f"« {what.title} »" if what else ""
+        match one["do"]:
+            case "like" | "ban" as opinion if what and number:
+                track = place.tracks[number - 1]["id"]
+                store.say(now, track, what.artists[0][1], what.title, opinion)
+                done.append(
+                    f"{'Aimé' if opinion == 'like' else 'Plus jamais'} : {title}"
+                )
+            case "judge":
+                pair = place.pair(number) if number else ("", "")
+                track = place.tracks[number - 1] if number else {}
+                why = (track.get("kind") or "", track.get("why") or "")
+                said = (one["verdict"], one["note"])
+                store.judge(now, Verdict(place.address, *pair, *why, *said))
+                judged = judged or bool(number and one["verdict"] != "good")
+                subject = f"le passage vers {title}" if number else "l'ensemble"
+                fair = {"good": "est validé", "bad": "est rejeté"}
+                said_ = fair.get(one["verdict"], "n'est plus jugé")
+                done.append(f"Noté, {subject} {said_}")
+            case "advise":
+                until = now + one["days"] * 86_400 if one["days"] else None
+                store.advise(Advice(one["kind"], one["name"], one["says"], until, now))
+                word = {"more": "Plus de", "less": "Moins de", "never": "Plus jamais"}
+                during = f" pendant {one['days']} jours" if one["days"] else ""
+                done.append(f"{word[one['says']]} : {one['name']}{during}")
+            case "host":
+                store.advise(Advice("host", one["text"], "so", None, now))
+                done.append(f"Consigne pour l'animateur : {one['text']}")
+            case "queue":
+                same = find(spotify, one["artist"], one["title"])
+                if same is None:
+                    done.append(f"Introuvable : {one['title']}, {one['artist']}")
+                    continue
+                try:
+                    spotify.queue(same.uri)
+                    done.append(f"Juste après : « {same.title} »")
+                except SpotifyError as error:
+                    done.append(f"Pas mis à la suite, « {same.title} » : {error}")
+    changes = [one for one in actions if one["do"] in CHANGES]
+    if changes:
+        told = _change(spotify, store, place, changes)
+        done += told
+        if told and place.hosted:
+            return done, follow(_again(spotify, store, place), store)
+    if judged and place.hosted:
+        return done, follow(place, store)
+    return done, None
+
+
+def _change(
+    spotify: Spotify, store: RadioStore, place: Place, changes: list[Action]
+) -> list[str]:
+    """Change the playlist on Spotify, and `place` with it."""
+    old, done = place.uris, []
+    names = {one.uri: one.title for one in place.found}
+
+    def search(artist: str, title: str) -> str | None:
+        same = find(spotify, artist, title)
+        if same is None:
+            done.append(f"Introuvable : {title}, {artist}")
+            return None
+        names[same.uri] = same.title
+        if same.uri in old:
+            done.append(f"Déjà là : « {same.title} »")
+        return same.uri
+
+    undone = any(one["do"] == "undo" for one in changes)
+    if undone:
+        wanted = store.before(place.address)
+        if wanted is None:
+            return ["Rien à annuler dans cette playlist"]
+    else:
+        wanted = edited(old, changes, search)
+    if not wanted:
+        return [*done, "La playlist serait vide : rien n'est changé"]
+    if wanted == old:
+        return done
+    playing = place.uris[place.now - 1] if place.now else ""
+    store.changed(int(time.time()), place.address, old)
+    try:
+        spotify.change(place.address, wanted)
+    finally:  # what Spotify holds now, even when it stopped in the middle
+        place.name, _, place.found = spotify.playlist(place.address)
+    now = set(place.uris)
+    if undone:
+        done.append("Playlist remise comme avant")
+    else:
+        done += [f"Retiré : « {names[u]} »" for u in old if u not in now]
+        done += [
+            f"Ajouté : « {names.get(u, u)} »" for u in place.uris if u not in set(old)
+        ]
+        if any(one["do"] in ("move", "order") for one in changes):
+            done.append("Ordre changé")
+    place.now = place.uris.index(playing) + 1 if playing in now else None
+    if playing and playing not in now:
+        with suppress(SpotifyError):
+            spotify.skip()
+    return done
+
+
+def _long(spotify: Spotify, one: Action) -> list[str]:
+    """What takes some minutes: another playlist, and its host."""
+    if one["do"] == "make":
+        discover = 25 if one["discover"] is None else one["discover"]
+        _run(
+            radio_commands.radio_spotify,
+            tracks=one["tracks"],
+            discover=discover,
+            new=False,
+            host=True,
+            every=EVERY,
+            start=one["from"],
+            genre=one["genre"],
+            mood=one["mood"],
+            explore=40,
+            surprise=20,
+            longest=15,
+            seed=None,
+        )
+        return ["La radio est refaite, avec son animateur"]
+    uris, missing = [], []
+    for track in one["tracks"]:
+        same = find(spotify, track["artist"], track["title"])
+        if same is None:
+            missing.append(f"Introuvable : {track['title']}, {track['artist']}")
+        elif same.uri not in uris:
+            uris.append(same.uri)
+    if not uris:
+        raise TalkError("aucun de ces titres n'est sur Spotify")
+    address = spotify.create(one["name"], uris)
+    made = [f"Playlist créée, « {one['name']} », {len(uris)} titres : {address}"]
+    try:
+        _run(radio_commands.radio_present, playlist=address, every=3, stop=False)
+    except click.ClickException as error:
+        made.append(f"Sans animateur : {error.message}")
+    return made + missing
+
+
+def _run(command: click.Command, **options: Any) -> None:
+    assert command.callback is not None
+    # What it prints on the way is not the answer of this one.
+    with redirect_stdout(sys.stderr):
+        command.callback(as_json=False, **options)
+
+
+ERRORS = (TalkError, SpotifyError, HostError, OpenRouterError)
+
+
+def hold(
+    number: int, asked: str, link: str, uri: str, actions: list[Any] | None
+) -> list[Later]:
+    """Answer a talk of the store, and return what remains to do."""
+    with RadioStore() as store:
+        try:
+            place, answer, done, slow = discuss(store, asked, link, uri, actions)
+        except Exception as error:  # the app waits for an answer, whatever happened
+            store.answer(number, "failed", "", [_plain(error)], link)
+            if not isinstance(error, (*ERRORS, click.ClickException)):
+                raise
+            return []
+        long = any(one["do"] in ("make", "create") for one in answer.actions)
+        state = "working" if long else "done"
+        store.answer(number, state, answer.text, done, place.address)
+    if not long:
+        return slow
+
+    def finish() -> list[str]:
+        lines, state = list(done), "done"
+        try:
+            for one in slow:
+                lines += one()
+        except Exception as error:
+            lines, state = [*lines, _plain(error)], "failed"
+            if not isinstance(error, (*ERRORS, click.ClickException)):
+                raise
+        finally:
+            with RadioStore() as own:
+                own.answer(number, state, answer.text, lines, place.address)
+        return lines
+
+    return [finish]
+
+
+def _plain(error: Exception) -> str:
+    said = error.message if isinstance(error, click.ClickException) else str(error)
+    return f"Cela n'a pas marché : {said or type(error).__name__}"
+
+
+def _watched(pool: ThreadPoolExecutor, work: Callable[..., Any], *given: Any) -> None:
+    """Do it in its turn, and tell the journal what goes wrong."""
+
+    def report(done: Future[Any]) -> None:
+        if error := done.exception():
+            click.echo(f"after a talk: {type(error).__name__}: {error}", err=True)
+
+    pool.submit(work, *given).add_done_callback(report)
+
+
+class Desk:
+    """Takes what the app says, and answers later. The long work waits for nobody."""
+
+    def __init__(self) -> None:
+        self.quick, self.slow = ThreadPoolExecutor(1), ThreadPoolExecutor(1)
+
+    def talk(
+        self, text: str, link: str, uri: str, actions: list[dict[str, Any]] | None
+    ) -> int:
+        titles = {t["uri"]: t["title"] for t in _program()["tracks"]}
+        with RadioStore() as store:
+            number = store.ask(int(time.time()), link, titles.get(uri, ""), text)
+        _watched(self.quick, self._hold, number, text, link, uri, actions)
+        return number
+
+    def _hold(self, number: int, *said: Any) -> None:
+        for one in hold(number, *said):
+            _watched(self.slow, one)
+
+    @staticmethod
+    def talks() -> list[dict[str, Any]]:
+        with RadioStore() as store:
+            return [_shown(one) for one in store.talks(30)]
+
+
+def _program() -> dict[str, Any]:
+    return live.read(live.default_folder())
+
+
+def _shown(one: Any) -> dict[str, Any]:
+    said = one._asdict()
+    if one.state in ("waiting", "working") and time.time() - one.at > LOST:
+        said |= {"state": "failed", "done": [*one.done, "Resté sans réponse"]}
+    return said
+
+
+_playlist = click.option(
+    "--playlist",
+    "link",
+    default="",
+    help="Its link on Spotify. Else the one that plays, or the last one presented.",
+)
+
+
+@radio.command("show")
+@click.argument("link", default="")
+@_json
+def radio_show(link: str, as_json: bool) -> None:
+    """Show a playlist as it is on Spotify, and why each track follows the one before."""
+    with _clear_errors(), RadioStore() as store:
+        place = look(Spotify(), store, link)
+        tracks = facts(place, store)
+        if as_json:
+            said = {
+                "name": place.name,
+                "playlist": place.address,
+                "playing": place.now,
+                "host": any(t.get("voice") for t in place.tracks),
+                "tracks": tracks,
+            }
+            click.echo(json.dumps(said, ensure_ascii=False))
+            return
+    click.echo(f"{place.name}: {place.address}")
+    for one in tracks:
+        mark = ">" if one["number"] == place.now else " "
+        click.echo(f"{mark}{one['number']:3} {one['title']} – {one['artist']}")
+        judged = {"good": " (judged good)", "bad": " (judged bad)"}
+        if one["why"]:
+            click.echo(f"      {one['why']}{judged.get(one['verdict'], '')}")
+
+
+@radio.command("talk")
+@click.argument("text")
+@_playlist
+@click.option("--track", "uri", default="", help="Its Spotify address: about this one.")
+@_json
+def radio_talk(text: str, link: str, uri: str, as_json: bool) -> None:
+    """Say anything about a playlist: change it, question it, ask for something else.
+
+    `do` with "undo" puts a playlist back as before its last change.
+    """
+    if not text.strip():
+        raise click.ClickException("TEXT is empty.")
+    _speak(text, link, uri, None, as_json)
+
+
+@radio.command("do")
+@click.argument("actions")
+@_playlist
+@_json
+def radio_do(actions: str, link: str, as_json: bool) -> None:
+    """Do ACTIONS on a playlist, given as JSON: [{"do": "remove", "track": 3}].
+
+    \b
+    Track numbers are those of `linernodes radio show`.
+    remove, like, ban: track    move: track, after    add: artist, title, after
+    order: tracks (all the numbers)    undo    queue: artist, title
+    judge: verdict (good, bad, none), track, note; without track, the whole playlist
+    advise: says (more, less, never), kind (artist, album, genre), name, days
+    host: text    make: from, genre, mood, tracks, discover
+    create: name, tracks (each with artist and title)
+    """
+    try:
+        asked = json.loads(actions)
+    except ValueError as error:
+        raise click.ClickException(f"ACTIONS is not JSON: {error}") from error
+    _speak(actions, link, "", asked if isinstance(asked, list) else [asked], as_json)
+
+
+def _speak(
+    text: str, link: str, uri: str, actions: list[Any] | None, as_json: bool
+) -> None:
+    with _clear_errors():
+        with RadioStore() as store:
+            number = store.ask(int(time.time()), link, "", text)
+        # What a command prints on the way is not the answer.
+        slow = hold(number, text, link, uri, actions)
+        if not as_json:
+            _tell(number)
+        for one in slow:
+            one()
+        with RadioStore() as store:
+            last = next(t for t in store.talks(50) if t.number == number)
+        if as_json:
+            click.echo(json.dumps(last._asdict(), ensure_ascii=False))
+        elif len(last.done) and slow and last.state != "done":
+            _tell(number)
+        if last.state == "failed":
+            raise SystemExit(1)
+
+
+def _tell(number: int) -> None:
+    with RadioStore() as store:
+        one = next(t for t in store.talks(50) if t.number == number)
+    for line in (one.answer, *(f"- {line}" for line in one.done)):
+        if line:
+            click.echo(line)

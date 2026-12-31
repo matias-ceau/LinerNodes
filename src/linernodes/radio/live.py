@@ -7,13 +7,14 @@ proxy, decides who else may ask.
 
 from __future__ import annotations
 
+import fcntl
 import html
 import json
 import re
 import shutil
 import subprocess
-from collections.abc import Callable, Collection, Mapping, Sequence
-from contextlib import suppress
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,7 @@ from .spotify import NAME
 
 PROGRAM, APP = "program.json", "linernodes.apk"
 KEPT = "kept voices"  # those of the playlists before
+PIECES = "pieces.json"  # what they were about
 SAYS = ("like", "ban")
 MARK = "X-LinerNodes"  # a page of the web cannot send it without being allowed to
 _VOICE = re.compile(r"/voices/([0-9a-f]{16}\.mp3)")
@@ -39,6 +41,10 @@ Say = Callable[[str, str], None]  # an ID of the program, "like" or "ban"
 Tell = Callable[[str], None]
 # A track of the radio's own files: when it began, how many seconds of it, and if skipped.
 Heard = Callable[[Item, int, int, bool], None]
+
+# What is said to the radio: the words, the address of the playlist and of the track, and
+# what a button asks for. Returns the number of the talk, answered later.
+Talked = Callable[[str, str, str, list[dict[str, Any]] | None], int]
 
 
 def default_folder() -> Path:
@@ -53,6 +59,7 @@ def save(
     made_at: int,
     playlist: str = "",  # its address on Spotify
     name: str = "",
+    about: Sequence[Sequence[str]] = (),  # what each track has its stories under
 ) -> None:
     """Write what the host says in a playlist, beside the other playlists they present.
 
@@ -74,10 +81,96 @@ def save(
                 "voice": Path(piece.file).name if piece else None,
                 "text": texts.get(number),
                 "playlist": playlist,
+                "kind": choice.kind,
+                "why": choice.why,
+                "about": list(about[number]) if number < len(about) else [],
             }
         )
+    with _alone(folder):
+        _save(folder, tracks, made_at, playlist, name)
+
+
+@contextmanager
+def _alone(folder: Path) -> Iterator[None]:
+    """Nobody else changes the program meanwhile: the service and a command may both."""
     folder.mkdir(parents=True, exist_ok=True)
+    with (folder / ".lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def add_voices(
+    folder: Path,
+    playlist: str,
+    made: Mapping[tuple[str, str | None], tuple[str, str]],
+    made_at: int,
+) -> None:
+    """Give a voice and its text to tracks, by their address and the one before.
+
+    Where the playlist changed again meanwhile, what is said no longer holds: left out.
+    """
+    with _alone(folder):
+        program = _program(folder)
+        for track in program["tracks"]:
+            piece = made.get((track["uri"], track["after"]))
+            if piece and track.get("playlist") == playlist:
+                track["voice"], track["text"] = piece
+        _bring_back(folder, {t["voice"] for t in program["tracks"]})
+        program["made_at"] = made_at
+        _write(folder, program)
+
+
+def _bring_back(folder: Path, wanted: Collection[str | None]) -> None:
+    for name in filter(None, wanted):
+        if not (folder / "voices" / name).exists() and (folder / KEPT / name).exists():
+            shutil.move(folder / KEPT / name, folder / "voices" / name)
+
+
+def said_before(folder: Path) -> dict[tuple[str, str], tuple[str, str]]:
+    """The voice and text of the pieces put aside, by their track and the one before."""
+    try:
+        kept = json.loads((folder / KEPT / PIECES).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {
+        (uri, after): (voice, text)
+        for uri, after, voice, text in kept
+        if any((folder / place / voice).exists() for place in ("voices", KEPT))
+    }
+
+
+def _remember(folder: Path, tracks: Collection[dict[str, Any]]) -> None:
+    """Note what the pieces put aside were about, to say them again if it comes back."""
+    pieces = said_before(folder)
+    for one in tracks:
+        if one.get("uri") and one.get("text"):
+            pieces[one["uri"], one.get("after") or ""] = one["voice"], one["text"]
+    (folder / KEPT).mkdir(parents=True, exist_ok=True)
+    new = folder / KEPT / f".{PIECES}.new"
+    rows = [[*passage, *piece] for passage, piece in pieces.items()]
+    new.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+    new.replace(folder / KEPT / PIECES)
+
+
+def read(folder: Path) -> dict[str, Any]:
+    """The program, empty before the first one."""
+    try:
+        program = _program(folder)
+    except (OSError, ValueError):
+        return {"playlists": [], "tracks": []}
+    return {**program, "playlists": _playlists(program)}
+
+
+def _write(folder: Path, program: dict[str, Any]) -> None:
     new = folder / f".{PROGRAM}.new"
+    new.write_text(json.dumps(program, ensure_ascii=False), encoding="utf-8")
+    new.replace(folder / PROGRAM)
+
+
+def _save(
+    folder: Path, tracks: list[dict[str, Any]], made_at: int, playlist: str, name: str
+) -> None:
+    said = [t for t in read(folder)["tracks"] if t.get("voice")]
     old_ones, others = _others(folder, playlist)
     playlists = [{"name": name, "address": playlist}] if tracks else []
     playlists += old_ones
@@ -88,10 +181,12 @@ def save(
         "playlists": playlists,
         "tracks": tracks,
     }
-    new.write_text(json.dumps(program, ensure_ascii=False), encoding="utf-8")
-    new.replace(folder / PROGRAM)
+    _write(folder, program)
     kept = {t["voice"] for t in tracks}
+    if gone := [t for t in said if t["voice"] not in kept]:
+        _remember(folder, gone)
     put_aside(folder / "voices", kept, folder / KEPT)
+    _bring_back(folder, kept)
 
 
 def put_aside(voices: Path, in_use: Collection[str | None], kept: Path) -> None:
@@ -104,6 +199,11 @@ def put_aside(voices: Path, in_use: Collection[str | None], kept: Path) -> None:
             )  # named after its text: same name, same text
 
 
+class Server(ThreadingHTTPServer):
+    talk: Talked | None = None  # without it, nothing can be said
+    talks: Callable[[], list[dict[str, Any]]] = list
+
+
 def server(
     folder: Path,
     port: int,
@@ -111,7 +211,7 @@ def server(
     tell: Tell = lambda line: None,
     local: Local | None = None,
     heard: Heard = lambda item, at, seconds, skipped: None,
-) -> ThreadingHTTPServer:
+) -> Server:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             voice = _VOICE.fullmatch(self.path)
@@ -127,6 +227,13 @@ def server(
             elif self.path == "/radios.json":
                 known = local.catalog() if local else {"radios": []}
                 body = json.dumps(known, ensure_ascii=False).encode()
+                self._answer(200, "application/json", body)
+            elif self.path == "/talks.json":
+                said = {
+                    "talks": self._server().talks(),
+                    "made_at": read(folder).get("made_at", 0),
+                }
+                body = json.dumps(said, ensure_ascii=False).encode()
                 self._answer(200, "application/json", body)
             elif own and local:
                 self._own(local, *own.groups())
@@ -152,9 +259,12 @@ def server(
                 size = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 size = -1
-            if self.path not in ("/say", "/log", "/heard") or not self.headers.get(
-                MARK
-            ):
+            if self.path not in (
+                "/say",
+                "/log",
+                "/heard",
+                "/talk",
+            ) or not self.headers.get(MARK):
                 return self._answer(404)
             if not 0 < size <= 20_000:
                 return self._answer(400)
@@ -162,6 +272,8 @@ def server(
                 for line in self.rfile.read(size).decode(errors="replace").splitlines():
                     tell("".join(c for c in line if c.isprintable())[:300])
                 return self._answer(200, "application/json", b"{}")
+            if self.path == "/talk":
+                return self._talk(self.rfile.read(size))
             try:
                 asked = json.loads(self.rfile.read(size))
                 identity = asked["id"]
@@ -183,6 +295,24 @@ def server(
                 return self._answer(400)
             say(identity, says)
             self._answer(200, "application/json", b"{}")
+
+        def _server(self) -> Server:
+            assert isinstance(self.server, Server)
+            return self.server
+
+        def _talk(self, said: bytes) -> None:
+            talk = self._server().talk
+            try:
+                asked = json.loads(said)
+                text = " ".join(str(asked["text"]).split())[:2000]
+                where = [str(asked.get(key) or "") for key in ("playlist", "uri")]
+                actions = asked.get("actions")
+                if not text or not isinstance(actions, list | None) or not talk:
+                    return self._answer(400)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                return self._answer(400)
+            body = json.dumps({"id": talk(text, where[0], where[1], actions)}).encode()
+            self._answer(200, "application/json", body)
 
         def _page(self) -> bytes:
             place = self.headers.get("Host") or ""
@@ -247,7 +377,7 @@ def server(
         def log_message(self, format: str, *args: Any) -> None:
             pass
 
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    return Server(("127.0.0.1", port), Handler)
 
 
 def _playlists(program: dict[str, Any]) -> list[dict[str, str]]:
