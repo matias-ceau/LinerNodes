@@ -323,7 +323,8 @@ class Station:
                 # Meanwhile the radio went on.
                 there = store.aired(int(time.time()), station=self.home)
                 still = [one for one in there if one.number == until]
-                if not still:
+                if not still:  # an opinion came meanwhile: think again at once
+                    self._asked_at = 0
                     return
                 store.unplan(until, self.home)
                 rows = [a for c in choices for a in self._whole(c)]
