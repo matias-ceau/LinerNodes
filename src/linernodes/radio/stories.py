@@ -93,6 +93,13 @@ def text(lookups: LookupStore, mbid: str) -> str:
     return max((_extract(lookups, kind, mbid) for kind in KINDS), key=len)
 
 
+def address(lookups: LookupStore, mbid: str) -> str:
+    """Where the article of `text` is, empty without one."""
+    kind = max(KINDS, key=lambda k: len(_extract(lookups, k, mbid)))
+    answer = lookups.get(SERVICE, kind, mbid)
+    return answer.url if answer and _extract(lookups, kind, mbid) else ""
+
+
 def _extract(lookups: LookupStore, kind: str, mbid: str) -> str:
     answer = lookups.get(SERVICE, kind, mbid)
     if answer is None or not answer.found:

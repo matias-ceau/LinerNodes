@@ -521,7 +521,10 @@ class ObsidianNotes:
                 (by_id.get(mbid) if mbid else None)
                 or (by_group.get(group) if group else None)
                 or by_name.get(
-                    (normalize_name(_artist(note)), normalize_title(_title(note)))
+                    (
+                        normalize_name(album_artist(note)),
+                        normalize_title(album_title(note)),
+                    )
                 )
             )
             if album:
@@ -579,7 +582,7 @@ class ObsidianNotes:
         by_stem: dict[str, str] = {}
         for note in notes:
             known = matched.get(note.path)
-            title, artist = _title(note), _artist(note)
+            title, artist = album_title(note), album_artist(note)
             identity = album_identity(note, known)
             year = note.value("year")
             data.add_entity(
@@ -687,7 +690,9 @@ def album_identity(note: Note, known: LibraryAlbum | None) -> str:
     if known:
         return known.entity_id
     return entity_id(
-        EntityType.ALBUM, f"{_artist(note)} {_title(note)}", note.mbid("mb_albumid")
+        EntityType.ALBUM,
+        f"{album_artist(note)} {album_title(note)}",
+        note.mbid("mb_albumid"),
     )
 
 
@@ -724,11 +729,11 @@ class _ArtistNames:
         return len(self._ids.get(normalize_name(name), ())) > 1
 
 
-def _artist(note: Note) -> str:
+def album_artist(note: Note) -> str:
     return note.value("albumartist") or next(iter(note.links("artist")), "")
 
 
-def _title(note: Note) -> str:
+def album_title(note: Note) -> str:
     return note.value("title") or re.sub(r" \([^()]*\)$", "", note.path.stem)
 
 

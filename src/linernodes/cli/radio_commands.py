@@ -26,11 +26,14 @@ from ..history import HistoryStore
 from ..history.store import default_history_path
 from ..knowledge_graph import wikidata
 from ..knowledge_graph.lookups import LookupStore, default_lookups_path
+from ..knowledge_graph.note_people import NotePeople
+from ..knowledge_graph.notes import NoteError, ObsidianNotes
 from ..knowledge_graph.polite_client import PoliteClient, ServiceError
-from ..radio import live, picked, sound, stories
+from ..radio import journal, live, picked, sound, stories
 from ..radio.chooser import Choice, Chooser, NothingToPlay
 from ..radio.host import (
     HostError,
+    articles,
     by_agy,
     gaps,
     material,
@@ -49,11 +52,11 @@ from ..radio.playlist import Spoken, check_owned, write_playlist
 from ..radio.shelf import Shelf, Track
 from ..radio.spotify import NAME, Found, Spotify
 from ..radio.spotify_shelf import SpotifyShelf
-from ..radio.store import Advice, Opinion, RadioStore
+from ..radio.store import Advice, Opinion, RadioStore, Told
 from ..radio.taste import Taste, kind_of, votes
 from ..sources.beets_source import BeetsSource
 from ..text import normalize_name
-from .sync_commands import _clear_errors
+from .sync_commands import _clear_errors, _tell_skipped, notes
 
 AT_ONCE = 4  # voices asked for together
 DEAREST = 0.05  # dollars: more than any piece costs
@@ -505,8 +508,8 @@ def _present(
     config, now = ConfigManager(), int(time.time())
     spoken: dict[int, Spoken] = {}
     said: list[dict[str, str]] = []
+    purse = Purse(store, config, playlist)
     try:
-        purse = Purse(store, config, playlist)
         paid = purse.open()
         writer, check = purse.write, purse.check
         where = places(choices, every)
@@ -523,7 +526,10 @@ def _present(
                 where = places(choices, every, told(shelf, story))
             if not where:
                 return spoken, said
-            given = material(shelf, choices, where, story)
+            book = _notebook(config)
+            given = material(
+                shelf, choices, where, story, lambda one: _words(book, shelf, one)
+            )
         advice = [a.name for a in store.advice(now) if a.kind == "host"]
         pieces = write(
             writer,
@@ -551,6 +557,7 @@ def _present(
                         recording = choices[piece.place].track.recording
                         cost = call.result()[1]
                         store.spoke(now, playlist, recording, piece.text, cost)
+                        store.tell(_telling(shelf, choices[piece.place], piece.text))
                 for piece, call in zip(some, calls, strict=True):
                     track = choices[piece.place].track
                     title = f"Radio: {track.artist}, {track.title}"
@@ -565,7 +572,117 @@ def _present(
                     )
     except (HostError, OpenRouterError, ServiceError) as error:
         click.echo(f"The host is cut short: {error}", err=True)
+    if said:
+        _write_down(store, config, purse)
     return spoken, said
+
+
+def _notebook(config: ConfigManager) -> journal.Notebook | None:
+    """The notes of the owner, if they keep some."""
+    folder = Path(config.get("notes", "dir")).expanduser()
+    if not folder.is_dir():
+        return None
+    return journal.Notebook(ObsidianNotes(folder), LinerDatabase())
+
+
+def _about(shelf: Shelf, track: Track) -> tuple[str, str]:
+    """The MusicBrainz IDs of its album and of its artist, when they are sure."""
+    artists = sorted(track.artists)
+    named = [
+        a
+        for a in artists
+        if normalize_name(shelf.name(a)) == normalize_name(track.artist)
+    ]
+    sure = named if len(named) == 1 else artists if len(artists) == 1 else [""]
+    return shelf.groups.get(track.album_id, ""), sure[0].removeprefix("artist:")
+
+
+def _words(book: journal.Notebook | None, shelf: Shelf, choice: Choice) -> str:
+    if book is None:
+        return ""
+    track = choice.track
+    group, artist = _about(shelf, track)
+    return book.words(group, track.artist, artist, track.album)
+
+
+def _telling(shelf: Shelf, choice: Choice, text: str, at: int | None = None) -> Told:
+    """A story with all it takes to find its note later."""
+    track = choice.track
+    group, artist = _about(shelf, track)
+    with LookupStore(default_lookups_path()) as lookups:
+        found = [stories.address(lookups, one) for one in articles(shelf, choice)]
+    return Told(
+        int(time.time()) if at is None else at,
+        track.recording,
+        # "Hamza, Damso" is a credit: the note is the one of Hamza.
+        shelf.name(f"artist:{artist}") if artist else track.artist,
+        artist,
+        track.album,
+        group,
+        track.year,
+        track.title,
+        text,
+        list(dict.fromkeys(filter(None, found))),
+    )
+
+
+def _write_down(store: RadioStore, config: ConfigManager, purse: Purse) -> None:
+    """Put what was told into the notes. A radio without its notes is still a radio."""
+    try:
+        if _notebook(config) is None:
+            return
+        journal.distill(store, purse.write)
+        book = _notebook(config)  # read again: the writer took its time
+        assert book is not None
+        plan = journal.plan(book, store.told().values())
+        NotePeople(book.notes, LinerDatabase()).apply(plan)
+        for why in plan.skipped:
+            click.echo(f"Not in the notes, {why}: {len(plan.skipped[why])}", err=True)
+    except (HostError, OpenRouterError, NoteError, OSError, sqlite3.Error) as error:
+        click.echo(f"The notes are left as they are: {error}", err=True)
+
+
+@notes.command("radio")
+@click.option("--apply", "write_", is_flag=True, help="Write the blocks and notes.")
+@click.option(
+    "--show",
+    default=None,
+    help="Print the block of the notes whose name contains this.",
+)
+def notes_radio(write_: bool, show: str | None) -> None:
+    """Write what the host told into the album and people notes.
+
+    It is done after each program with a host. Without --apply, only says what would be.
+    """
+    with _clear_errors(), RadioStore() as store:
+        config = ConfigManager()
+        if _notebook(config) is None:
+            raise click.ClickException("There is no folder of notes.")
+        try:
+            journal.distill(store, Purse(store, config, "").write)
+        except (HostError, OpenRouterError) as error:
+            click.echo(f"The last stories will wait: {error}", err=True)
+        book = _notebook(config)
+        assert book is not None
+        plan = journal.plan(book, store.told().values(), show or "")
+        if show is not None:
+            for place, block in plan.blocks.items():
+                click.echo(f"{place}\n\n{block}\n")
+            return
+        created = sum(change.created for change in plan.changes)
+        click.echo(
+            f"To write: {len(plan.changes) - created} notes, and {created} to create"
+        )
+        click.echo(f"Up to date: {plan.same}")
+        people = NotePeople(book.notes, LinerDatabase())
+        written = people.apply(plan) if write_ else None
+    _tell_skipped(plan.skipped)
+    if written is not None:
+        click.echo(f"Written: {written} notes")
+        if written != len(plan.changes):
+            raise click.exceptions.Exit(1)
+    elif plan.changes:
+        click.echo("Nothing written. Add --apply to write.")
 
 
 def _stories_of(shelf: Shelf, choices: list[Choice]) -> list[list[str]]:

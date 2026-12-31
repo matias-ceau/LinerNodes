@@ -46,6 +46,22 @@ class Talk(NamedTuple):
     done: list[str]  # what was done, a line each
 
 
+class Told(NamedTuple):
+    """A story the host told, and what it is about."""
+
+    at: int
+    recording: str
+    artist: str
+    artist_id: str  # MusicBrainz IDs, or nothing
+    album: str
+    album_id: str  # of the release group
+    year: int | None
+    title: str
+    text: str  # as it was said
+    sources: list[str]  # addresses of articles
+    story: str | None = None  # what lasts of it, None until somebody looked
+
+
 # Numbered steps that only add.
 MIGRATIONS = (
     """
@@ -144,6 +160,24 @@ MIGRATIONS = (
     );
     CREATE TRIGGER revisions_are_kept BEFORE DELETE ON revisions
     BEGIN SELECT RAISE(ABORT, 'revisions are never deleted'); END;
+    """,
+    """
+    CREATE TABLE told (
+        id INTEGER PRIMARY KEY,
+        told_at INTEGER NOT NULL,
+        recording TEXT NOT NULL,
+        artist TEXT NOT NULL,
+        artist_id TEXT NOT NULL,
+        album TEXT NOT NULL,
+        album_id TEXT NOT NULL,
+        year INTEGER,
+        title TEXT NOT NULL,
+        text TEXT NOT NULL,
+        sources TEXT NOT NULL,
+        story TEXT
+    );
+    CREATE TRIGGER told_is_kept BEFORE DELETE ON told
+    BEGIN SELECT RAISE(ABORT, 'what was told is never deleted'); END;
     """,
 )
 
@@ -260,6 +294,31 @@ class RadioStore:
                 "VALUES (?, ?, ?, ?, ?)",
                 (at, playlist, recording, text, cost),
             )
+
+    def tell(self, one: Told) -> None:
+        """Keep a story with what it is about, for the notes."""
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO told (told_at, recording, artist, artist_id, album, album_id, "
+                "year, title, text, sources, story) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                one._replace(sources=json.dumps(one.sources)),  # type: ignore[arg-type]
+            )
+
+    def told(self) -> dict[int, Told]:
+        """Every story by its number, the oldest first."""
+        rows = self.conn.execute(
+            "SELECT id, told_at, recording, artist, artist_id, album, album_id, year, "
+            "title, text, sources, story FROM told ORDER BY id"
+        )
+        return {
+            row[0]: Told._make((*row[1:10], json.loads(row[10]), row[11]))
+            for row in rows
+        }
+
+    def lasts(self, number: int, story: str) -> None:
+        """What is worth keeping of a story, nothing at all when it is empty."""
+        with self.conn:
+            self.conn.execute("UPDATE told SET story = ? WHERE id = ?", (story, number))
 
     # --- What is said to the radio
 

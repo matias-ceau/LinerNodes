@@ -1,6 +1,6 @@
 ---
 name: linernodes-radio
-description: Make playlists from the owner's own music and habits with the LinerNodes command, into Navidrome (phone, web page) or Spotify, with a spoken host, explain why each track is there, and pass on what the owner says to the radio (not this song, less of that, advice to the host).
+description: Make playlists from the owner's own music and habits with the LinerNodes command, into Navidrome (phone, web page) or Spotify, with a spoken host, explain and question why each track is there, change the playlist that plays, and pass on what the owner says to the radio (not this song, less of that, advice to the host).
 ---
 
 # LinerNodes radio
@@ -23,6 +23,10 @@ description: Make playlists from the owner's own music and habits with the Liner
 | Ideas only, nothing written | `linernodes radio plan --tracks 10 --json` |
 | What the computer is playing, and who plays on it | `linernodes radio now --json` |
 | What was just played on the phone | `linernodes radio last --json` |
+| "Why this one?", "is this order any good?", "what is playing?" (Spotify) | `linernodes radio show --json`, then answer from it |
+| "Take off the third", "put Tomorrow Never Knows after Echoes", "undo that" | `linernodes radio do 'ACTIONS' --json` |
+| "That link makes no sense" / "that passage is great" | `radio do '[{"do": "judge", "track": 7, "verdict": "bad", "note": "their words"}]'` |
+| A question about the music you cannot answer from `show` | `linernodes radio talk "their words" --json`: it reads the credits and the articles |
 | "I love this one" / "not this song" | `linernodes radio like --track ID` / `ban --track ID` |
 | "More Bill Evans" / "less rock this week" / "never Queen" | `linernodes radio advise more "Bill Evans"` / `advise less rock --days 7` / `advise never Queen` |
 | "Talk less", "no dates", "tell me about the labels" | `linernodes radio advise host "..."`, in their words |
@@ -39,6 +43,29 @@ description: Make playlists from the owner's own music and habits with the Liner
 - A track put in a playlist is not given again for 14 days: use `plan` to try things.
 - `--discover` is for `spotify` only. Navidrome holds only what is owned.
 - `like` and `ban` without `--track` are about what MPD plays now, and `ban` skips it.
+
+## Change or question a playlist on Spotify
+
+`show`, `do` and `talk` are about the playlist that plays, else the last one presented; add a LINK (`--playlist LINK` for `talk` and `do`) for another. Prefer `show` and `do`: you already understood, `talk` would ask a second AI.
+
+ACTIONS is a JSON list. Tracks are the numbers of `show`, all as they were before the first action:
+
+| Action | Keys |
+| --- | --- |
+| `remove`, `like`, `ban` | `track`; `ban` takes it off too, for good |
+| `move` | `track`, `after` (0 is the start) |
+| `add` | `artist`, `title`, `after` |
+| `order` | `tracks`: every number once, in the new order |
+| `queue` | `artist`, `title`: right after this one, the playlist unchanged |
+| `judge` | `verdict` (`good`, `bad`, `none`), `track` and `note`; without `track`, the whole playlist |
+| `make` | the radio's own playlist again: `from`, `genre`, `mood`, `tracks`, `discover` |
+| `create` | a new playlist: `name`, `tracks` (each with `artist` and `title`), presented by the host |
+| `undo` | the playlist as before its last change |
+
+- `make` and `create` take some minutes and cost about 5 cents with a host: run them in the background, only when asked for.
+- What the host says follows a change by itself, in one or two minutes. A passage judged bad is never made again.
+- When they doubt a link, say what `why` holds, and admit it when it is thin: "no link known" is an answer.
+- What the host tells is written into the Obsidian notes of the albums and artists, under `radio`. `linernodes notes radio --show NAME` prints it.
 
 ## You are the host they talk to
 

@@ -277,6 +277,8 @@ linernodes notes people --apply      # write the blocks; human text is never cha
 linernodes notes people --create     # also the notes to add; --apply writes them
 linernodes notes people --least 3    # the number of noted albums that earns a note (default 5)
 linernodes notes people --name Hanc  # only the notes whose name contains this
+linernodes notes radio               # what the host told, for the notes: done after each program
+linernodes notes radio --apply       # write what is missing; human text is never changed
 linernodes notes people --show Hanc  # print the block of the notes whose name contains this
 ```
 
@@ -341,6 +343,9 @@ linernodes config set host voice "en-US-Harper:MAI-Voice-2.1-Flash"
 ```bash
 linernodes radio present 'https://open.spotify.com/playlist/...'   # the host, on a playlist you made
 linernodes radio present 'https://open.spotify.com/playlist/...' --stop
+linernodes radio show                # the playlist that plays: each track, why it is there, what is said
+linernodes radio talk "why this one after Echoes?"      # question it, or ask for a change, in your words
+linernodes radio do '[{"do": "remove", "track": 7}]'    # the same without an AI between, for an agent
 ```
 
 `radio spotify --host` does the same between the tracks of Spotify on an Android phone: a small

@@ -1,6 +1,6 @@
 # SPEC: Step 9, talk to the radio
 
-Status: in progress, 2026-12-31.
+Status: DONE, 2026-12-31.
 
 ## Why
 

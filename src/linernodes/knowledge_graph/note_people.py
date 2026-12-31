@@ -288,7 +288,7 @@ class NotePeople:
                 continue
             place = f"{FOLDERS['person']}/{name}.md"
             try:
-                text = _new_note(found.graph.mbids[person], block)
+                text = new_person_note(found.graph.mbids[person], block)
             except NoteError as error:
                 skipped[CANNOT_BE_WRITTEN].append(f"{place}: {error}")
                 continue
@@ -352,10 +352,12 @@ def _to_create(
     return earned
 
 
-def _new_note(mbid: str, block: str) -> str:
+def new_person_note(
+    mbid: str, block: str, block_id: str = BLOCK, sources: str = SOURCES
+) -> str:
     header = f"---\nntype: person\norigin: ai\nmb_artistid: {mbid}\n---\n"
     return with_ai_block(
-        parse_note(Path("new.md"), header.encode()), BLOCK, SOURCES, block
+        parse_note(Path("new.md"), header.encode()), block_id, sources, block
     )
 
 

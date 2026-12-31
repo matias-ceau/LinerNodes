@@ -83,6 +83,8 @@ public final class MainActivity extends Activity {
                 new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                         Uri.fromParts("package", getPackageName(), null)))), Look.GAP);
         controls = Look.add(card, Look.row(this), 16);
+        Look.share(controls, Look.secondary(this, "Lui parler",
+                v -> startActivity(new Intent(this, TalkActivity.class))));
         Look.share(controls, Look.secondary(this, "Essayer la voix",
                 v -> start(HostService.TRY)));
         return card;
