@@ -366,6 +366,10 @@ For an agent: `--json` on `plan`, `playlist`, `navidrome`, `spotify`, `now`, `la
 `--track ID` on `like`, `ban` and `forget`. [A skill](docs/agents/linernodes-radio/SKILL.md)
 tells it the rest.
 
+In the app, the page of a playlist changes it, in Spotify or among your files: by hand with
+"Modifier", or in your words at the bottom of the page, where a photo of a list may be joined.
+"Annuler le dernier changement" puts the tracks back.
+
 The app also makes playlists, in Spotify or among your files. Titles are found while you type,
 the way fzf does in your library, then on Spotify; or you tell the host what you want, with a
 photo of a list of records if you have one. The AI that writes for the host reads the photo.

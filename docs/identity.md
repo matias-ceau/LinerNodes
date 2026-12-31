@@ -108,6 +108,7 @@ The playlists and covers of these pictures are examples.
 |---|---|---|
 | The app | ![The app, light](identity/app-light.png) | ![The app, dark](identity/app-dark.png) |
 | A playlist, and the graph | ![The page of a playlist](identity/page-light.png) | ![The graph](identity/graph.png) |
+| Talking about one | ![A track added by the host](identity/page-talk.png) | |
 | Making one, by hand and by talk | ![Titles found while typing](identity/create-light.png) | ![A photo read by the host](identity/create-dark.png) |
 | The player | ![The player, light](identity/player-light.png) | ![The player, dark](identity/player-dark.png) |
 

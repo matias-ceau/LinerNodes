@@ -1,6 +1,6 @@
 # SPEC: Step 11, one list of playlists, and a host with a name
 
-Status: approved, delivered step by step. Steps 1, 2 and 4 are done.
+Status: approved, delivered step by step. Steps 1 to 4 are done.
 
 ![A drawing of the screens still to make: creation by hand, creation by talk, page, settings](step-11-playlists.png)
 
@@ -30,8 +30,11 @@ The owner wants one list for the playlists of Spotify and of their own files, to
 
 - Picture, name, play, and a longer description: why it exists, how it goes from one end to the other, what ties it. It is written from the tracks and their known links only, like the pieces of the host.
 - The tracks on their thread, with the host between them. A press on a track unfolds why it is there.
-- "Modifier": take off, move up or down, add by artist and title, rename. "Annuler" puts back the last change.
-- Under it, the talk with the radio about this playlist, as a thread of messages with the field at the bottom. It is the talk of step 9: `TalkActivity` becomes a part of this page. "Ça tient" and "Ça ne tient pas" go into the unfolded track.
+- "Modifier" changes it by hand, on the screen where a playlist is made: take off, move, add while typing, rename. Nothing changes before "Enregistrer", which gives the whole list at once. It is refused when the playlist changed meanwhile, elsewhere.
+- The talk with the radio about this playlist is at the bottom of the page, and unfolds over it. What is asked there is done at once. It takes a photo or a file, as when making a playlist. `TalkActivity` stays for what plays now, whatever the playlist.
+- A track, once unfolded, has "Ça tient" and "Ça ne tient pas" for its passage, "En parler", "Retirer" and, in the owner's files, "Écouter à partir d'ici".
+- "Annuler le dernier changement" puts back the tracks and their order, whether they were changed by hand or by talk. It leaves the name.
+- When a track is to be replaced and what replaces it is not found, it stays.
 
 ### The host
 
@@ -75,14 +78,14 @@ Behind a gear at the top of the main screen.
 - **Summary, description and picture are made once**, in one call, and again only when a third of the tracks changed. They count in the budget. The service makes the missing ones by itself, whoever made the playlist: the ones that exist get theirs when it starts.
 - **The radio keeps it all** in `radio.db`: texts, picture, dates. The date of creation of a playlist that exists already is the oldest one known.
 - **Settings are a closed list**, each value checked by the radio, written in its configuration: `GET` and `POST /settings`, with the same protection as `/say`. No key nor path can be read or changed.
-- **Own files are changed in their M3U**, which stays the only source. They get `remove`, `move`, `add` (from the library only) and `undo`, which step 9 left out. A piece of the host that no longer holds goes, as on Spotify.
+- **Own files are changed in their M3U**, which stays the only source. They get `remove`, `move`, `add` (from the library only) and `undo`, which step 9 left out. A piece of the host that no longer holds goes, as on Spotify. It is put aside, not deleted, and comes back with an undo. A playlist with files that are missing is not written.
 - An older app still reads the program and `radios.json`: fields are added, none changes.
 
 ## Order of the work
 
 1. Done: the list, its two identities, sort and filter; the page, to read; the graph, as an example.
 2. Done: summaries, descriptions, pictures.
-3. Changes and talk in the page of a playlist, for Spotify and for the owner's own files.
+3. Done: changes and talk in the page of a playlist, for Spotify and for the owner's own files.
 4. Done: making a playlist, by hand and by talk, with files.
 5. The settings of the host, their name, the samples of voices.
 6. The graph of the real library.

@@ -33,6 +33,6 @@ The owner could like, ban and advise, and the next playlist would change. They w
 - **A verdict teaches.** A passage judged bad is never made again, and its reason is not told. The kinds of links judged good come more often, the others less, between half and twice.
 - What was asked, answered, judged and changed is never deleted.
 
-## Not done
+## Since
 
-- The radios of the owner's own files take opinions, advice and questions, but their list is not changed in place.
+The playlists of the owner's own files are changed in place too: see [step 11](step-11-playlists.md).
