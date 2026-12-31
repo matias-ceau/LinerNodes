@@ -311,6 +311,30 @@ def test_who_recommended_an_album_stays_out_of_the_sheets(
     assert "A true giant" in sheet and "Aunt Jo" not in sheet
 
 
+def test_the_host_never_gets_who_recommended_an_album(home):  # noqa: F811
+    with LinerDatabase().connection() as conn:
+        (album,) = conn.execute(
+            "SELECT entity_id FROM albums WHERE title = 'First'"
+        ).fetchone()
+        conn.execute(
+            "INSERT INTO entities (id, entity_type, name) "
+            "VALUES ('person:jo', 'person', 'Aunt Jo')"
+        )
+        conn.execute(
+            "INSERT INTO relationships (id, source_id, target_id, relationship_type, "
+            "origin, created_at) VALUES ('r', ?, 'person:jo', 'recommended_by', 'note', '')",
+            (album,),
+        )
+        conn.commit()
+        assert "Aunt Jo" in Atlas(conn).notes[album].says  # the owner sees it
+    with RadioStore() as store:
+        knowing = radio_talk._knowing(store, ConfigManager())
+    known = [knowing.whole(), knowing.sheet("First"), knowing.sheet("Aunt")]
+    assert knowing.sheet("First")["in_the_library"]
+    assert "Jo" not in json.dumps(known) and "ecommand" not in json.dumps(known)
+    assert knowing.named_in("Et Aunt Jo ?") == []
+
+
 # --- What was asked of the host outlives a restart
 
 

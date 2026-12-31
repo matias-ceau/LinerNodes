@@ -471,7 +471,7 @@ def _knowing(store: RadioStore, config: ConfigManager) -> Knowing:
     """All that the host may ask about, read from what is kept here."""
     library, since = LinerDatabase(), int(time.time()) - RECENT
     with library.connection() as conn:
-        atlas = Atlas(conn)
+        atlas = Atlas(conn, friends=False)  # an AI reads it
         groups = dict(
             conn.execute(
                 "SELECT entity_id, release_group_mbid FROM albums "

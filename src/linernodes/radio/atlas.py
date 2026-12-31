@@ -1,7 +1,8 @@
 """The graph of the library, a part at a time: thousands of notes at once are a cloud, no map.
 
 It holds the albums the owner has, who made them, who recommended them, and what ties those
-who did. Albums and artists come first. It is for the owner only: an AI never gets it.
+who did. Albums and artists come first. Who recommended is for the owner only: what an AI may
+read is made without `friends`.
 """
 
 from __future__ import annotations
@@ -47,7 +48,7 @@ class Note:
 
 
 class Atlas:
-    def __init__(self, conn: sqlite3.Connection) -> None:
+    def __init__(self, conn: sqlite3.Connection, friends: bool = True) -> None:
         self.notes: dict[str, Note] = {}
         self._songs: dict[tuple[str, str], set[str]] = defaultdict(set)
         self._artists: dict[str, set[str]] = defaultdict(set)
@@ -63,6 +64,8 @@ class Atlas:
             "IN ('performed_by', 'contributor', 'has_genre', 'released_by', "
             "'recommended_by')"
         ):
+            if kind == "recommended_by" and not friends:
+                continue
             if kind == "contributor":
                 if does in ASIDE:
                     continue
