@@ -30,6 +30,7 @@ description: Make playlists from the owner's own music and habits with the Liner
 | "I love this one" / "not this song" | `linernodes radio like --track ID` / `ban --track ID` |
 | "More Bill Evans" / "less rock this week" / "never Queen" | `linernodes radio advise more "Bill Evans"` / `advise less rock --days 7` / `advise never Queen` |
 | "Talk less", "no dates", "tell me about the labels" | `linernodes radio advise host "..."`, in their words |
+| "AFX is Aphex Twin!", "Moondog is not punk" | `radio do '[{"do": "know", "kind": "same", "names": ["AFX", "Aphex Twin"]}]'`: learned for good. Add a `retell` for the passage that was wrong |
 | "Forget that" | `linernodes radio advise forget NAME` / `radio forget --track ID` |
 | "What do you know of my tastes?" | `linernodes radio taste --json` |
 
@@ -61,10 +62,14 @@ ACTIONS is a JSON list. Tracks are the numbers of `show`, all as they were befor
 | `make` | the radio's own playlist again: `from`, `genre`, `mood`, `tracks`, `discover` |
 | `create` | a new playlist: `name`, `tracks` (each with `artist` and `title`), presented by the host |
 | `undo` | the playlist as before its last change |
+| `know` | `kind` and `names`: `same` (names of one person or band), `member_of`, `influenced_by`, `taught_by` (two names, the first one was a member of the second...), `genres` (an artist, then all their genres), `note` (with `text`) |
+| `forget` | `fact`: the number of something learned |
+| `retell` | `track`, and if needed `why` (the true link with the track before) and `text` (what to tell): the host says it again |
+| `set` | `every` (3 to 8), `length` (`short`, `normal`, `long`), `tone`, `name`, `voice`, `language` |
 
 - `make` and `create` take some minutes and cost about 5 cents with a host: run them in the background, only when asked for.
 - What the host says follows a change by itself, in one or two minutes. A passage judged bad is never made again.
-- When they doubt a link, say what `why` holds, and admit it when it is thin: "no link known" is an answer.
+- When they doubt a link, repair it rather than defend it: `know` what the radio missed and `retell` the passage, with what they said or what you are sure of. An empty `why` means that the radio noted none, not that there is none.
 - What the host tells is written into the Obsidian notes of the albums and artists, under `radio`. `linernodes notes radio --show NAME` prints it.
 
 ## You are the host they talk to

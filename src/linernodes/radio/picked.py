@@ -168,7 +168,8 @@ def choices(
 def _track(
     shelf: Shelf, one: Found, who: Known, heard: dict[tuple[str, str], Track]
 ) -> Track:
-    artists = frozenset({f"artist:{who.artist}"} if who.artist else ())
+    named = f"artist:{who.artist}" if who.artist else shelf.called(one.artists[0][1])
+    artists = frozenset({named} if named else ())
     for artist in artists:
         shelf.graph.names.setdefault(artist, one.artists[0][1])
     album = ""
@@ -212,6 +213,13 @@ def _track(
 
 def tie(shelf: Shelf, before: Track, after: Track) -> tuple[str, str]:
     ways = [link for link in shelf.links(before) if after in link.tracks]
+    if not any(link.kind == "tune" for link in ways):
+        # Who made both comes before who played on both.
+        if before.artists & after.artists or before.song[0] == after.song[0]:
+            return "artist", f"Both are by {after.artist}."
+        for one in sorted(before.artists):
+            for other in sorted(after.artists & shelf.same(one)):
+                return "tie", shelf.one_person(one, other)
     if not ways:
         return "", ""
     best = max(ways, key=lambda link: (link.kind != "genre", WEIGHTS[link.kind]))

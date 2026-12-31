@@ -63,6 +63,16 @@ class Told(NamedTuple):
     story: str | None = None  # what lasts of it, None until somebody looked
 
 
+class Fact(NamedTuple):
+    """What the owner corrected or taught: it comes before every other source."""
+
+    number: int
+    at: int
+    kind: str  # "same", one of the ties, or "note"
+    names: list[str]
+    text: str
+
+
 # Numbered steps that only add.
 MIGRATIONS = (
     """
@@ -200,6 +210,18 @@ MIGRATIONS = (
     CREATE TRIGGER covers_are_kept BEFORE DELETE ON covers
     BEGIN SELECT RAISE(ABORT, 'covers are never deleted'); END;
     """,
+    """
+    CREATE TABLE facts (
+        id INTEGER PRIMARY KEY,
+        learned_at INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        names TEXT NOT NULL,
+        text TEXT NOT NULL,
+        withdrawn_at INTEGER
+    );
+    CREATE TRIGGER facts_are_kept BEFORE DELETE ON facts
+    BEGIN SELECT RAISE(ABORT, 'what was taught is never deleted'); END;
+    """,
 )
 
 
@@ -305,6 +327,38 @@ class RadioStore:
             if one.until is None or one.until > now:
                 last[one.kind, normalize_name(one.name)] = one
         return [one for one in last.values() if one.says != "none"]
+
+    def learn(self, at: int, kind: str, names: list[str], text: str) -> Fact:
+        """Keep what the owner taught, once."""
+        for one in self.facts():
+            if (one.kind, one.names, one.text) == (kind, names, text):
+                return one
+        with self.conn:
+            row = self.conn.execute(
+                "INSERT INTO facts (learned_at, kind, names, text) VALUES (?, ?, ?, ?)",
+                (at, kind, json.dumps(names, ensure_ascii=False), text),
+            )
+        return Fact(int(row.lastrowid or 0), at, kind, names, text)
+
+    def unlearn(self, at: int, number: int) -> Fact | None:
+        """Take back a fact. It is kept, and no longer holds."""
+        found = next((one for one in self.facts() if one.number == number), None)
+        if found:
+            with self.conn:
+                self.conn.execute(
+                    "UPDATE facts SET withdrawn_at = ? WHERE id = ?", (at, number)
+                )
+        return found
+
+    def facts(self) -> list[Fact]:
+        rows = self.conn.execute(
+            "SELECT id, learned_at, kind, names, text FROM facts "
+            "WHERE withdrawn_at IS NULL ORDER BY id"
+        )
+        return [
+            Fact(number, at, kind, json.loads(names), text)
+            for number, at, kind, names, text in rows
+        ]
 
     def spoke(
         self, at: int, playlist: str, recording: str, text: str, cost: float

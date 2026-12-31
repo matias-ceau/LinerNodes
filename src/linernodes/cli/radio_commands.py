@@ -10,7 +10,14 @@ import re
 import signal
 import sqlite3
 import time
-from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing, contextmanager, nullcontext, suppress
 from pathlib import Path
@@ -43,6 +50,7 @@ from ..radio.host import (
     told,
     write,
 )
+from ..radio.knowing import touching
 from ..radio.local import Item, Local
 from ..radio.locate import Locator
 from ..radio.navidrome import last_played, opinions
@@ -53,6 +61,7 @@ from ..radio.shelf import Shelf, Track
 from ..radio.spotify import NAME, Found, Spotify
 from ..radio.spotify_shelf import SpotifyShelf
 from ..radio.store import Advice, Opinion, RadioStore, Told
+from ..radio.talk import TIES
 from ..radio.taste import Taste, kind_of, votes
 from ..sources.beets_source import BeetsSource
 from ..text import normalize_name
@@ -76,7 +85,7 @@ def _shelf(longest: int = 15) -> Shelf:
         for music in _folders():
             shelf = Shelf(library, history, music, longest * 60)
             if shelf.by_path:
-                return shelf
+                return _taught(shelf)
     raise click.ClickException(
         "No track of the library is in the music folder. Run `linernodes sync`, or name "
         "the folder MPD plays: linernodes config set mpd music_dir FOLDER"
@@ -100,6 +109,18 @@ def _spotify_shelf(
                 break
     if not shelf.tracks:
         raise click.ClickException("No listen says which Spotify track it was.")
+    return _taught(shelf)
+
+
+def _taught[S: Shelf](shelf: S) -> S:
+    """The same, with what the owner corrected."""
+    with RadioStore() as store:
+        facts = store.facts()
+    shelf.learn(
+        [one.names for one in facts if one.kind == "same"],
+        [(one.kind, *one.names) for one in facts if one.kind in TIES],  # type: ignore[misc]
+        [one.names for one in facts if one.kind == "genres"],
+    )
     return shelf
 
 
@@ -465,6 +486,7 @@ class Purse:
         year, month = time.localtime()[:2]
         self.first = int(time.mktime((year, month, 1, 0, 0, 0, 0, 0, -1)))
         self.paid: OpenRouter | None = None
+        self.mind = ""  # who writes for free, when it is not the usual one
 
     def spent(self) -> float:
         return self.store.spent(self.first)
@@ -490,7 +512,8 @@ class Purse:
     def write(self, prompt: str, pictures: Sequence[bytes] = ()) -> str:
         seen = (pictures,) if pictures else ()
         try:
-            ask = by_agy(self.config.get("host", "agy", "gemini-4-neon-low"))
+            usual = self.config.get("host", "agy", "gemini-4-neon-low")
+            ask = by_agy(self.mind or usual)
             return ask(prompt, *seen)
         except HostError as error:
             click.echo(f"{error}: writing with OpenRouter", err=True)
@@ -512,6 +535,8 @@ def _present(
     stories_first: bool = False,  # to speak where there is the most to tell
     beside: Collection[int]
     | None = None,  # speak only where they are missed around these
+    again: Mapping[int, str]
+    | None = None,  # and here, whatever is around: what to tell
 ) -> tuple[dict[int, Spoken], list[dict[str, str]]]:
     """What the host says, by the number of the track it comes before.
 
@@ -533,14 +558,29 @@ def _present(
                 return stories.text(lookups, mbid)
 
             if beside is not None:
-                where = gaps(choices, beside, every, told(shelf, story))
+                some_ = set(again or ())
+                missed = gaps(choices, some_.union(beside), every, told(shelf, story))
+                where = sorted(some_.union(missed))
             elif stories_first:
                 where = places(choices, every, told(shelf, story))
             if not where:
                 return spoken, said
-            book = _notebook(config)
+            book, facts = _notebook(config), store.facts()
+
+            def corrected(place: int) -> list[str]:
+                near = [one.track for one in choices[max(0, place - 1) : place + 1]]
+                names = [n for t in near for n in (t.artist, t.title, t.album)]
+                names += [shelf.name(a) for t in near for a in t.artists]
+                asked = (again or {}).get(place)
+                return [*touching(facts, names), *([asked] if asked else [])]
+
             given = material(
-                shelf, choices, where, story, lambda one: _words(book, shelf, one)
+                shelf,
+                choices,
+                where,
+                story,
+                lambda one: _words(book, shelf, one),
+                corrected,
             )
         advice = [a.name for a in store.advice(now) if a.kind == "host"]
         held = settings.shown(config.config.get("host") or {})

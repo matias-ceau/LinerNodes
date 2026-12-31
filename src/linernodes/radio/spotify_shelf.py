@@ -160,6 +160,8 @@ class SpotifyShelf(Shelf):
         )
         for guest in ids[1:]:
             players.setdefault(guest, ["performer"])
+        if not ids and (who := self.called(one.artist)):
+            ids = [who]
         genres = self.genres.get(album) or (self.genres.get(ids[0]) if ids else None)
         return Track(
             path=one.uri or key,

@@ -346,6 +346,7 @@ linernodes radio present 'https://open.spotify.com/playlist/...' --stop
 linernodes radio show                # the playlist that plays: each track, why it is there, what is said
 linernodes radio talk "why this one after Echoes?"      # question it, or ask for a change, in your words
 linernodes radio do '[{"do": "remove", "track": 7}]'    # the same without an AI between, for an agent
+linernodes radio talk "AFX is Aphex Twin"               # they learn it for good, and say the passage again
 linernodes radio covers              # a few words and a picture for each playlist that has none
 linernodes radio covers --again "My playlist"           # once more, for this one
 ```

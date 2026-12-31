@@ -22,11 +22,17 @@ The owner could like, ban and advise, and the next playlist would change. They w
 | `make` | make the radio's own playlist again, from an artist, a genre, a mood |
 | `create` | a new playlist with the tracks named, presented by the host |
 | `undo` | put back the playlist as it was before the last change |
+| `know` | learn for good: names of one person (`same`), a tie of two artists, the true genres of one, or a `note` |
+| `forget` | take back something learned |
+| `retell` | correct the reason of a passage, and have the host say it again |
+| `set` | how often and how long the host speaks, their tone, name, voice and language; never what they may cost |
 
 ## Design
 
 - **The AI only chooses among the actions.** What it answers is checked: a track number that does not exist, or an unknown action, is refused and said so. A track to add must be found on Spotify.
-- **Facts come from the data.** Links, credits, listens and articles are given to it. It says when it does not know. Ideas of tracks may be its own.
+- **The host knows more than the playlist.** They get the library and the listens in short, a sheet on each name they were told, and may ask for more sheets before they answer (at most 3 rounds). A sheet holds the graph around a name, the listens, the article and the owner's own words, never who recommended an album. They use what they know of music as well, and say when they are not sure.
+- **The host decides.** A criticism is repaired at once, not discussed: everything can be undone.
+- **What the owner teaches comes before every source.** It is kept in `radio.db`, makes links and genres like the rest, and is given to who writes the pieces. The pieces themselves still say only what their material holds.
 - **Every change can be undone**: the order before each change is kept in `radio.db`.
 - **A changed playlist keeps its dates**: tracks are taken off, put in and moved one by one, never all written again. A playlist that holds podcasts or files is left alone, as their places cannot be told.
 - **The host follows.** What they say names the track before: where the order changed, the old piece is dropped at once and a new one is made in the background, under the limit of the month. Changes made by hand in Spotify are followed at the next word.

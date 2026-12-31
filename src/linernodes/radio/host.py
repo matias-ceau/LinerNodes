@@ -133,6 +133,7 @@ def material(
     where: Sequence[int],
     story: Callable[[str], str],
     words: Callable[[Choice], str] = lambda choice: "",
+    corrected: Callable[[int], list[str]] = lambda place: [],
 ) -> list[dict[str, Any]]:
     """All the host may tell, for each place where they speak."""
     found = []
@@ -153,6 +154,7 @@ def material(
                     "about_the_album": story(album)[:ALBUM] if album else "",
                     "about_the_artist": "\n".join(map(story, artists))[:ARTIST],
                     "the_listener_wrote": words(choice)[:WORDS],
+                    "the_listener_corrected": corrected(place),
                 },
             }
         )
@@ -372,6 +374,8 @@ Rules:
 - Only what the MATERIAL says. Nothing from your own memory, not even if you are sure. When it \
 holds no story, stay with the credits and the link, and be brief.
 - "known" says how often the listener heard it: use it now and then, not each time.
+- "the_listener_corrected" is true, and comes before all the rest of the MATERIAL: tell it when it \
+explains the link, and never say anything against it.
 - "the_listener_wrote" comes from their own notes: when it says something of the music, you may \
 bring it up as theirs. Leave out their private life and the people close to them.
 - Speak to the listener in the polite form when the language has one ("vous" in French).

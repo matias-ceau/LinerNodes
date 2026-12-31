@@ -78,6 +78,9 @@ _SENTENCES = tuple(
     for said, french in (
         (r'The same tune, "(.+)"\.', "Le même air, « {0} »."),
         (r"(.+) wrote both\.", "Les deux sont de la plume de {0}."),
+        (r"Both are by (.+)\.", "Deux titres signés {0}."),
+        (r"(.+) and (.+) are both (.+)\.", "{0} et {1}, c'est {2}."),
+        (r"(.+) and (.+) are one and the same\.", "{0} et {1} ne font qu'un."),
         (r"Both came out on (.+?)\.", "Tous deux parus chez {0}."),
         (r"Both are (.+) and (.+)\.", "Les mêmes genres : {0} et {1}."),
         (r"Both are (.+)\.", "Le même genre : {0}."),

@@ -9,23 +9,29 @@ import json
 import re
 import sys
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager, redirect_stdout, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 import click
 
+from ..backend.database.database import LinerDatabase
 from ..config.config_manager import ConfigManager
+from ..history.store import HistoryStore, default_history_path
+from ..knowledge_graph import wikidata
 from ..knowledge_graph.lookups import LookupStore, default_lookups_path
-from ..radio import live, stories
+from ..knowledge_graph.polite_client import PoliteClient, ServiceError
+from ..radio import journal, live, settings, stories
+from ..radio.atlas import Atlas, Note
 from ..radio.host import HostError
+from ..radio.knowing import RECENT, Heard, Knowing, said
 from ..radio.openrouter import OpenRouterError
 from ..radio.playlist import Spoken
 from ..radio.spotify import Found, Spotify, SpotifyError
-from ..radio.store import Advice, RadioStore, Verdict
+from ..radio.store import Advice, Fact, RadioStore, Verdict
 from ..radio.talk import (
     LAST,
     Action,
@@ -39,13 +45,28 @@ from ..radio.talk import (
 from ..text import normalize_name
 from . import radio_commands
 from .radio_commands import Purse, _clear_errors, _json, _stories_of, every, radio
+from .radio_settings import Settings
 
 TOLD = 20_000  # characters of the articles given to answer
 FILES, PICTURE, TEXT = 4, 4_000_000, 20_000  # at most: files, bytes, characters
+ARTICLE = 2500  # characters of an article, or of a note, on a sheet
+SHEETS = 40_000  # bytes of all the sheets read for an answer
+MIND = "gemini-4-neon-medium"  # who answers: it thinks more than who writes
+ROUNDS = 3  # answers of the AI for one talk, the last one without looking further
 LOST = 900  # seconds after which a talk without an answer will have none
 CHANGES = ("remove", "ban", "move", "add", "order", "undo")
 OWN = re.compile(r"[0-9a-f]{16}")  # the ID of a playlist of the owner's files
 Later = Callable[[], list[str]]  # what takes minutes, and the lines that tell it
+
+
+class Fix(NamedTuple):
+    """How a passage is to be told again."""
+
+    why: str | None  # the true link, None when it was right
+    text: str  # what to tell
+
+
+Again = Mapping[tuple[str, str], Fix]  # by the recordings of the passage
 
 
 @dataclass
@@ -81,7 +102,7 @@ class Where(Protocol):
     def queue(self, uri: str) -> None: ...
     def skip(self) -> None: ...
     def put(self, place: Place, wanted: list[str], name: str = "") -> None: ...
-    def follow(self, place: Place) -> Later | None: ...
+    def follow(self, place: Place, again: Again | None = None) -> Later | None: ...
 
 
 class InSpotify:
@@ -118,8 +139,8 @@ class InSpotify:
         # It may tell the old name for a while.
         place.name = name or place.name
 
-    def follow(self, place: Place) -> Later | None:
-        return follow(place, self.store)
+    def follow(self, place: Place, again: Again | None = None) -> Later | None:
+        return follow(place, self.store, again)
 
 
 def where(store: RadioStore, link: str) -> Where:
@@ -181,7 +202,7 @@ def _placed(
     return Place(name, address, found, tracks, now, bool(known), order == uris)
 
 
-def follow(place: Place, store: RadioStore) -> Later | None:
+def follow(place: Place, store: RadioStore, again: Again | None = None) -> Later | None:
     """Bring the program to the playlist as it is. What is said wrongly now is dropped.
 
     Returns what makes the missing voices, if the host presents this playlist.
@@ -191,6 +212,7 @@ def follow(place: Place, store: RadioStore) -> Later | None:
     verdicts, kept = store.verdicts(), live.said_before(folder)
     pieces: dict[int, Spoken] = {}
     texts: dict[int, str] = {}
+    anew: dict[int, str] = {}  # to say again, with what to tell
     before = ""
     for number, choice in enumerate(choices):
         was = place.tracks[number]
@@ -199,7 +221,13 @@ def follow(place: Place, store: RadioStore) -> Later | None:
         refused = judged is not None and judged.verdict == "bad"
         # Refused after it was said: what was said may lean on it.
         voice, text = was.get("voice"), was.get("text") or ""
-        if refused and why:
+        fix = (again or {}).get((before, recording))
+        if fix:
+            voice, anew[number] = None, fix.text
+            if fix.why is not None:
+                kind = "tie" if fix.why else ""
+                choices[number] = replace(choice, kind=kind, why=fix.why)
+        elif refused and why:
             voice = None
         elif not voice and not refused:
             uri = choice.track.uri
@@ -207,7 +235,9 @@ def follow(place: Place, store: RadioStore) -> Later | None:
             voice, text = kept.get((uri, last), (None, ""))
         if voice:
             pieces[number], texts[number] = Spoken(f"voices/{voice}", "", 0), text
-        if refused:
+        if fix:
+            pass
+        elif refused:
             choices[number] = replace(choice, kind="", why="")
         elif why:
             choices[number] = replace(choice, kind=was.get("kind") or "", why=why)
@@ -232,6 +262,7 @@ def follow(place: Place, store: RadioStore) -> Later | None:
                 place.name,
                 every(),
                 beside=pieces,
+                again=anew,
             )
         voices = {
             (
@@ -324,6 +355,133 @@ def _told(place: Place, about: int | None, asked: str) -> dict[str, str]:
     return found
 
 
+def _knowing(store: RadioStore, config: ConfigManager) -> Knowing:
+    """All that the host may ask about, read from what is kept here."""
+    library, since = LinerDatabase(), int(time.time()) - RECENT
+    with library.connection() as conn:
+        atlas = Atlas(conn)
+        groups = dict(
+            conn.execute(
+                "SELECT entity_id, release_group_mbid FROM albums "
+                "WHERE release_group_mbid IS NOT NULL"
+            )
+        )
+        credits = dict(conn.execute("SELECT entity_id, artist_credit FROM albums"))
+    heard: list[Heard] = []
+    if default_history_path().exists():
+        with HistoryStore(default_history_path()) as history:
+            rows = history.conn.execute(
+                "SELECT artist, title, COUNT(*), MAX(listened_at), "
+                "SUM(listened_at > ?) FROM listens GROUP BY artist, title",
+                (since,),
+            )
+            heard = [Heard._make(row) for row in rows]
+    books: list[journal.Notebook | None] = []
+
+    def words(note: Note) -> str:
+        if note.kind not in ("album", "artist", "person"):
+            return ""
+        if not books:  # read once, and only when somebody asks
+            books.append(radio_commands._notebook(config))
+        if books[0] is None:
+            return ""
+        if note.kind == "album":
+            artist = credits.get(note.id) or ""
+            found = books[0].album(groups.get(note.id, ""), artist, note.name)
+        else:
+            found = books[0].person(note.id.removeprefix("artist:"), note.name)
+        return journal.own_words(found)[:ARTICLE] if found else ""
+
+    def article(note: Note) -> str:
+        key = groups.get(note.id, "") if note.kind == "album" else note.id
+        key = key.removeprefix("artist:")
+        if not wikidata.is_mbid(key):
+            return ""
+        contact = config.get("services", "contact")
+        contact = contact or config.get("listenbrainz", "contact")
+        with LookupStore(default_lookups_path()) as lookups:
+            with suppress(ServiceError):  # what is kept already will do
+                stories.ask(
+                    lookups, [key], lambda host: PoliteClient(host, contact, 0.5)
+                )
+            return stories.text(lookups, key)[:ARTICLE]
+
+    return Knowing(atlas, heard, store.facts(), article, words)
+
+
+def _answer(
+    store: RadioStore,
+    config: ConfigManager,
+    place: Place,
+    asked: str,
+    about: int | None,
+    pictures: list[bytes],
+    **more: Any,
+) -> Answer:
+    """What the host answers, once they read all they asked for."""
+    knowing, now = _knowing(store, config), int(time.time())
+    held = settings.shown(config.config.get("host") or {})
+    shown = ("id", "uri")
+    tracks = [
+        {k: v for k, v in one.items() if v and k not in shown}
+        for one in facts(place, store)
+    ]
+    names = knowing.named_in(asked)
+    if about:
+        names += [name for _, name in place.found[about - 1].artists]
+    read = {normalize_name(name): name for name in reversed(names)}
+    sheets = [knowing.sheet(name) for name in read.values()]
+    purse = Purse(store, config, place.name)
+    purse.mind = config.get("host", "mind", MIND)
+    told = {
+        "the_library_and_their_listens": knowing.whole(),
+        "their_playlists": [
+            one["name"] for one in live.read(live.default_folder())["playlists"]
+        ],
+        "how_you_speak": {k: held[k] for k in ("every", "length", "tone", "language")},
+        "they_taught": [{"fact": f.number, "says": said(f)} for f in store.facts()],
+        "articles": _told(place, about, asked),
+        "their_tastes": [a._asdict() for a in store.advice(now)],
+        "what_they_thought_of_the_whole": [
+            {"verdict": v.verdict, "note": v.note} for v in store.judged(place.address)
+        ],
+        "said_before": [
+            {"they": t.asked, "you": t.answer, "done": t.done}
+            for t in store.talks(LAST + 1)
+            if t.answer or t.done
+        ],
+        **more,
+    }
+    for left in reversed(range(ROUNDS)):
+        while len(sheets) > 1 and len(json.dumps(sheets).encode()) > SHEETS:
+            sheets.pop(0)  # the first ones were guesses, or served already
+        answer = understood(
+            purse.write(
+                prompt(
+                    asked,
+                    held["language"],
+                    place.name,
+                    tracks,
+                    place.now,
+                    about,
+                    held["name"],
+                    sheets,
+                    not left,
+                    **told,
+                ),
+                *([pictures] if pictures else []),
+            ),
+            len(place.found),
+        )
+        wanted = {normalize_name(one): one for one in answer.look}
+        new = [name for key, name in wanted.items() if key not in read]
+        if not answer.look:
+            return answer
+        read |= wanted
+        sheets += [knowing.sheet(name) for name in new]
+    raise TalkError("the host never answered")
+
+
 def discuss(
     store: RadioStore,
     asked: str,
@@ -346,38 +504,15 @@ def discuss(
         if actions is not None:
             answer = Answer("", [checked(_this(one, about), count) for one in actions])
         else:
-            shown = ("id", "uri")
-            tracks = [
-                {k: v for k, v in one.items() if v and k not in shown}
-                for one in facts(place, store)
-            ]
-            now = int(time.time())
-            answer = understood(
-                Purse(store, config, place.name).write(
-                    prompt(
-                        asked,
-                        config.get("host", "language", "French"),
-                        place.name,
-                        tracks,
-                        place.now,
-                        about,
-                        articles=_told(place, about, asked),
-                        their_tastes=[a._asdict() for a in store.advice(now)],
-                        what_they_thought_of_the_whole=[
-                            {"verdict": v.verdict, "note": v.note}
-                            for v in store.judged(place.address)
-                        ],
-                        said_before=[
-                            {"they": t.asked, "you": t.answer, "done": t.done}
-                            for t in store.talks(LAST + 1)
-                            if t.answer or t.done
-                        ],
-                        **there.told(asked),
-                        **({"files": texts} if texts else {}),
-                    ),
-                    *([pictures] if pictures else []),
-                ),
-                count,
+            answer = _answer(
+                store,
+                config,
+                place,
+                asked,
+                about,
+                pictures,
+                **there.told(asked),
+                **({"files": texts} if texts else {}),
             )
         done, new = _do(there, store, place, answer.actions)
         if new is not None:
@@ -415,7 +550,8 @@ def _do(
 ) -> tuple[list[str], Later | None]:
     """Do what is quick. Return a line for each, and how to make the voices missed."""
     now, done = int(time.time()), []
-    judged = False
+    judged = learned = False
+    again: dict[tuple[str, str], Fix] = {}
     for one in actions:
         number = one.get("track")
         what = place.found[number - 1] if number else None
@@ -447,6 +583,27 @@ def _do(
             case "host":
                 store.advise(Advice("host", one["text"], "so", None, now))
                 done.append(f"Consigne pour l'animateur : {one['text']}")
+            case "know":
+                fact = store.learn(now, one["kind"], one["names"], one["text"])
+                learned = True
+                done.append(f"Retenu : {_french(fact)}")
+            case "forget":
+                fact = store.unlearn(now, one["fact"])
+                learned = learned or fact is not None
+                done.append(f"Oublié : {_french(fact)}" if fact else "Rien à oublier")
+            case "retell" if number:
+                if not place.hosted:
+                    done.append("Cette playlist n'a pas d'animateur")
+                    continue
+                again[place.pair(number)] = Fix(one["why"], one["text"])
+                done.append(f"Le passage vers {title} va être redit")
+            case "set":
+                asked = {k: v for k, v in one.items() if k != "do"}
+                try:
+                    Settings().change(asked)
+                    done += [f"Réglé, {_SET[k]} : {v}" for k, v in asked.items()]
+                except ValueError as error:
+                    done.append(f"Pas réglé : {error}")
             case "queue":
                 same = there.find(one["artist"], one["title"])
                 if same is None:
@@ -462,10 +619,35 @@ def _do(
         told = _change(there, store, place, changes)
         done += told
         if told and place.hosted:
-            return done, there.follow(there.again(place))
-    if judged and place.hosted:
-        return done, there.follow(place)
+            return done, there.follow(there.again(place), again)
+    if (judged or learned or again) and place.hosted:
+        return done, there.follow(place, again)
     return done, None
+
+
+_SET = {
+    "every": "titres entre deux interventions",
+    "length": "longueur",
+    "tone": "ton",
+    "voice": "voix",
+    "name": "nom",
+    "language": "langue",
+}
+
+
+def _french(fact: Fact) -> str:
+    match fact.kind, fact.names:
+        case "same", names:
+            return f"{', '.join(names[:-1])} et {names[-1]} ne font qu'un"
+        case "genres", [one, *genres]:
+            return f"{one}, c'est : {', '.join(genres)}"
+        case "member_of", [one, other]:
+            return f"{one} a fait partie de {other}"
+        case "influenced_by", [one, other]:
+            return f"{other} a influencé {one}"
+        case "taught_by", [one, other]:
+            return f"{other} a été le professeur de {one}"
+    return f"{', '.join(fact.names)} : {fact.text}" if fact.names else fact.text
 
 
 def _change(
@@ -798,7 +980,10 @@ def radio_do(actions: str, link: str, as_json: bool) -> None:
     order: tracks (all the numbers)    undo    queue: artist, title
     judge: verdict (good, bad, none), track, note; without track, the whole playlist
     advise: says (more, less, never), kind (artist, album, genre), name, days
-    host: text    make: from, genre, mood, tracks, discover
+    host: text    set: every, length, tone, voice, name, language
+    know: kind (same, member_of, influenced_by, taught_by, genres, note), names, text
+    forget: fact    retell: track, why (the true link), text (what to tell)
+    make: from, genre, mood, tracks, discover
     create: name, tracks (each with artist and title)
     """
     try:

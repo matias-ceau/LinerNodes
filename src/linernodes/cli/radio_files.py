@@ -20,7 +20,7 @@ from ..radio.store import RadioStore
 from ..radio.talk import TalkError
 from . import radio_commands
 from .radio_commands import every
-from .radio_talk import Later, Place, _in_turn
+from .radio_talk import Again, Later, Place, _in_turn
 
 PIECES = "own pieces.json"  # what the voices put aside came between
 # The tracks around a piece of the host: it holds only there.
@@ -63,7 +63,7 @@ class InFiles:
                 continue
             if piece:
                 self.pieces[item.path, before] = piece
-            reasons.append(item.why)
+            reasons.append(item.why or None)
             before, piece = item.path, None
         place = Place(name, link, [], [], None, bool(self.pieces), True)
         tracks = [self._track(item.path, item) for item in self.items]
@@ -218,12 +218,18 @@ class InFiles:
     def _voices(self) -> Path:
         return self.path.with_name(f"{self.path.stem} voices")
 
-    def follow(self, place: Place) -> Later | None:
+    def follow(self, place: Place, again: Again | None = None) -> Later | None:
         """Drop what is refused now, and return what makes the missing voices."""
         dropped = dict(self.pieces)
-        self._fill(
-            place, [c.track for c in self.choices], [c.why for c in self.choices]
-        )
+        reasons = [c.why or None for c in self.choices]
+        anew: dict[Passage, str] = {}  # to say again, with what to tell
+        for number in range(len(self.choices)):
+            if fix := (again or {}).get(place.pair(number + 1)):
+                anew[self._passage(number)] = fix.text
+                self.pieces.pop(self._passage(number), None)
+                if fix.why is not None:
+                    reasons[number] = fix.why
+        self._fill(place, [c.track for c in self.choices], reasons)
         self._remember({k: v for k, v in dropped.items() if k not in self.pieces})
         self._write(place)
         if not place.hosted:
@@ -243,6 +249,11 @@ class InFiles:
                     name,
                     every(),
                     beside=beside,
+                    again={
+                        n: anew[self._passage(n)]
+                        for n in range(len(self.choices))
+                        if self._passage(n) in anew
+                    },
                 )
                 if not made:
                     return []

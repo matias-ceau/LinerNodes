@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from os import fsdecode
@@ -19,6 +19,9 @@ from ..knowledge_graph.musicbrainz_credits import VARIOUS_ARTISTS
 from ..knowledge_graph.note_credits import CreditsGraph
 from ..text import is_utf8, normalize_name, normalize_title
 
+# How MusicBrainz ties the names of one person: AFX, Aphex Twin and Richard D. James.
+SAME = ("is person", "artist rename")
+SURE = 0.9  # of the listens of a name go to one artist: it is them
 VARIOUS = f"artist:{VARIOUS_ARTISTS}"
 KNOWN = 3  # heard this often, a track is known
 SHORTEST = 60
@@ -150,6 +153,23 @@ class Shelf:
                 "SELECT recording_msid, track_id FROM listen_tracks"
             ):
                 matched[track].append(msid)
+            self._same: dict[str, set[str]] = defaultdict(set)
+            for one, other in conn.execute(
+                "SELECT source_id, target_id FROM relationships "
+                "WHERE relationship_type = 'related_to' AND role IN (?, ?)",
+                SAME,
+            ):
+                self._same[one].add(other)
+                self._same[other].add(one)
+            self._listened = dict(
+                conn.execute("SELECT entity_id, listens FROM entity_listens")
+            )
+        self._true_genres: dict[str, frozenset[str]] = {}
+        self._called: dict[str, str] = {}  # name -> artist, once it was looked for
+        self._bearers: dict[str, set[str]] = defaultdict(set)
+        for person in self.graph.people:
+            for name in self.graph.known.get(person, ()):
+                self._bearers[normalize_name(name)].add(person)
         self.songs: dict[str, str] = {}  # path -> its own item on Wikidata, if known
         self.listens = listens = _listens(history)
         self.genres = genres
@@ -237,6 +257,82 @@ class Shelf:
         self.tracks = [*self.tracks, *tracks]
         self._index()
 
+    # --- Who is who
+
+    def called(self, name: str) -> str:
+        """The artist of this name, when it is sure which one. Else nothing."""
+        key = normalize_name(name)
+        if key not in self._called:
+            some = self._bearers.get(key, set())
+            by = {one: self._listened.get(one, 0) for one in some}
+            best = max(sorted(by), key=lambda one: by[one], default="")
+            alone = len(some) == 1 or (
+                by.get(best, 0) and by[best] >= SURE * sum(by.values())
+            )
+            self._called[key] = best if alone else ""
+        return self._called[key]
+
+    def learn(
+        self,
+        same: Iterable[Collection[str]] = (),
+        ties: Iterable[tuple[str, str, str]] = (),
+        genres: Iterable[Sequence[str]] = (),  # an artist, then what they play
+    ) -> None:
+        """What the owner taught: names of one person, ties of two artists, genres.
+
+        The tracks whose artist nobody identified then get theirs, when the name is enough.
+        """
+        for names in same:
+            ids = {self._taught(name) for name in names}
+            for one in ids:
+                self._same[one] |= ids - {one}
+        for kind, one, other in ties:
+            if (kind, False) in self.graph.ties:
+                first, second = self._taught(one), self._taught(other)
+                self.graph.ties[kind, False][first].add(second)
+                self.graph.ties[kind, True][second].add(first)
+        for track in self.tracks:
+            if not track.artists and (who := self.called(track.artist)):
+                track.artists = frozenset({who})
+        by_name = {normalize_name(n): i for i, n in sorted(self.genre_names.items())}
+        for artist, *names in genres:
+            for name in names:
+                key = normalize_name(name)
+                identity = by_name.setdefault(key, f"genre:name:{key}")
+                self.genre_names.setdefault(identity, name.title())
+            self._true_genres[normalize_name(artist)] = frozenset(
+                by_name[normalize_name(name)] for name in names
+            )
+        self._index()
+
+    def _taught(self, name: str) -> str:
+        identity = self.called(name)
+        if not identity:
+            key = normalize_name(name)
+            identity = self._called[key] = f"artist:name:{key}"
+            self.graph.names.setdefault(identity, name)
+            self.graph.known[identity].add(name)
+        return identity
+
+    def same(self, artist: str) -> set[str]:
+        """The other names of an artist."""
+        found, left = {artist}, [artist]
+        while left:
+            for other in self._same.get(left.pop(), ()):
+                if other not in found:
+                    found.add(other)
+                    left.append(other)
+        return found - {artist}
+
+    def one_person(self, artist: str, other: str) -> str:
+        """Why two names are one person, in a sentence."""
+        me, them = self.name(artist), self.name(other)
+        between = self._same[artist] & self._same[other]
+        # A name said by the owner is linked to all the others: nobody is in the middle.
+        if len(between) == 1 and other not in self._same[artist]:
+            return f"{me} and {them} are both {self.name(min(between))}."
+        return f"{me} and {them} are one and the same."
+
     def _index(self) -> None:
         self.on_tune: dict[str, list[Track]] = defaultdict(list)
         self.by_player: dict[str, list[Track]] = defaultdict(list)
@@ -245,6 +341,9 @@ class Shelf:
         self.of_genre: dict[str, list[Track]] = defaultdict(list)
         self.on_label: dict[str, list[Track]] = defaultdict(list)
         for track in self.tracks:
+            if self._true_genres:
+                known = self._true_genres.get(normalize_name(track.artist))
+                track.genres = known or track.genres
             for keys, index in (
                 (track.tunes, self.on_tune),
                 (track.players.keys() | track.artists, self.by_player),
@@ -274,6 +373,10 @@ class Shelf:
             ]
             yield Link("musician", person, 1, tuple(others))
         for artist in sorted(track.artists):
+            for other in sorted(self.same(artist)):
+                found = tuple(self.by_artist.get(other, ()))
+                why = self.one_person(artist, other)
+                yield Link("tie", f"same {other}", 1, found, why)
             yield from self._ties(artist)
         for writer in sorted(track.writers):
             others = [t for t in self.by_writer[writer] if not t.tunes & track.tunes]
@@ -362,6 +465,9 @@ class Shelf:
             said.append(f"Heard {times}, last in {last}{where}.")
         else:
             said.append("On your shelf, never heard.")
+        names = {self.name(o) for a in track.artists for o in self.same(a)}
+        if names := sorted(names - {track.artist, "?"})[:6]:
+            said.append(f"{track.artist} is also known as {', '.join(names)}.")
         others = []
         for person, roles in track.players.items():
             if person not in track.artists:

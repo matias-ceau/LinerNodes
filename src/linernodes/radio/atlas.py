@@ -15,6 +15,7 @@ from typing import Any
 
 from ..text import normalize_name, normalize_title
 from .french import role
+from .shelf import SAME
 
 MOST = 60  # notes of one map
 # How many of each kind come next to the one in the middle, in this order.
@@ -41,6 +42,7 @@ class Note:
     listens: int = 0
     last_at: int = 0
     links: set[str] = field(default_factory=set)
+    same: set[str] = field(default_factory=set)  # the other names of a person
 
 
 class Atlas:
@@ -83,6 +85,15 @@ class Atlas:
             TIES,
         ):
             self._link(one, other)
+        for one, other in conn.execute(
+            "SELECT source_id, target_id FROM relationships "
+            "WHERE relationship_type = 'related_to' AND role IN (?, ?)",
+            SAME,
+        ):
+            self._link(one, other)
+            if one in self.notes and other in self.notes:
+                self.notes[one].same.add(other)
+                self.notes[other].same.add(one)
         for identity, listens, last_at in conn.execute(
             "SELECT entity_id, listens, last_at FROM entity_listens"
         ):
