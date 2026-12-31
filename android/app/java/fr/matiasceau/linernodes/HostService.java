@@ -54,6 +54,7 @@ public final class HostService extends Service {
     static final String SPOTIFY = "com.spotify.music";
 
     // What the screen shows.
+    static final String SPEAKS = "L'animateur parle";
     static volatile boolean running;
     static volatile String status = "";
     static volatile long spotifyAt;
@@ -321,7 +322,7 @@ public final class HostService extends Service {
         note("speaking");
         // The track then begins again from its first note.
         if (remote != null && position() < BEGINNING) remote.getTransportControls().seekTo(0);
-        show("L'animateur parle");
+        show(SPEAKS);
         return true;
     }
 
@@ -495,7 +496,8 @@ public final class HostService extends Service {
                 : track != null ? track.title + " – " + track.artist
                 : "Prêt à parler entre les morceaux";
         Notification.Builder made = new Notification.Builder(this, "host")
-                .setSmallIcon(R.drawable.mic).setContentTitle("Animateur").setContentText(line)
+                .setSmallIcon(R.drawable.logo).setColor(getColor(R.color.petrol))
+                .setContentTitle("Animateur").setContentText(line)
                 .setOngoing(true).setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setContentIntent(PendingIntent.getActivity(this, 0,
                         new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE));

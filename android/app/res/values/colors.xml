@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Two inks, as on a sleeve printed in two passes. docs/identity.md gives the contrasts. -->
+<resources>
+    <color name="petrol">#0F4A4C</color>
+    <color name="pink">#FFB59B</color>
+
+    <color name="paper">#FFEAE1</color>
+    <color name="card">#FFF7F3</color>
+    <color name="ink">#0C3B3D</color>
+    <color name="ink_soft">#3D6263</color>
+    <color name="line">#5C7F7F</color>
+    <color name="strong">@color/petrol</color>
+    <color name="on_strong">#FFEAE1</color>
+    <!-- What the host does, and only that. -->
+    <color name="voice">@color/pink</color>
+    <color name="on_voice">#0C3B3D</color>
+    <color name="ripple">#33808080</color>
+    <color name="sleeve">@color/petrol</color>
+    <color name="sleeve_sign">@color/pink</color>
+</resources>

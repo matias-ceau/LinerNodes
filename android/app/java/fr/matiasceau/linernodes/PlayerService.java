@@ -510,7 +510,8 @@ public final class PlayerService extends Service {
 
     private Notification notification() {
         Radio.Item item = current();
-        return new Notification.Builder(this, "player").setSmallIcon(R.drawable.mic)
+        return new Notification.Builder(this, "player").setSmallIcon(R.drawable.logo)
+                .setColor(getColor(R.color.petrol))
                 .setContentTitle(item == null ? "LinerNodes" : item.title)
                 .setContentText(item == null ? "" : item.host ? "L'animateur" : item.artist)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
