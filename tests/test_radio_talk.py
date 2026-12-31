@@ -288,6 +288,19 @@ def test_a_track_not_found_is_told(mine):
     ]
 
 
+def test_a_track_stays_when_what_replaces_it_is_not_found(mine):
+    before = titles()
+    lost = {"do": "add", "artist": "The Band", "title": "Nothing"}
+    said = do({"do": "remove", "track": 2}, lost)
+    assert said["done"] == [
+        "Introuvable : Nothing, The Band",
+        "Rien n'est retiré, faute de remplaçant",
+    ]
+    assert titles() == before
+    do({"do": "ban", "track": 2}, lost)
+    assert len(titles()) == len(before) - 1
+
+
 def test_the_track_that_plays_is_skipped_when_taken_off(mine):
     mine.playing = uri(71)
     do({"do": "ban", "track": 2})

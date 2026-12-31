@@ -154,12 +154,14 @@ def edited(
 ) -> list[str]:
     """The playlist once changed. `find` gives the address of a track by artist and title.
 
-    The numbers are those of the playlist before any change.
+    The numbers are those of the playlist before any change. When none of the tracks
+    to add is found, none is taken off: they may be what was to replace it.
     """
     slots: list[tuple[int, str]] = list(enumerate(uris, 1))
     gone: set[int] = set()
     last: dict[int, tuple[int, str]] = {}  # what was put after a track already
     news = 0  # numbers under 0, for what is added
+    found: list[bool] = []
     for one in actions:
         if one["do"] == "order":
             places = {n: slot for n, slot in enumerate(slots, 1)}
@@ -176,6 +178,7 @@ def edited(
             slots.remove(slot)
         else:
             uri = find(one["artist"], one["title"])
+            found.append(uri is not None)
             if uri is None or uri in {u for _, u in slots}:
                 continue
             news -= 1
@@ -186,6 +189,8 @@ def edited(
             anchor = next((s for s in slots if s[0] == after), None)
         slots.insert(slots.index(anchor) + 1 if anchor else 0, slot)
         last[after] = slot
+    if found and not any(found):
+        gone = {one["track"] for one in actions if one["do"] == "ban"}
     return [uri for number, uri in slots if number not in gone]
 
 

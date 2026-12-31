@@ -487,6 +487,10 @@ def _change(
             return ["Rien à annuler dans cette playlist"]
     else:
         wanted = edited(old, changes, search)
+        kinds = [one["do"] for one in changes]
+        missing = sum(one.startswith("Introuvable") for one in done)
+        if "remove" in kinds and 0 < kinds.count("add") == missing:
+            done.append("Rien n'est retiré, faute de remplaçant")
     if not wanted:
         return [*done, "La playlist serait vide : rien n'est changé"]
     if wanted == old:
