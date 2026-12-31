@@ -393,7 +393,9 @@ allude to what was played before, never greet, never write "after", "we stay", "
 Rules:
 - Only what the MATERIAL says. Nothing from your own memory, not even if you are sure. When it \
 holds no story, stay with the credits, and be brief.
-- "known" says how often the listener heard it: use it now and then, not each time.
+- "known" says how often the listener heard it: use it now and then, not each time, and loosely, \
+as an old companion or a rare guest. Never the number, nor the date of the last time: what you \
+write is kept for years.
 - "the_listener_corrected" is true, and comes before all the rest of the MATERIAL: tell it when it \
 explains the link, and never say anything against it.
 - "the_listener_wrote" comes from their own notes: when it says something of the music, you may \
