@@ -63,6 +63,10 @@ class Told(NamedTuple):
     story: str | None = None  # what lasts of it, None until somebody looked
 
 
+# "awaited" until all they say is made, "there" then, "silent" when sent away.
+Presence = Literal["awaited", "there", "silent"]
+
+
 class Fact(NamedTuple):
     """What the owner corrected or taught: it comes before every other source."""
 
@@ -222,6 +226,15 @@ MIGRATIONS = (
     CREATE TRIGGER facts_are_kept BEFORE DELETE ON facts
     BEGIN SELECT RAISE(ABORT, 'what was taught is never deleted'); END;
     """,
+    # Whether the host is wanted in a playlist, so that an order outlives a restart.
+    """
+    CREATE TABLE presence (
+        playlist TEXT PRIMARY KEY,
+        state TEXT NOT NULL,
+        changed_at INTEGER NOT NULL,
+        trouble TEXT NOT NULL
+    );
+    """,
 )
 
 
@@ -349,6 +362,21 @@ class RadioStore:
                     "UPDATE facts SET withdrawn_at = ? WHERE id = ?", (at, number)
                 )
         return found
+
+    def attend(
+        self, at: int, playlist: str, state: Presence, trouble: str = ""
+    ) -> None:
+        """Note where the host stands in a playlist, by its address or its ID."""
+        with self.conn:
+            self.conn.execute(
+                "INSERT OR REPLACE INTO presence VALUES (?, ?, ?, ?)",
+                (playlist, state, at, trouble),
+            )
+
+    def presence(self) -> dict[str, tuple[Presence, str]]:
+        """Where the host stands, and what stopped them, by playlist."""
+        rows = self.conn.execute("SELECT playlist, state, trouble FROM presence")
+        return {one: (state, trouble) for one, state, trouble in rows}
 
     def facts(self) -> list[Fact]:
         rows = self.conn.execute(

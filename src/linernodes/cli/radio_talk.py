@@ -102,7 +102,9 @@ class Where(Protocol):
     def queue(self, uri: str) -> None: ...
     def skip(self) -> None: ...
     def put(self, place: Place, wanted: list[str], name: str = "") -> None: ...
-    def follow(self, place: Place, again: Again | None = None) -> Later | None: ...
+    def follow(
+        self, place: Place, again: Again | None = None, host: bool | None = None
+    ) -> Later | None: ...
 
 
 class InSpotify:
@@ -139,8 +141,10 @@ class InSpotify:
         # It may tell the old name for a while.
         place.name = name or place.name
 
-    def follow(self, place: Place, again: Again | None = None) -> Later | None:
-        return follow(place, self.store, again)
+    def follow(
+        self, place: Place, again: Again | None = None, host: bool | None = None
+    ) -> Later | None:
+        return follow(place, self.store, again, host)
 
 
 def where(store: RadioStore, link: str) -> Where:
@@ -202,12 +206,19 @@ def _placed(
     return Place(name, address, found, tracks, now, bool(known), order == uris)
 
 
-def follow(place: Place, store: RadioStore, again: Again | None = None) -> Later | None:
+def follow(
+    place: Place,
+    store: RadioStore,
+    again: Again | None = None,
+    host: bool | None = None,  # to bring them, or to send them away
+) -> Later | None:
     """Bring the program to the playlist as it is. What is said wrongly now is dropped.
 
     Returns what makes the missing voices, if the host presents this playlist.
     """
     folder, now = live.default_folder(), int(time.time())
+    state = store.presence().get(place.address, ("", ""))[0]
+    silent = not host if host is not None else state == "silent"
     shelf, choices = radio_commands._picked(place.found)
     verdicts, kept = store.verdicts(), live.said_before(folder)
     pieces: dict[int, Spoken] = {}
@@ -227,7 +238,7 @@ def follow(place: Place, store: RadioStore, again: Again | None = None) -> Later
             if fix.why is not None:
                 kind = "tie" if fix.why else ""
                 choices[number] = replace(choice, kind=kind, why=fix.why)
-        elif refused and why:
+        elif refused and why or silent:
             voice = None
         elif not voice and not refused:
             uri = choice.track.uri
@@ -247,35 +258,101 @@ def follow(place: Place, store: RadioStore, again: Again | None = None) -> Later
         for t in live.read(folder)["tracks"]
         if t.get("playlist") == place.address
     )
+    speaks = not silent and (speaks or bool(host) or state == "awaited")
     about = _stories_of(shelf, choices)
     live.save(folder, choices, pieces, texts, now, place.address, place.name, about)
+    if silent:
+        store.attend(now, place.address, "silent")
     if not speaks:
         return None
+    store.attend(now, place.address, "awaited")
 
     def later() -> list[str]:
-        with RadioStore() as own:  # another thread may do it
-            made, said = radio_commands._present(
+        ways = [
+            (c.track.uri, choices[n - 1].track.uri if n else None)
+            for n, c in enumerate(choices)
+        ]
+        with attending(place.address) as own:  # another thread may do it
+            there = {
+                (t["uri"], t["after"])
+                for t in live.read(folder)["tracks"]
+                if t.get("playlist") == place.address and t.get("voice")
+            }
+
+            def ready(
+                made: Mapping[int, Spoken],
+                said: Mapping[int, str],
+                more: bool,
+                trouble: str,
+            ) -> None:
+                if not more:
+                    attended(own, place.address, trouble)
+                if sent_away(own, place.address):
+                    return
+                voices = {
+                    ways[n]: (Path(p.file).name, said[n]) for n, p in made.items()
+                }
+                live.add_voices(folder, place.address, voices, int(time.time()))
+
+            radio_commands._present(
                 shelf,
                 choices,
                 own,
                 folder / "voices",
                 place.name,
                 every(),
-                beside=pieces,
+                beside={n for n, way in enumerate(ways) if way in there},
                 again=anew,
+                ready=ready,
             )
-        voices = {
-            (
-                choices[n].track.uri,
-                choices[n - 1].track.uri if n else None,
-            ): (Path(piece.file).name, one["text"])
-            for (n, piece), one in zip(made.items(), said, strict=True)
-        }
-        if voices:
-            live.add_voices(folder, place.address, voices, int(time.time()))
         return []
 
     return later
+
+
+@contextmanager
+def attending(playlist: str) -> Iterator[RadioStore]:
+    """One host at a time, whoever asked: two would say, and cost, the same twice."""
+    folder = live.default_folder()
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / ".speaking").open("w") as lock, RadioStore() as store:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            yield store
+        except TalkError:  # it is gone: nobody is awaited there
+            attended(store, playlist)
+            raise
+        except Exception as error:
+            attended(store, playlist, str(error) or type(error).__name__)
+            raise
+
+
+def attended(store: RadioStore, playlist: str, trouble: str = "") -> None:
+    """All is said, or something stopped the host: then they are still awaited."""
+    if not sent_away(store, playlist):
+        state = "awaited" if trouble else "there"
+        store.attend(int(time.time()), playlist, state, trouble)
+
+
+def sent_away(store: RadioStore, playlist: str) -> bool:
+    return store.presence().get(playlist, ("", ""))[0] == "silent"
+
+
+def bring(link: str, name: str = "") -> list[str]:
+    """Have the host speak in a playlist, wherever they are missed."""
+    try:
+        with RadioStore() as store:
+            there = where(store, link)
+            with _in_turn():
+                place = there.look(link)
+                place.name = place.name or name
+                later = there.follow(place, host=True)
+    except Exception as error:
+        gone = isinstance(error, TalkError)
+        with RadioStore() as store:
+            attended(store, link, "" if gone else str(error) or type(error).__name__)
+        raise
+    return later() if later else []
 
 
 def find(spotify: Spotify, artist: str, title: str) -> Found | None:
@@ -409,6 +486,19 @@ def _knowing(store: RadioStore, config: ConfigManager) -> Knowing:
     return Knowing(atlas, heard, store.facts(), article, words)
 
 
+def _speaks(store: RadioStore, place: Place) -> str:
+    state, trouble = store.presence().get(place.address, ("", ""))
+    count = sum(bool(track.get("voice")) for track in place.tracks)
+    said = f"yes, before {count} tracks" if count else "no"
+    if state == "awaited" and trouble:
+        return f"{said}. The rest could not be made: {trouble}"
+    return (
+        f"{said}. More is being made now, for some minutes"
+        if state == "awaited"
+        else said
+    )
+
+
 def _answer(
     store: RadioStore,
     config: ConfigManager,
@@ -438,6 +528,7 @@ def _answer(
         "their_playlists": [
             one["name"] for one in live.read(live.default_folder())["playlists"]
         ],
+        "you_speak_in_this_playlist": _speaks(store, place),
         "how_you_speak": {k: held[k] for k in ("every", "length", "tone", "language")},
         "they_taught": [{"fact": f.number, "says": said(f)} for f in store.facts()],
         "articles": _told(place, about, asked),
@@ -551,6 +642,7 @@ def _do(
     """Do what is quick. Return a line for each, and how to make the voices missed."""
     now, done = int(time.time()), []
     judged = learned = False
+    host: bool | None = None
     again: dict[tuple[str, str], Fix] = {}
     for one in actions:
         number = one.get("track")
@@ -597,6 +689,13 @@ def _do(
                     continue
                 again[place.pair(number)] = Fix(one["why"], one["text"])
                 done.append(f"Le passage vers {title} va être redit")
+            case "speak" | "silence" as asked_:
+                host = asked_ == "speak"
+                done.append(
+                    "Interventions en préparation"
+                    if host
+                    else "Plus d'intervention dans cette playlist"
+                )
             case "set":
                 asked = {k: v for k, v in one.items() if k != "do"}
                 try:
@@ -618,10 +717,10 @@ def _do(
     if changes:
         told = _change(there, store, place, changes)
         done += told
-        if told and place.hosted:
-            return done, there.follow(there.again(place), again)
-    if (judged or learned or again) and place.hosted:
-        return done, there.follow(place, again)
+        if told and (place.hosted or host):
+            return done, there.follow(there.again(place), again, host)
+    if host is not None or (judged or learned or again) and place.hosted:
+        return done, there.follow(place, again, host)
     return done, None
 
 
@@ -792,10 +891,12 @@ def _long(spotify: Spotify, one: Action) -> list[str]:
         raise TalkError("aucun de ces titres n'est sur Spotify")
     address = spotify.create(one["name"], uris)
     made = [f"Playlist créée, « {one['name']} », {len(uris)} titres : {address}"]
-    try:
-        _run(radio_commands.radio_present, playlist=address, every=3, stop=False)
-    except click.ClickException as error:
-        made.append(f"Sans animateur : {error.message}")
+    with RadioStore() as store:
+        store.attend(int(time.time()), address, "awaited")
+    bring(address, one["name"])
+    with RadioStore() as store:
+        if trouble := store.presence()[address][1]:
+            made.append(f"Interventions incomplètes : {trouble}")
     return made + missing
 
 
@@ -892,6 +993,15 @@ class Desk:
             number = store.ask(int(time.time()), link, about, shown)
         _watched(self.quick, self._hold, number, text, link, uri, actions, files)
         return number
+
+    def resume(self) -> None:
+        """Go on with what the host had to say when the service was stopped."""
+        with RadioStore() as store:
+            left = [
+                k for k, (state, _) in store.presence().items() if state == "awaited"
+            ]
+        for playlist in left:
+            _watched(self.slow, bring, playlist)
 
     def _hold(self, number: int, *said: Any) -> None:
         for one in hold(number, *said):

@@ -51,7 +51,7 @@ from ..radio.host import (
     write,
 )
 from ..radio.knowing import touching
-from ..radio.local import Item, Local
+from ..radio.local import Item, Local, file_id
 from ..radio.locate import Locator
 from ..radio.navidrome import last_played, opinions
 from ..radio.openrouter import OpenRouter, OpenRouterError, find_key
@@ -463,6 +463,7 @@ def radio_navidrome(
             _present(shelf, choices, store, voices, name, every) if host else ({}, [])
         )
         write_playlist(path, choices, shelf.music, name, music, pieces)
+        store.attend(int(time.time()), file_id(path), "there")
         _remember(store, choices)
         # What was said stays in the store, and its sound out of sight of Navidrome.
         kept = {Path(piece.file).name for piece in pieces.values()}
@@ -525,6 +526,10 @@ class Purse:
         return text
 
 
+# The new pieces and their texts by place, whether more come, and what stopped the host.
+Ready = Callable[[Mapping[int, Spoken], Mapping[int, str], bool, str], None]
+
+
 def _present(
     shelf: Shelf,
     choices: list[Choice],
@@ -537,12 +542,17 @@ def _present(
     | None = None,  # speak only where they are missed around these
     again: Mapping[int, str]
     | None = None,  # and here, whatever is around: what to tell
+    ready: Ready | None = None,
 ) -> tuple[dict[int, Spoken], list[dict[str, str]]]:
     """What the host says, by the number of the track it comes before.
 
     A radio without its host is still a radio: what fails is told, and left out.
+    `ready` gets the pieces as they are made, and is always called at the end.
     """
     config, now = ConfigManager(), int(time.time())
+    fresh: dict[int, Spoken] = {}
+    texts: dict[int, str] = {}
+    trouble = ""
     spoken: dict[int, Spoken] = {}
     said: list[dict[str, str]] = []
     purse = Purse(store, config, playlist)
@@ -564,6 +574,8 @@ def _present(
             elif stories_first:
                 where = places(choices, every, told(shelf, story))
             if not where:
+                if ready:
+                    ready({}, {}, False, "")
                 return spoken, said
             book, facts = _notebook(config), store.facts()
 
@@ -617,7 +629,9 @@ def _present(
                     track = choices[piece.place].track
                     title = f"Radio: {track.artist}, {track.title}"
                     sound_, _ = call.result()
-                    spoken[piece.place] = record(sound_, piece.text, title, folder)
+                    made = record(sound_, piece.text, title, folder)
+                    spoken[piece.place] = fresh[piece.place] = made
+                    texts[piece.place] = piece.text
                     said.append(
                         {
                             "before": track.title,
@@ -625,8 +639,14 @@ def _present(
                             "text": piece.text,
                         }
                     )
+                if ready and pieces:
+                    ready(fresh, texts, True, "")
+                    fresh = {}
     except (HostError, OpenRouterError, ServiceError) as error:
         click.echo(f"The host is cut short: {error}", err=True)
+        trouble = str(error) or type(error).__name__
+    if ready:
+        ready(fresh, texts, False, trouble)
     if said:
         _write_down(store, config, purse)
     return spoken, said
@@ -844,6 +864,7 @@ def radio_spotify(
             now = int(time.time())
             about = _stories_of(shelf, choices)
             live.save(folder, choices, pieces, texts, now, address, NAME, about)
+            store.attend(now, address, "there")
             _print_said(said, as_json)
             last = f"{len(choices)} tracks: {address}"
             _print(shelf, choices, as_json, last, playlist=address, host=said)
@@ -1102,6 +1123,8 @@ def radio_present(playlist: str, every: int, stop: bool, as_json: bool) -> None:
         folder, now = live.default_folder(), int(time.time())
         if stop:
             live.save(folder, [], {}, {}, now, address)
+            with RadioStore() as store:
+                store.attend(now, address, "silent")
             click.echo(f"The host left {name}.")
             return
         if not found:
@@ -1114,6 +1137,7 @@ def radio_present(playlist: str, every: int, stop: bool, as_json: bool) -> None:
             if not pieces:
                 raise click.ClickException("The host said nothing: nothing changed.")
             _remember(store, choices)
+            store.attend(now, address, "there")
         texts = dict(zip(pieces, (one["text"] for one in said), strict=True))
         about = _stories_of(shelf, choices)
         live.save(folder, choices, pieces, texts, now, address, name, about)
@@ -1175,6 +1199,7 @@ def radio_serve(port: int) -> None:
         live.server(folder, port, say, tell, local, heard) as server,
     ):
         server.talk, server.talks = desk.talk, desk.talks
+        desk.resume()
         server.covers = radio_covers.shown
         server.settings = radio_settings.Settings()
         server.atlas = radio_atlas.Atlases(local)

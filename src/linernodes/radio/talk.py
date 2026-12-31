@@ -150,8 +150,8 @@ def checked(one: Any, count: int) -> Action:
                 "name": _text(one, "name", 100),
                 "tracks": [_named({**t, "do": "create"}) for t in tracks],
             }
-        case "undo":
-            return {"do": "undo"}
+        case "undo" | "speak" | "silence" as do:
+            return {"do": do}
     raise TalkError(f"unknown action {one['do']!r}")
 
 
@@ -329,6 +329,9 @@ one that was badly explained.
 - {{"do": "host", "text": "..."}}: how you must speak from now on.
 - {{"do": "set", "every": 3 to 8, "length": "short", "normal" or "long", "tone": "..."}}: how often \
 and how long you speak between the tracks; only what changes. Also "name", and "language" in English.
+- {{"do": "speak"}}: come and speak in this playlist, where "you_speak_in_this_playlist" says no, \
+or where passages are missing. It takes some minutes: the first ones come within one or two.
+- {{"do": "silence"}}: say nothing more in this playlist. "speak" brings it all back.
 - {{"do": "queue", "artist": "...", "title": "..."}}: play it right after this track, now.
 - {{"do": "make", "from": "an artist, album or title", "genre": "jazz", "mood": "calm", \
 "lively" or "any", "tracks": 40, "discover": 25}}: make the playlist of the radio again, \

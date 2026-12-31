@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import shutil
-from collections.abc import Sequence
+import time
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,7 @@ from ..radio.store import RadioStore
 from ..radio.talk import TalkError
 from . import radio_commands
 from .radio_commands import every
-from .radio_talk import Again, Later, Place, _in_turn
+from .radio_talk import Again, Later, Place, _in_turn, attended, attending, sent_away
 
 PIECES = "own pieces.json"  # what the voices put aside came between
 # The tracks around a piece of the host: it holds only there.
@@ -65,7 +66,9 @@ class InFiles:
                 self.pieces[item.path, before] = piece
             reasons.append(item.why or None)
             before, piece = item.path, None
-        place = Place(name, link, [], [], None, bool(self.pieces), True)
+        state = self.store.presence().get(link, ("", ""))[0]
+        hosted = bool(self.pieces) or state == "awaited"
+        place = Place(name, link, [], [], None, hosted, True)
         tracks = [self._track(item.path, item) for item in self.items]
         self._fill(place, tracks, reasons)
         return place
@@ -190,7 +193,17 @@ class InFiles:
                 "des fichiers de cette playlist sont introuvables : rien n'est changé"
             )
 
+    def add(self, link: str, new: Mapping[Passage, Spoken]) -> None:
+        """Put pieces in a playlist as it is now, where they still hold."""
+        with _in_turn():
+            now = InFiles(self.store, self)
+            place = now.look(link)
+            ways = {now._passage(n) for n in range(len(now.choices))}
+            now.pieces |= {k: v for k, v in new.items() if k in ways}
+            now._write(place)
+
     def _write(self, place: Place) -> None:
+        self._whole()
         spoken = {
             n: self.pieces[self._passage(n)]
             for n in range(len(self.choices))
@@ -218,9 +231,16 @@ class InFiles:
     def _voices(self) -> Path:
         return self.path.with_name(f"{self.path.stem} voices")
 
-    def follow(self, place: Place, again: Again | None = None) -> Later | None:
+    def follow(
+        self, place: Place, again: Again | None = None, host: bool | None = None
+    ) -> Later | None:
         """Drop what is refused now, and return what makes the missing voices."""
-        dropped = dict(self.pieces)
+        dropped, now_ = dict(self.pieces), int(time.time())
+        if host is not None:
+            place.hosted = host
+            ways_ = {self._passage(n) for n in range(len(self.choices))}
+            before = {k: v for k, v in self._before().items() if k in ways_}
+            self.pieces = before | self.pieces if host else {}
         reasons = [c.why or None for c in self.choices]
         anew: dict[Passage, str] = {}  # to say again, with what to tell
         for number in range(len(self.choices)):
@@ -232,38 +252,47 @@ class InFiles:
         self._fill(place, [c.track for c in self.choices], reasons)
         self._remember({k: v for k, v in dropped.items() if k not in self.pieces})
         self._write(place)
+        if host is False:
+            self.store.attend(now_, place.address, "silent")
         if not place.hosted:
             return None
-        beside = {
-            n for n in range(len(self.choices)) if self._passage(n) in self.pieces
-        }
+        self.store.attend(now_, place.address, "awaited")
         link, name = place.address, place.name
 
         def later() -> list[str]:
-            with RadioStore() as store:  # another thread may do it
-                made, _ = radio_commands._present(
+            with attending(link) as store:  # another thread may do it
+                there = InFiles(store, self)
+                there.look(link)
+
+                def ready(
+                    made: Mapping[int, Spoken],
+                    said: Mapping[int, str],
+                    more: bool,
+                    trouble: str,
+                ) -> None:
+                    if not more:
+                        attended(store, link, trouble)
+                    if sent_away(store, link):
+                        return
+                    new = {self._passage(n): piece for n, piece in made.items()}
+                    there.add(link, new)
+
+                count = range(len(self.choices))
+                radio_commands._present(
                     self.shelf,
                     self.choices,
                     store,
                     self._voices,
                     name,
                     every(),
-                    beside=beside,
+                    beside={n for n in count if self._passage(n) in there.pieces},
                     again={
                         n: anew[self._passage(n)]
-                        for n in range(len(self.choices))
+                        for n in count
                         if self._passage(n) in anew
                     },
+                    ready=ready,
                 )
-                if not made:
-                    return []
-                new = {self._passage(n): piece for n, piece in made.items()}
-                with _in_turn():
-                    now = InFiles(store, self)
-                    there = now.look(link)
-                    ways = {now._passage(n) for n in range(len(now.choices))}
-                    now.pieces |= {k: v for k, v in new.items() if k in ways}
-                    now._write(there)
             return []
 
         return later

@@ -8,7 +8,7 @@ import secrets
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -19,8 +19,9 @@ from ..config.config_manager import ConfigManager
 from ..radio import live, picked, settings
 from ..radio.chooser import Choice
 from ..radio.find import Entry, Hit, Index, matches
+from ..radio.local import file_id
 from ..radio.making import OWN, SPOTIFY, Piece, changed, prompt, understood
-from ..radio.playlist import write_playlist
+from ..radio.playlist import Spoken, write_playlist
 from ..radio.shelf import Shelf, Track
 from ..radio.spotify import Found, SpotifyError
 from ..radio.store import RadioStore
@@ -28,7 +29,7 @@ from ..radio.talk import MOST, TalkError
 from ..text import normalize_name
 from . import radio_commands, radio_talk
 from .radio_commands import Purse, every
-from .radio_files import entries_of
+from .radio_files import InFiles, entries_of
 from .radio_talk import ERRORS, FILES, find, given
 
 LONGEST = 24 * 60  # minutes: a track that somebody asks for may last
@@ -396,14 +397,6 @@ class Maker:
             folder, now = live.default_folder(), int(time.time())
             live.save(folder, choices, {}, {}, now, place, name_ or name, about)
 
-        def present() -> None:
-            radio_talk._run(
-                radio_commands.radio_present,
-                playlist=address,
-                every=every(),
-                stop=False,
-            )
-
         line = f"« {name} » est dans Spotify"
         try:
             show()
@@ -411,7 +404,8 @@ class Maker:
             print(f"maker: {type(error).__name__}: {error}", flush=True)
             line += ", mais pas encore dans cette liste"
         if host:
-            self._slow.submit(_told, present)
+            self._await(address)
+            self._slow.submit(_told, lambda: radio_talk.bring(address, name))
         return {"answer": line, "missing": missing, "address": address}
 
     def _save_own(self, name: str, pieces: Sequence[Piece], host: bool) -> Report:
@@ -444,23 +438,61 @@ class Maker:
         path.parent.mkdir(exist_ok=True)
         write_playlist(path, choices, shelf.music, name, local.served)
 
+        link = file_id(path)
+
         def present() -> None:
             voices = path.with_name(f"{path.stem} voices")
-            with RadioStore() as store:
-                pieces, _ = radio_commands._present(
-                    shelf, choices, store, voices, name, every()
+            mine, pieces = path.read_text(encoding="utf-8"), {}
+            with radio_talk.attending(link) as store:
+
+                def ready(
+                    made: Mapping[int, Spoken],
+                    said: Mapping[int, str],
+                    more: bool,
+                    trouble: str,
+                ) -> None:
+                    nonlocal mine
+                    pieces.update(made)
+                    if not more:
+                        radio_talk.attended(store, link, trouble)
+                    if radio_talk.sent_away(store, link) or not path.exists():
+                        return
+                    with radio_talk._in_turn():
+                        same = path.read_text(encoding="utf-8") == mine
+                        if same:
+                            music, served = shelf.music, local.served
+                            write_playlist(path, choices, music, name, served, pieces)
+                            mine = path.read_text(encoding="utf-8")
+                    if not same:  # changed meanwhile: what still holds goes in
+                        ways = {
+                            n: choices[n - 1].track.path if n else "" for n in pieces
+                        }
+                        InFiles(store).add(
+                            link,
+                            {
+                                (choices[n].track.path, ways[n]): one
+                                for n, one in pieces.items()
+                            },
+                        )
+
+                radio_commands._present(
+                    shelf, choices, store, voices, name, every(), ready=ready
                 )
-            # Taken away or changed meanwhile, it is no longer ours to write.
-            if pieces and path.exists():
-                write_playlist(path, choices, shelf.music, name, local.served, pieces)
 
         if host:
+            self._await(link)
             self._slow.submit(_told, present)
         return {
             "answer": f"« {name} » est dans vos fichiers",
             "missing": missing,
-            "id": hashlib.sha256(str(path).encode()).hexdigest()[:16],
+            "id": link,
         }
+
+    @staticmethod
+    def _await(link: str) -> None:
+        """Noted before it begins: a restart does not forget that the host was asked for."""
+        with RadioStore() as store:
+            store.attend(int(time.time()), link, "awaited")
 
 
 _NAMES = ("title", "artist")

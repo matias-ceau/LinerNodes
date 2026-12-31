@@ -7,7 +7,7 @@ from itertools import pairwise
 import pytest
 
 from linernodes.backend.database.database import LinerDatabase
-from linernodes.cli import radio_commands, radio_talk
+from linernodes.cli import radio_commands, radio_covers, radio_talk
 from linernodes.config.config_manager import ConfigManager
 from linernodes.radio import live
 from linernodes.radio.atlas import Atlas
@@ -23,6 +23,7 @@ from .test_radio_host import studio  # noqa: F401
 from .test_radio_journal import book, someone, vault  # noqa: F401
 from .test_radio_live import program
 from .test_radio_navidrome import server  # noqa: F401
+from .test_radio_picked import LINK
 from .test_radio_spotify import listened, web  # noqa: F401
 from .test_radio_talk import do, mine  # noqa: F401
 
@@ -308,3 +309,111 @@ def test_who_recommended_an_album_stays_out_of_the_sheets(
     with RadioStore() as store:
         sheet = json.dumps(radio_talk._knowing(store, ConfigManager()).sheet("Leader"))
     assert "A true giant" in sheet and "Aunt Jo" not in sheet
+
+
+# --- What was asked of the host outlives a restart
+
+
+def held(title: str) -> dict:
+    tracks = program(live.default_folder())["tracks"]
+    return next(t for t in tracks if t["title"] == title)
+
+
+def state(link: str = LINK) -> tuple[str, str]:
+    with RadioStore() as store:
+        return store.presence()[link]
+
+
+def test_the_host_goes_on_after_a_restart(mine, monkeypatch):  # noqa: F811
+    assert state() == ("there", "")
+    do({"do": "silence"})
+    assert state()[0] == "silent" and not held("Heard 2")["voice"]
+    # A change does not bring back whoever was sent away.
+    do({"do": "move", "track": 1, "after": 2}, {"do": "like", "track": 1})
+    do({"do": "undo"})
+    assert not any(t["voice"] for t in program(live.default_folder())["tracks"])
+
+    calls, record = [], radio_commands.record
+
+    def killed(*args):
+        calls.append(args)
+        raise SystemExit  # as when the service is stopped
+
+    monkeypatch.setattr(radio_commands, "record", killed)
+    with RadioStore() as store:
+        store.attend(1, LINK, "awaited")
+        # Nothing said before may come back: it would hide that nothing is made.
+        monkeypatch.setattr(live, "said_before", lambda folder: {})
+    with pytest.raises(SystemExit):
+        radio_talk.bring(LINK)
+    assert calls and state() == ("awaited", "") and not held("Heard 2")["voice"]
+
+    monkeypatch.setattr(radio_commands, "record", record)
+    desk = radio_talk.Desk()
+    desk.resume()
+    desk.slow.shutdown(wait=True)
+    assert state() == ("there", "") and held("Heard 2")["voice"]
+    desk = radio_talk.Desk()
+    desk.resume()  # nothing is left to do
+    assert desk.slow._work_queue.empty()
+
+
+def test_the_pieces_come_as_they_are_made(mine, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(radio_commands, "AT_ONCE", 1)
+    monkeypatch.setattr(live, "said_before", lambda folder: {})
+    do({"do": "silence"}, {"do": "set", "every": 3})
+    seen, add = [], live.add_voices
+
+    def added(folder, playlist, made, at):
+        add(folder, playlist, made, at)
+        seen.append((len(made), state()[0]))
+
+    monkeypatch.setattr(live, "add_voices", added)
+    assert do({"do": "speak"})["done"] == ["Interventions en préparation"]
+    assert seen == [(1, "awaited"), (1, "there")]
+
+
+def test_what_stopped_the_host_is_told(mine, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(live, "said_before", lambda folder: {})
+    do({"do": "silence"})
+
+    def refused(self):
+        raise radio_commands.HostError("2.00 dollars this month")
+
+    monkeypatch.setattr(radio_commands.Purse, "open", refused)
+    do({"do": "speak"})
+    assert state() == ("awaited", "2.00 dollars this month")
+    assert radio_covers.shown()[LINK]["speaking"] == "cut"
+    with RadioStore() as store:
+        place = radio_talk.InSpotify(store).look(LINK)
+        assert "2.00 dollars" in radio_talk._speaks(store, place)
+
+
+def test_the_host_comes_and_goes_in_their_files(mine_at_home):  # noqa: F811
+    local = mine_at_home
+
+    def pieces() -> list[str]:
+        items = local.items(local.folder / "Mine.m3u")
+        return [i.file.name for i in items if not i.path]
+
+    before, link = pieces(), shown(local)["id"]
+    act(local, {"do": "silence"})
+    assert pieces() == [] and act.slow == [] and state(link)[0] == "silent"
+    act(local, {"do": "speak"})
+    assert state(link)[0] == "awaited"
+    for one in act.slow:
+        one()
+    # Brought back, not paid for again.
+    assert pieces() == before and state(link) == ("there", "")
+
+
+def test_no_playlist_is_written_while_its_disk_is_away(mine_at_home):  # noqa: F811
+    local = mine_at_home
+    path = local.folder / "Mine.m3u"
+    before = path.read_text()
+    for one in local.items(path):
+        if one.path:
+            one.file.unlink()
+    with pytest.raises(TalkError, match="introuvables"):
+        act(local, {"do": "speak"})
+    assert path.read_text() == before

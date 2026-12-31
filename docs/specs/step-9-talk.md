@@ -25,6 +25,7 @@ The owner could like, ban and advise, and the next playlist would change. They w
 | `know` | learn for good: names of one person (`same`), a tie of two artists, the true genres of one, or a `note` |
 | `forget` | take back something learned |
 | `retell` | correct the reason of a passage, and have the host say it again |
+| `speak`, `silence` | the host comes into this playlist, or says nothing more there |
 | `set` | how often and how long the host speaks, their tone, name, voice and language; never what they may cost |
 
 ## Design
@@ -37,6 +38,7 @@ The owner could like, ban and advise, and the next playlist would change. They w
 - **A changed playlist keeps its dates**: tracks are taken off, put in and moved one by one, never all written again. A playlist that holds podcasts or files is left alone, as their places cannot be told.
 - **The host follows.** What they say names the track before: where the order changed, the old piece is dropped at once and a new one is made in the background, under the limit of the month. Changes made by hand in Spotify are followed at the next word.
 - **A verdict teaches.** A passage judged bad is never made again, and its reason is not told. The kinds of links judged good come more often, the others less, between half and twice.
+- **What was asked of the host outlives a restart.** It is noted in `radio.db` before it begins, each piece goes into the playlist as soon as it is made, and the service goes on with what is missing when it starts. The app says when pieces are on their way, or could not be made.
 - What was asked, answered, judged and changed is never deleted.
 
 ## Since

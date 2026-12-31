@@ -147,6 +147,8 @@ public final class PlaylistActivity extends Asking {
                 + (one.seconds > 0 ? ", " + length(one.seconds) : "")), 6);
         String dates = Shelf.dates(one.cover);
         if (!dates.isEmpty()) Look.add(about, Look.small(this, dates), 0);
+        String awaited = one.cover.awaited(HostService.name(this));
+        if (!awaited.isEmpty()) Look.add(about, Look.small(this, awaited), 6);
         top.addView(about, new LinearLayout.LayoutParams(0, -2, 1));
         Look.add(page, top, 0);
         LinearLayout controls = Look.row(this);

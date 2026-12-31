@@ -65,6 +65,7 @@ ACTIONS is a JSON list. Tracks are the numbers of `show`, all as they were befor
 | `know` | `kind` and `names`: `same` (names of one person or band), `member_of`, `influenced_by`, `taught_by` (two names, the first one was a member of the second...), `genres` (an artist, then all their genres), `note` (with `text`) |
 | `forget` | `fact`: the number of something learned |
 | `retell` | `track`, and if needed `why` (the true link with the track before) and `text` (what to tell): the host says it again |
+| `speak`, `silence` | the host comes into this playlist (some minutes, about 5 cents; run it in the background), or leaves it silent |
 | `set` | `every` (3 to 8), `length` (`short`, `normal`, `long`), `tone`, `name`, `voice`, `language` |
 
 - `make` and `create` take some minutes and cost about 5 cents with a host: run them in the background, only when asked for.

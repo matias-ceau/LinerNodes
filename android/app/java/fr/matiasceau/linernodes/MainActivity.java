@@ -193,6 +193,8 @@ public final class MainActivity extends Activity {
         String spoken = one.voices > 1 ? one.voices + " interventions de " + HostService.name(this)
                 : one.voices == 1 ? "1 intervention de " + HostService.name(this) : "";
         String small = dates + (dates.isEmpty() || spoken.isEmpty() ? "" : "\n") + spoken;
+        String awaited = one.cover.awaited(HostService.name(this));
+        if (!awaited.isEmpty()) small += (small.isEmpty() ? "" : "\n") + awaited;
         if (!small.isEmpty()) Look.add(more, Look.small(this, small), 6);
         more.setPadding(Look.dp(this, 2), 0, Look.dp(this, 2), Look.dp(this, 4));
         if (more.getChildCount() > 0) row.addView(arrow(one, more));

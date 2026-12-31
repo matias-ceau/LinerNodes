@@ -90,6 +90,7 @@ def shown() -> dict[str, dict[str, Any]]:
     try:
         with RadioStore() as store:
             covers, dates = store.covers(), store.dates()
+            presence = store.presence()
     except (sqlite3.Error, RuntimeError) as error:  # the playlists are given without
         print(f"covers: {error}", flush=True)
         return {}
@@ -100,6 +101,9 @@ def shown() -> dict[str, dict[str, Any]]:
     for key, (_, cover) in covers.items():
         picture = cover.picture._asdict() if cover.picture else None
         found.setdefault(key, {}).update(cover._asdict() | {"picture": picture})
+    for key, (state, trouble) in presence.items():
+        if state == "awaited":
+            found.setdefault(key, {})["speaking"] = "cut" if trouble else "soon"
     return found
 
 

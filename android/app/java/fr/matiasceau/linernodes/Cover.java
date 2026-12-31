@@ -12,6 +12,7 @@ final class Cover {
     private static final Pattern TOKEN = Pattern.compile("[MLQCZ]|-?\\d+(?:\\.\\d+)?");
 
     final String summary, description;
+    private final String speaking; // "soon" or "cut" while the host has not said all
     final long createdAt, changedAt; // seconds, or 0
     final Path strokes; // in 100 by 100, or null
     final float[] holes; // x then y of each
@@ -20,6 +21,7 @@ final class Cover {
     Cover(JSONObject from) {
         summary = from.optString("summary");
         description = from.optString("description");
+        speaking = from.optString("speaking");
         createdAt = from.optLong("created_at");
         changedAt = from.optLong("changed_at", from.optLong("made_at"));
         Path path = null;
@@ -42,6 +44,15 @@ final class Cover {
         }
         strokes = path;
         holes = found;
+    }
+
+    /** Where the host stands, when all they say is not there yet. Else nothing. */
+    String awaited(String host) {
+        return switch (speaking) {
+            case "soon" -> host + " prépare ses interventions, elles arrivent une à une";
+            case "cut" -> host + " n'a pas pu tout enregistrer";
+            default -> "";
+        };
     }
 
     private static void draw(Path path, String stroke) {
