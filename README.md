@@ -374,6 +374,10 @@ The app also makes playlists, in Spotify or among your files. Titles are found w
 the way fzf does in your library, then on Spotify; or you tell the host what you want, with a
 photo of a list of records if you have one. The AI that writes for the host reads the photo.
 
+The gear of the app sets the host: name, voice (with a sample of each), language, tone, how often
+and how long they speak, and the budget of the month. It holds for the next pieces only. "Graphe"
+shows your library around the album heard last, then around any album, artist, label or genre.
+
 The same app plays the playlists of `radio navidrome` itself, the host included, and opens the
 one of Spotify. It gets your files as they are: only what Android cannot read (ALAC, APE,
 WavPack, AIFF) is turned into FLAC, with no loss. What you skip or like there teaches the radio.

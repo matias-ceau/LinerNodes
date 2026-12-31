@@ -110,6 +110,7 @@ The playlists and covers of these pictures are examples.
 | A playlist, and the graph | ![The page of a playlist](identity/page-light.png) | ![The graph](identity/graph.png) |
 | Talking about one | ![A track added by the host](identity/page-talk.png) | |
 | Making one, by hand and by talk | ![Titles found while typing](identity/create-light.png) | ![A photo read by the host](identity/create-dark.png) |
+| The settings | ![The settings of the host](identity/settings-light.png) | |
 | The player | ![The player, light](identity/player-light.png) | ![The player, dark](identity/player-dark.png) |
 
 ![The icon on the home screen, and at 48, 24 and 16 points](identity/icon.png)

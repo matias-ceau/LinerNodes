@@ -1,8 +1,8 @@
 # SPEC: Step 11, one list of playlists, and a host with a name
 
-Status: approved, delivered step by step. Steps 1 to 4 are done.
+Status: approved, all steps are done.
 
-![A drawing of the screens still to make: creation by hand, creation by talk, page, settings](step-11-playlists.png)
+![The first drawing of the screens: creation by hand, creation by talk, page, settings](step-11-playlists.png)
 
 ## Why
 
@@ -54,8 +54,11 @@ One playlist being made, and two ways to fill it, under the same list of tracks.
 ### The graph
 
 - The notes of the library in space: a finger turns them, two bring them nearer, a press chooses one and lights its links. A card at the bottom tells the note and leads to the next ones.
-- **Albums and artists have the place of honour**: larger, with the hole of a record, always named. People, genres, labels and the owner's other notes are smaller, and named when they are near what is chosen. The legend shows and hides each kind.
-- For now the app shows an example. Later the radio gives the real one, read from the notes (`notes.dir`): a part at a time, around an album or an artist, as thousands of notes at once are a cloud and not a map. From a note: the playlists it is in, and "En faire une playlist".
+- **Albums and artists have the place of honour**: larger, with the hole of a record, always named. People, genres and labels are smaller, and named when they are near what is chosen. The legend shows and hides each kind.
+- The radio gives the library a part at a time, 60 notes at most, as thousands at once are a cloud and not a map. It begins around the album heard last. "Centrer ici" goes on from a note, a search goes anywhere, and Back returns.
+- It is read from `music.db`, where the owner's notes are already imported, and an album says when it is "Dans vos notes". Who recommended an album is private, and stays out.
+- From a note: the playlists it is in, and "En faire une playlist", which opens the talk with the wish written.
+- Without the radio, the last part seen is shown; without a link to a radio, an example.
 
 ### The settings
 
@@ -67,7 +70,7 @@ Behind a gear at the top of the main screen.
 | Name of the host | |
 | How often they speak | every 3 to 8 tracks |
 | Length of a piece | short, normal, long |
-| Tone | free text, as `radio advise host` |
+| Tone | free text, of one or two sentences |
 | Budget of the month | with what is spent |
 | Language | of the host |
 | This phone | the radio it is linked to, the access to the player, try the voice |
@@ -78,6 +81,8 @@ Behind a gear at the top of the main screen.
 - **Summary, description and picture are made once**, in one call, and again only when a third of the tracks changed. They count in the budget. The service makes the missing ones by itself, whoever made the playlist: the ones that exist get theirs when it starts.
 - **The radio keeps it all** in `radio.db`: texts, picture, dates. The date of creation of a playlist that exists already is the oldest one known.
 - **Settings are a closed list**, each value checked by the radio, written in its configuration: `GET` and `POST /settings`, with the same protection as `/say`. No key nor path can be read or changed.
+- **The sample of a voice is paid once**, when it is first asked for, then kept. It counts in the budget.
+- **A voice speaks one language.** When the language changes, the first voice of the new one takes over.
 - **Own files are changed in their M3U**, which stays the only source. They get `remove`, `move`, `add` (from the library only) and `undo`, which step 9 left out. A piece of the host that no longer holds goes, as on Spotify. It is put aside, not deleted, and comes back with an undo. A playlist with files that are missing is not written.
 - An older app still reads the program and `radios.json`: fields are added, none changes.
 
@@ -87,8 +92,8 @@ Behind a gear at the top of the main screen.
 2. Done: summaries, descriptions, pictures.
 3. Done: changes and talk in the page of a playlist, for Spotify and for the owner's own files.
 4. Done: making a playlist, by hand and by talk, with files.
-5. The settings of the host, their name, the samples of voices.
-6. The graph of the real library.
+5. Done: the settings of the host, their name, the samples of voices.
+6. Done: the graph of the real library.
 
 ## Not here
 
