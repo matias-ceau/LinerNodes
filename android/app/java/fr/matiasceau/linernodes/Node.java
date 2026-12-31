@@ -10,6 +10,7 @@ final class Node extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final boolean host, first, last;
     private boolean now, open;
+    private View beside;
 
     Node(Context context, boolean host, boolean first, boolean last) {
         super(context);
@@ -23,6 +24,11 @@ final class Node extends View {
         open = true;
     }
 
+    /** Level with this one, whatever unfolds under it. */
+    void beside(View name) {
+        beside = name;
+    }
+
     void now(boolean plays) {
         if (plays != now) invalidate();
         now = plays;
@@ -30,7 +36,8 @@ final class Node extends View {
 
     @Override
     protected void onDraw(Canvas canvas) {
-        float x = getWidth() / 2f, y = getHeight() / 2f;
+        float x = getWidth() / 2f, y = beside == null || beside.getHeight() == 0
+                ? getHeight() / 2f : ((View) beside.getParent()).getTop() + beside.getTop() + beside.getHeight() / 2f;
         int ink = getContext().getColor(R.color.ink);
         paint.setColor(getContext().getColor(R.color.line));
         paint.setStrokeWidth(Look.dp(getContext(), 2));

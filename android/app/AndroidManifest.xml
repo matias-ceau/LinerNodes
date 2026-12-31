@@ -26,6 +26,7 @@
         <activity android:name=".PlayerActivity" android:exported="false" android:launchMode="singleTask" />
         <activity android:name=".PlaylistActivity" android:exported="false" />
         <activity android:name=".CreateActivity" android:exported="false" android:launchMode="singleTask" />
+        <activity android:name=".EditActivity" android:exported="false" />
         <activity android:name=".GraphActivity" android:exported="false" android:launchMode="singleTask" />
         <activity
             android:name=".TalkActivity"

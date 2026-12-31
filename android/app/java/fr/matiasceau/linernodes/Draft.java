@@ -59,6 +59,8 @@ final class Draft {
     /** What was said, by the owner or by the host. */
     record Said(boolean host, String text) {}
 
+    private final String key; // where it is kept
+    String playlist = ""; // the one being changed, if it exists
     String name = "", to = SPOTIFY;
     boolean asks; // the owner talks with the host, and does not type titles
     String waits = "", work = ""; // the number of what is being done, and what it is
@@ -66,11 +68,16 @@ final class Draft {
     List<Item> sent = new ArrayList<>(); // the list as it was when it was spoken of
     final List<Said> talk = new ArrayList<>();
 
-    static Draft kept(Context context) {
-        Draft made = new Draft();
+    Draft(String key) {
+        this.key = key;
+    }
+
+    static Draft kept(Context context, String key) {
+        Draft made = new Draft(key);
         try {
-            JSONObject from = new JSONObject(HostService.kept(context).getString("draft", "{}"));
+            JSONObject from = new JSONObject(HostService.kept(context).getString(key, "{}"));
             made.name = from.optString("name");
+            made.playlist = from.optString("playlist");
             made.to = from.optString("to", SPOTIFY);
             made.asks = from.optBoolean("asks");
             made.waits = from.optString("waits");
@@ -83,7 +90,7 @@ final class Draft {
                 made.talk.add(new Said(one.getBoolean("host"), one.getString("text")));
             }
         } catch (JSONException broken) {
-            return new Draft();
+            return new Draft(key);
         }
         return made;
     }
@@ -94,8 +101,8 @@ final class Draft {
             for (Said one : talk.subList(Math.max(0, talk.size() - 40), talk.size())) {
                 said.put(new JSONObject().put("host", one.host).put("text", one.text));
             }
-            HostService.kept(context).edit().putString("draft", new JSONObject()
-                    .put("name", name).put("to", to).put("asks", asks)
+            HostService.kept(context).edit().putString(key, new JSONObject()
+                    .put("name", name).put("playlist", playlist).put("to", to).put("asks", asks)
                     .put("waits", waits).put("work", work)
                     .put("items", written(items)).put("sent", written(sent))
                     .put("talk", said).toString()).apply();
