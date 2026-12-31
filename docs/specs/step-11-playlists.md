@@ -1,8 +1,8 @@
 # SPEC: Step 11, one list of playlists, and a host with a name
 
-Status: DRAFT, waits for the approval of the owner.
+Status: approved, delivered step by step. Steps 1 and 2 are done.
 
-![A drawing of the three screens](step-11-playlists.png)
+![A drawing of the screens still to make: creation by hand, creation by talk, page, settings](step-11-playlists.png)
 
 ## Why
 
@@ -16,13 +16,15 @@ The owner wants one list for the playlists of Spotify and of their own files, to
 - A row: picture, name, source and number of tracks, an arrow, a play button. The arrow unfolds the summary in place: one or two sentences, why it exists and its mood. The rest of the row opens its page. Play plays, as a press on the row does today.
 - Filter: all, Spotify, own files. Sort: last changed (default), created, last played, name, length. The phone remembers both.
 
-- As the list may be long, the card of the host moves above it, on two lines.
+- As the list may be long, the card of the host moves above it, in a few lines.
+- Three places at the bottom of the app: Playlists, Créer, Graphe. Each appears when it is of use.
 
 ### The pictures
 
-- About 24 motifs drawn once in the style of the logo: thick links, holes, two flat colours. Instruments (double bass, piano, trumpet, guitar, drums, voice, machine), moments (moon, sun, rain, fire), places (wave, road, town, mountain), ideas (family tree, spiral, bridge, heart, dance).
-- The AI that writes the summary chooses the motif from that closed list. It never draws. Without an answer, the sleeve of today, made from the name, stays.
-- The owner may choose another motif on the page.
+- **No bank of pictures: each playlist gets a drawing of its own.** The AI that writes the summary finds the one object, place or gesture that tells the playlist (a volcano for Pompeii, a palm tree for Bahia, a steering wheel for cold wave at night) and draws it in strokes.
+- **The code holds the style, not the AI.** `radio/cover.py` takes only lines and curves, then gives every drawing the same width of line, size, place, colours and holes. It knows the ideas already taken, so that two playlists do not look the same.
+- Without an answer, or with one that cannot be drawn, the sleeve of today, made from the name, stays.
+- The owner may ask for another one: `radio covers --again NAME`, later on the page.
 
 ### The page of a playlist
 
@@ -33,8 +35,24 @@ The owner wants one list for the playlists of Spotify and of their own files, to
 
 ### The host
 
-- They have a name, **Verso** if the owner agrees: the back of the sleeve, where the notes are. It is shown everywhere "l'animateur" is, given to the writer so that they may say it, and can be changed.
+- They have a name, **Verso**: the back of the sleeve, where the notes are. It is shown everywhere "l'animateur" is, given to the writer so that they may say it, and can be changed.
 - "Essayer la voix" leaves the main screen for a small link in the settings.
+
+### Making a playlist
+
+One playlist being made, and two ways to fill it, under the same list of tracks. On a wide screen both ways are there side by side; on a phone a switch goes from one to the other, and nothing is lost.
+
+- **Ajouter**: a field that suggests from the second letter, first from the library, then from Spotify. A suggestion says where the track is, with the square and the round. One press adds it. Tracks are dragged by their handle, and taken off by a swipe or from their menu: a drag is never the only way.
+- **Demander**: the talk of step 9, about this playlist. What it adds comes with an empty node until the owner keeps it, and says where it comes from.
+- **Joindre**: a photo, a picture or a text file, for instance the list of a shop or of a magazine. The phone makes a photo smaller. The radio has it read by the writer, matches each line to a real track, and asks when several fit. The file is read once and not kept. It counts in the budget. It is chosen in the picker of Android, which needs no permission.
+- It goes to Spotify, or to the owner's files. The choice may change: tracks that are not there turn grey, and nothing is lost.
+- A playlist being made is kept until it is saved or thrown away.
+
+### The graph
+
+- The notes of the library in space: a finger turns them, two bring them nearer, a press chooses one and lights its links. A card at the bottom tells the note and leads to the next ones.
+- **Albums and artists have the place of honour**: larger, with the hole of a record, always named. People, genres, labels and the owner's other notes are smaller, and named when they are near what is chosen. The legend shows and hides each kind.
+- For now the app shows an example. Later the radio gives the real one, read from the notes (`notes.dir`): a part at a time, around an album or an artist, as thousands of notes at once are a cloud and not a map. From a note: the playlists it is in, and "En faire une playlist".
 
 ### The settings
 
@@ -54,20 +72,21 @@ Behind a gear at the top of the main screen.
 ## Design
 
 - **Nothing already recorded is made again.** A new voice, name or tone holds for the next pieces.
-- **Summary, description and motif are made once**, in one call with the program, and again only when a third of the tracks changed. They count in the budget. The playlists that exist get theirs once.
-- **The radio keeps it all** in `radio.db`: texts, motif, dates. The date of creation of a playlist that exists already is the oldest one known.
+- **Summary, description and picture are made once**, in one call, and again only when a third of the tracks changed. They count in the budget. The service makes the missing ones by itself, whoever made the playlist: the ones that exist get theirs when it starts.
+- **The radio keeps it all** in `radio.db`: texts, picture, dates. The date of creation of a playlist that exists already is the oldest one known.
 - **Settings are a closed list**, each value checked by the radio, written in its configuration: `GET` and `POST /settings`, with the same protection as `/say`. No key nor path can be read or changed.
 - **Own files are changed in their M3U**, which stays the only source. They get `remove`, `move`, `add` (from the library only) and `undo`, which step 9 left out. A piece of the host that no longer holds goes, as on Spotify.
 - An older app still reads the program and `radios.json`: fields are added, none changes.
 
 ## Order of the work
 
-1. The list, its two identities, sort and filter, the settings of the phone.
-2. Summaries, descriptions, motifs.
-3. The page with its edition and its talk.
-4. Changes to the owner's own files.
-5. The settings of the host, the name, the samples of voices.
+1. Done: the list, its two identities, sort and filter; the page, to read; the graph, as an example.
+2. Done: summaries, descriptions, pictures.
+3. Changes and talk in the page of a playlist, for Spotify and for the owner's own files.
+4. Making a playlist, by hand and by talk, with files.
+5. The settings of the host, their name, the samples of voices.
+6. The graph of the real library.
 
 ## Not here
 
-Browsing the library, pictures made by an image AI, several hosts, changing what was already recorded.
+Pictures made by an image AI, several hosts, changing what was already recorded.

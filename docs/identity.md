@@ -15,7 +15,16 @@ One shape: three nodes in one link, which makes the L of LinerNodes. [`logo.svg`
 - Never turn it, outline it or give it a shadow.
 - **Never a microphone, a wave or a red dot**, here or in a notification. The status bar must never look as if the phone were recording.
 
-The **sleeve** of a playlist follows the same rule: three or four linked nodes on a grid of three by three, in an order that its name gives. `Sleeve.java` and `_sleeve` of `live.py` draw the same one. Nothing else is needed: no picture is fetched.
+## The picture of a playlist
+
+| | Shape | Ground | Sign |
+|---|---|---|---|
+| The owner's own files | a sleeve, square | petrol | pink |
+| Spotify | a record, round | indigo | paper |
+
+On it, one object, place or gesture that tells this playlist, drawn as the sign of an underground line: one thick line with round ends, two or three holes. The AI chooses it and draws its strokes; `radio/cover.py` gives them all the same width (8.5 on 100), size and place. There is no list to choose from. Never a note of music, a microphone or a letter.
+
+Until it is drawn: three or four linked nodes on a grid of three by three, in an order that its name gives. `Sleeve.java` and `_picture` of `live.py` draw the same ones. No picture is fetched.
 
 ## Colours
 
@@ -29,6 +38,7 @@ The **sleeve** of a playlist follows the same rule: three or four linked nodes o
 | Strong, the one thing to press | `#0F4A4C` | `#FFEAE1` |
 | Voice, the host | `#FFB59B` | `#FFB59B` |
 | Sleeve | `#0F4A4C` | `#1D5F61` |
+| Record, for what comes from Spotify | `#4A4590` | `#5D57A8` |
 
 **A pink ground means the host**: they are there, or they speak. When they are stopped, their card is a card like the others. Pink is never a button, a warning or a link.
 
@@ -43,9 +53,10 @@ Contrast (WCAG asks 4.5 for text, 3 for shapes):
 | Words on a strong button | 8.6 | 10.6 |
 | Ink on the voice | 7.2 | 7.2 |
 | Sign on a sleeve | 5.9 | 4.3 |
+| Sign on a record | 7.1 | 5.3 |
 | Links on paper | 3.8 | 4.8 |
 
-The graph is drawn on the dark paper, with one colour for each kind of node. An album is a square, as a sleeve is, and a genre a diamond: colour never speaks alone.
+The graph is drawn on the dark paper, with one colour for each kind of node. An album is a square, as a sleeve is, and a genre a diamond: colour never speaks alone. Albums and artists are larger, with the hole of a record, and always named.
 
 | Album | Artist | Track | Genre | Label | Person |
 |---|---|---|---|---|---|
@@ -73,13 +84,13 @@ Sizes: 30 for the title of a screen, 20 for a section, 18 for a name, 17 for wha
 
 ## Order of a screen
 
-The music first, then what the host does now, then what is set. A step of the first time comes on top while it has to be done, and disappears afterwards.
+What the host does now, in a few lines, then the music, then what is hardly ever of use. A step of the first time comes on top while it has to be done, and disappears afterwards.
 
 ## The words
 
 - French, « vous », with every accent and French quotation marks with their spaces.
-- The host says « je », in serif: « Je parlerai avant « Footprints ». » The app speaks of them as « l'animateur ».
-- A title says the state, a button says the act: « L'animateur est prêt », « Essayer la voix ».
+- The host says « je », in serif: « Je parlerai avant « Footprints ». » Their name is **Verso**, the back of the sleeve, where the notes are.
+- A title says the state, a button says the act: « Verso est prêt », « Lui parler ».
 - What is on or off, as the host, is a switch beside its title, never a button whose word changes.
 - When something fails, say what to do: « Tailscale est-il activé ? »
 - No exclamation mark, no emoji, no technical word.
@@ -96,6 +107,7 @@ The playlists and covers of these pictures are examples.
 | | Light | Dark |
 |---|---|---|
 | The app | ![The app, light](identity/app-light.png) | ![The app, dark](identity/app-dark.png) |
+| A playlist, and the graph | ![The page of a playlist](identity/page-light.png) | ![The graph](identity/graph.png) |
 | The player | ![The player, light](identity/player-light.png) | ![The player, dark](identity/player-dark.png) |
 
 ![The icon on the home screen, and at 48, 24 and 16 points](identity/icon.png)
