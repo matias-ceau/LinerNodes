@@ -38,9 +38,8 @@ from ..radio.talk import (
 )
 from ..text import normalize_name
 from . import radio_commands
-from .radio_commands import Purse, _clear_errors, _json, _stories_of, radio
+from .radio_commands import Purse, _clear_errors, _json, _stories_of, every, radio
 
-EVERY = 4  # tracks between two words of the host, where a playlist changed
 TOLD = 20_000  # characters of the articles given to answer
 FILES, PICTURE, TEXT = 4, 4_000_000, 20_000  # at most: files, bytes, characters
 LOST = 900  # seconds after which a talk without an answer will have none
@@ -226,7 +225,13 @@ def follow(place: Place, store: RadioStore) -> Later | None:
     def later() -> list[str]:
         with RadioStore() as own:  # another thread may do it
             made, said = radio_commands._present(
-                shelf, choices, own, folder / "voices", place.name, EVERY, beside=pieces
+                shelf,
+                choices,
+                own,
+                folder / "voices",
+                place.name,
+                every(),
+                beside=pieces,
             )
         voices = {
             (
@@ -584,7 +589,7 @@ def _long(spotify: Spotify, one: Action) -> list[str]:
             discover=discover,
             new=False,
             host=True,
-            every=EVERY,
+            every=every(),
             start=one["from"],
             genre=one["genre"],
             mood=one["mood"],

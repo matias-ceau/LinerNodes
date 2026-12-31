@@ -199,6 +199,26 @@ class ConfigManager:
         self.config[section][key] = value
         self.save_config()
 
+    def keep(self, section: str, values: dict[str, Any]) -> None:
+        """Write these values in the file of the user, and nothing else of what is known here."""
+        # A link, as those who keep their settings elsewhere have, stays one.
+        place = self._get_config_paths()[-1].resolve()
+        known = {}
+        if place.exists():
+            known = yaml.safe_load(place.read_text(encoding="utf-8")) or {}
+        known[section] = {**(known.get(section) or {}), **values}
+        place.parent.mkdir(parents=True, exist_ok=True)
+        new = place.with_name(f".{place.name}.new")
+        new.touch(mode=0o600)
+        new.write_text(
+            yaml.dump(known, default_flow_style=False, allow_unicode=True),
+            encoding="utf-8",
+        )
+        if place.exists():
+            new.chmod(place.stat().st_mode)
+        new.replace(place)
+        self.config.setdefault(section, {}).update(values)
+
     def save_config(self) -> None:
         """Save configuration to the primary user config file."""
         # Save to the default user config file (last in the list)

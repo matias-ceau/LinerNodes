@@ -16,7 +16,7 @@ import click
 
 from ..backend.database.database import default_db_path
 from ..config.config_manager import ConfigManager
-from ..radio import live, picked
+from ..radio import live, picked, settings
 from ..radio.chooser import Choice
 from ..radio.find import Entry, Hit, Index, matches
 from ..radio.making import OWN, SPOTIFY, Piece, changed, prompt, understood
@@ -27,9 +27,9 @@ from ..radio.store import RadioStore
 from ..radio.talk import MOST, TalkError
 from ..text import normalize_name
 from . import radio_commands, radio_talk
-from .radio_commands import Purse
+from .radio_commands import Purse, every
 from .radio_files import entries_of
-from .radio_talk import ERRORS, EVERY, FILES, find, given
+from .radio_talk import ERRORS, FILES, find, given
 
 LONGEST = 24 * 60  # minutes: a track that somebody asks for may last
 KEPT = 100  # answers, and searches, that may be asked for again
@@ -284,6 +284,7 @@ class Maker:
             before,
             texts,
             len(pictures),
+            settings.shown(config.config.get("host") or {})["name"],
             artists=_artists(index, to == OWN),
             at_home=_named(index, text) if to == OWN else [],
         )
@@ -397,7 +398,10 @@ class Maker:
 
         def present() -> None:
             radio_talk._run(
-                radio_commands.radio_present, playlist=address, every=EVERY, stop=False
+                radio_commands.radio_present,
+                playlist=address,
+                every=every(),
+                stop=False,
             )
 
         line = f"« {name} » est dans Spotify"
@@ -444,7 +448,7 @@ class Maker:
             voices = path.with_name(f"{path.stem} voices")
             with RadioStore() as store:
                 pieces, _ = radio_commands._present(
-                    shelf, choices, store, voices, name, EVERY
+                    shelf, choices, store, voices, name, every()
                 )
             # Taken away or changed meanwhile, it is no longer ours to write.
             if pieces and path.exists():

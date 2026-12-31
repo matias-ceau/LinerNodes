@@ -29,7 +29,7 @@ from ..knowledge_graph.lookups import LookupStore, default_lookups_path
 from ..knowledge_graph.note_people import NotePeople
 from ..knowledge_graph.notes import NoteError, ObsidianNotes
 from ..knowledge_graph.polite_client import PoliteClient, ServiceError
-from ..radio import journal, live, picked, sound, stories
+from ..radio import journal, live, picked, settings, sound, stories
 from ..radio.chooser import Choice, Chooser, NothingToPlay
 from ..radio.host import (
     HostError,
@@ -153,14 +153,24 @@ def _options(command: Callable[..., None]) -> Callable[..., None]:
     return command
 
 
-def _hosted(command: Callable[..., None]) -> Callable[..., None]:
-    every = click.option(
+def every(default: int = settings.EVERY) -> int:
+    """How many tracks go between two words of the host, about."""
+    known = ConfigManager().config.get("host") or {}
+    return settings.shown(known)["every"] if known.get("every") else default
+
+
+def every_option(default: int) -> Any:
+    return click.option(
         "--every",
-        default=4,
-        show_default=True,
+        default=lambda: every(default),
+        show_default=f"{default}, or the setting `every` of the host",
         type=click.IntRange(2),
         help="How many tracks between two words of the host, about.",
     )
+
+
+def _hosted(command: Callable[..., None]) -> Callable[..., None]:
+    every = every_option(4)
     host = click.option(
         "--host", is_flag=True, help="With a host, who tells what ties the tracks."
     )
@@ -451,7 +461,7 @@ class Purse:
 
     def __init__(self, store: RadioStore, config: ConfigManager, playlist: str) -> None:
         self.store, self.config, self.playlist = store, config, playlist
-        self.month = float(config.get("host", "month", 2.0))
+        self.month = float(config.get("host", "month", settings.MONTH))
         year, month = time.localtime()[:2]
         self.first = int(time.mktime((year, month, 1, 0, 0, 0, 0, 0, -1)))
         self.paid: OpenRouter | None = None
@@ -533,15 +543,18 @@ def _present(
                 shelf, choices, where, story, lambda one: _words(book, shelf, one)
             )
         advice = [a.name for a in store.advice(now) if a.kind == "host"]
+        held = settings.shown(config.config.get("host") or {})
         pieces = write(
             writer,
             given,
-            config.get("host", "language", "French"),
-            advice,
+            held["language"],
+            [*filter(None, [held["tone"]]), *advice],
             store.last_said(30),
+            held["name"],
+            settings.LENGTHS[held["length"]],
         )
-        model = config.get("host", "model", "microsoft/mai-voice-2.1-flash")
-        voice = config.get("host", "voice", "fr-FR-Marc:MAI-Voice-2.1-Flash")
+        model = config.get("host", "model", settings.MODEL)
+        voice = held["voice"]
         with ThreadPoolExecutor(AT_ONCE) as pool:
             while pieces:
                 check()
@@ -1035,13 +1048,7 @@ def _picked(found: list[Found]) -> tuple[Shelf, list[Choice]]:
 
 @radio.command("present")
 @click.argument("playlist")
-@click.option(
-    "--every",
-    default=3,
-    show_default=True,
-    type=click.IntRange(2),
-    help="How many tracks between two words of the host, about.",
-)
+@every_option(3)
 @click.option("--stop", is_flag=True, help="The host leaves this playlist.")
 @_json
 def radio_present(playlist: str, every: int, stop: bool, as_json: bool) -> None:
@@ -1115,8 +1122,10 @@ def radio_serve(port: int) -> None:
         print(f"phone {line}", flush=True)
 
     from . import (
+        radio_atlas,
         radio_covers,
         radio_maker,
+        radio_settings,
     )  # they are made of the commands of this file
     from .radio_talk import Desk
 
@@ -1127,6 +1136,8 @@ def radio_serve(port: int) -> None:
     ):
         server.talk, server.talks = desk.talk, desk.talks
         server.covers = radio_covers.shown
+        server.settings = radio_settings.Settings()
+        server.atlas = radio_atlas.Atlases(local)
         server.maker = maker = radio_maker.Maker()
         maker.prepare()
         radio_covers.watch(local)

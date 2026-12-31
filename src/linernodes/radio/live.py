@@ -26,6 +26,7 @@ from .chooser import Choice
 from .french import french
 from .local import Item, Local
 from .playlist import Spoken
+from .settings import NAME as HOST
 from .spotify import NAME
 
 PROGRAM, APP = "program.json", "linernodes.apk"
@@ -211,8 +212,27 @@ class Making(Protocol):
     def report(self, number: str) -> dict[str, Any] | None: ...
 
 
+class Setting(Protocol):
+    """What the owner sets of the host from the phone."""
+
+    def name(self) -> str: ...
+    def shown(self) -> dict[str, Any]: ...
+    def change(self, asked: dict[str, Any]) -> dict[str, Any]: ...
+    def sample(self, voice: str) -> str: ...
+    def file(self, name: str) -> Path | None: ...
+
+
+class Mapped(Protocol):
+    """The graph of the library, a part at a time."""
+
+    def around(self, identity: str) -> dict[str, Any] | None: ...
+    def find(self, typed: str) -> list[dict[str, str]]: ...
+
+
 class Server(ThreadingHTTPServer):
     maker: Making | None = None
+    settings: Setting | None = None
+    atlas: Mapped | None = None
     talk: Talked | None = None  # without it, nothing can be said
     talks: Callable[[], list[dict[str, Any]]] = list
     # What each playlist shows of itself, by its address, or its ID for the own files.
@@ -240,7 +260,9 @@ def server(
             elif voice:
                 self._file(folder / "voices" / voice[1], "audio/mpeg")
             elif self.path == "/radios.json":
-                known = local.catalog() if local else {"radios": []}
+                known: dict[str, Any] = local.catalog() if local else {"radios": []}
+                if self._server().settings:
+                    known["host"] = self._host()
                 covers = self._server().covers() if known["radios"] else {}
                 known["radios"] = [
                     {**covers.get(one["id"], {}), **one} for one in known["radios"]
@@ -255,12 +277,51 @@ def server(
                 }
                 body = json.dumps(said, ensure_ascii=False).encode()
                 self._answer(200, "application/json", body)
+            elif self.path == "/settings":
+                held = self._server().settings
+                self._give(held.shown() if held else None)
+            elif self.path.startswith("/samples/"):
+                held = self._server().settings
+                file = held.file(self.path.removeprefix("/samples/")) if held else None
+                self._file(file, "audio/mpeg") if file else self._answer(404)
+            elif self.path.partition("?")[0] == "/graph.json":
+                self._graph()
             elif self.path.startswith(("/find.json?", "/make/", "/playlist.json?")):
                 self._maker_says()
             elif own and local:
                 self._own(local, *own.groups())
             else:
                 self._answer(404)
+
+        def _host(self) -> str:
+            held = self._server().settings
+            return held.name() if held else HOST
+
+        def _graph(self) -> None:
+            atlas = self._server().atlas
+            if not atlas:
+                return self._answer(404)
+            said = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+            if "q" in said:
+                return self._give({"found": atlas.find(said["q"][:200])})
+            self._give(atlas.around(said.get("around", "")))
+
+        def _set(self, size: int) -> None:
+            """A setting that changes, or a voice to hear."""
+            held = self._server().settings
+            if not held or not 0 < size <= 20_000:
+                return self._answer(400)
+            try:
+                asked = json.loads(self.rfile.read(size))
+                if self.path == "/sample":
+                    return self._give({"file": held.sample(str(asked["voice"]))})
+                self._give(held.change(dict(asked)))
+            except (ValueError, KeyError, TypeError) as error:
+                tell(f"not set: {error}")
+                self._answer(400)
+            except RuntimeError as error:  # the budget is spent, or no voice answers
+                tell(f"no sample: {error}")
+                self._answer(502)
 
         def _own(self, local: Local, what: str, identity: str) -> None:
             item = local.find(identity)
@@ -320,6 +381,8 @@ def server(
                 size = -1
             if self.path == "/make" and self.headers.get(MARK):
                 return self._make(size)
+            if self.path in ("/settings", "/sample") and self.headers.get(MARK):
+                return self._set(size)
             if self.path not in (
                 "/say",
                 "/log",
@@ -365,6 +428,7 @@ def server(
                 return self._answer(404)
             for track in program["tracks"]:
                 track["shown"] = french(track.get("why") or "")
+            program["host"] = self._host()
             covers = self._server().covers()
             program["playlists"] = [
                 {**covers.get(one["address"], {}), **one} for one in _playlists(program)
@@ -416,7 +480,9 @@ def server(
                 if one["address"]
             )
             if spotify:
-                spotify = f"<h2>Dans Spotify, avec Verso</h2>{spotify}"
+                spotify = (
+                    f"<h2>Dans Spotify, avec {html.escape(self._host())}</h2>{spotify}"
+                )
             page = _PAGE.format(app=APP, link=html.escape(link), spotify=spotify)
             return page.encode()
 

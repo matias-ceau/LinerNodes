@@ -14,6 +14,7 @@ from typing import Any
 
 from .chooser import Choice
 from .playlist import Spoken
+from .settings import LENGTHS, NAME
 from .shelf import Shelf
 
 # How much there is to tell of a link.
@@ -177,11 +178,16 @@ def write(
     language: str,
     advice: Sequence[str] = (),
     before: Sequence[str] = (),
+    name: str = NAME,
+    words: tuple[int, int] = LENGTHS["normal"],
 ) -> list[Piece]:
     """What the host says. Whatever the material does not hold is left out."""
     given = _fitted(given)
     facts = json.dumps(given, ensure_ascii=False)
     draft = _pieces(writer(_WRITE.format(
+        name=name,
+        least=words[0],
+        most=words[1],
         language=language,
         advice=json.dumps(list(advice), ensure_ascii=False),
         before=json.dumps(list(before), ensure_ascii=False),
@@ -354,13 +360,13 @@ def by_agy(model: str) -> Callable[..., str]:
     return write_
 
 
-_WRITE = """You write what the host of a personal radio says between the tracks. One listener, \
+_WRITE = """You write what {name}, the host of a personal radio, says between the tracks. One listener, \
 who owns this music and knows it well. Write in {language}, to be read aloud by a voice.
 
-For each place of the MATERIAL, write one piece of 35 to 75 words, said just before the track \
+For each place of the MATERIAL, write one piece of {least} to {most} words, said just before the track \
 "next". Say what ties it to what was just played when there is a link, and one precise, little \
 known thing: a story of the recording, who plays, the label, how it was received. Then name the \
-artist and the title. The piece of place 0 opens the program.
+artist and the title. The piece of place 0 opens the program: the host may give their name there, and only there.
 
 Rules:
 - Only what the MATERIAL says. Nothing from your own memory, not even if you are sure. When it \

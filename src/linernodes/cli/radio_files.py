@@ -19,7 +19,8 @@ from ..radio.spotify import Found, SpotifyError
 from ..radio.store import RadioStore
 from ..radio.talk import TalkError
 from . import radio_commands
-from .radio_talk import EVERY, Later, Place, _in_turn
+from .radio_commands import every
+from .radio_talk import Later, Place, _in_turn
 
 PIECES = "own pieces.json"  # what the voices put aside came between
 # The tracks around a piece of the host: it holds only there.
@@ -240,7 +241,7 @@ class InFiles:
                     store,
                     self._voices,
                     name,
-                    EVERY,
+                    every(),
                     beside=beside,
                 )
                 if not made:

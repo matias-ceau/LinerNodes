@@ -119,3 +119,36 @@ def _does(said: str) -> str:
         return _DOES[said]
     played = said.removeprefix("plays ")
     return f"joue {_PLAYED.get(played, f'({played})')}"
+
+
+_ROLES = {
+    "arranger": "arrangements",
+    "background vocals": "chœurs",
+    "choir vocals": "chœurs",
+    "composer": "composition",
+    "conductor": "direction",
+    "drums (drum set)": "batterie",
+    "engineer": "prise de son",
+    "handclaps": "claquements de mains",
+    "instrument arranger": "arrangements",
+    "lead vocals": "chant",
+    "lyricist": "paroles",
+    "mixing": "mixage",
+    "other vocals": "voix",
+    "performing orchestra": "orchestre",
+    "producer": "production",
+    "programming": "programmation",
+    "recording engineer": "prise de son",
+    "remixer": "remix",
+    "spoken vocals": "voix parlée",
+    "strings": "cordes",
+    "vocals": "chant",
+    "writer": "écriture",
+}
+
+
+def role(does: str) -> str:
+    """What somebody does on a record, as a noun. Empty when it is vague or unknown."""
+    if does in _PLAYED:  # "de la basse" -> "basse"
+        return re.sub(r"^(?:de la |de l'|du |des )", "", _PLAYED[does])
+    return _ROLES.get(does, "")

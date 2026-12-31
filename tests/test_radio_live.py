@@ -39,6 +39,7 @@ def serving(folder, say=lambda identity, says: None, **more):
         answer = connection.getresponse()
         return answer.status, answer.read()
 
+    ask.running = running  # type: ignore[attr-defined]
     try:
         yield ask
     finally:

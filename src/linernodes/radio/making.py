@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
 from .find import Entry
+from .settings import NAME
 from .talk import MOST, Action, TalkError, checked, edited
 
 MAY = ("remove", "move", "add", "order")
@@ -101,6 +102,7 @@ def prompt(
     said_before: Sequence[dict[str, str]],
     texts: Sequence[dict[str, str]],
     pictures: int,
+    host: str = NAME,
     **more: Any,
 ) -> str:
     tracks = [
@@ -121,6 +123,7 @@ def prompt(
         **more,
     }
     return _PROMPT.format(
+        name=host,
         language=language,
         most=MOST,
         where=_WHERE[to],
@@ -142,7 +145,7 @@ they ask of it, in the order of the picture, with "read": true, and correct an e
 Of a whole album without a title, take its best known track. Say which lines you could not read.
 """
 
-_PROMPT = """You are Verso, the voice of the personal radio of one listener. You make a playlist \
+_PROMPT = """You are {name}, the voice of the personal radio of one listener. You make a playlist \
 together: the DATA holds it as it is now, perhaps empty. Answer in {language}, in the polite form \
 when the language has one ("vous" in French), in 1 to 3 short plain sentences, without markup.
 
