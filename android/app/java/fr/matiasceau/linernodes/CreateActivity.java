@@ -71,7 +71,7 @@ public class CreateActivity extends Asking {
         // fullScroll would take the focus from what is being written.
         talkView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) ->
                 v.post(() -> v.scrollTo(0, talk.getHeight())));
-        if (!edits()) Look.tabs(this, 1, R.color.card, R.color.ink, R.color.ink_soft);
+        if (!edits()) Look.tabs(this, 2, R.color.card, R.color.ink, R.color.ink_soft);
         if (before != null) {
             typed.setText(before.getCharSequence("typed"));
             words.setText(before.getCharSequence("words"));
@@ -683,7 +683,7 @@ public class CreateActivity extends Asking {
             if (what.equals("save")) clear(); // the other one did not touch what is typed
             else show();
             Toast.makeText(this, answer, Toast.LENGTH_LONG).show();
-            Intent home = new Intent(this, MainActivity.class)
+            Intent home = new Intent(this, ShelfActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
             if (missing.isEmpty()) {
                 startActivity(home);

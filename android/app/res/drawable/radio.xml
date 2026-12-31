@@ -1,0 +1,16 @@
+<!-- Nodes and lines, as the logo: the holes are the ends of the aerial and the buttons. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="160dp" android:height="100dp" android:viewportWidth="160" android:viewportHeight="100">
+    <path android:strokeColor="@color/sleeve_sign" android:strokeWidth="7" android:strokeLineCap="round"
+        android:strokeLineJoin="round" android:pathData="M46,40L104,17" />
+    <path android:fillColor="@color/sleeve_sign" android:pathData="M97.5,17a6.5,6.5 0 1,0 13.0,0a6.5,6.5 0 1,0 -13.0,0Z" />
+    <path android:fillColor="@color/sleeve" android:pathData="M101.6,17a2.4,2.4 0 1,0 4.8,0a2.4,2.4 0 1,0 -4.8,0Z" />
+    <path android:fillColor="@color/sleeve_sign" android:pathData="M38,37H122A7,7 0 0 1 129,44V79A7,7 0 0 1 122,86H38A7,7 0 0 1 31,79V44A7,7 0 0 1 38,37Z" />
+    <path android:fillColor="@color/sleeve" android:pathData="M40,61.5a16,16 0 1,0 32,0a16,16 0 1,0 -32,0Z" />
+    <path android:fillColor="@color/sleeve_sign" android:pathData="M46,61.5a10,10 0 1,0 20,0a10,10 0 1,0 -20,0Z" />
+    <path android:fillColor="@color/sleeve" android:pathData="M53,61.5a3,3 0 1,0 6,0a3,3 0 1,0 -6,0Z" />
+    <path android:strokeColor="@color/sleeve" android:strokeWidth="5" android:strokeLineCap="round"
+        android:strokeLineJoin="round" android:pathData="M86,52H116" />
+    <path android:fillColor="@color/sleeve" android:pathData="M84.5,71a5.5,5.5 0 1,0 11.0,0a5.5,5.5 0 1,0 -11.0,0Z" />
+    <path android:fillColor="@color/sleeve" android:pathData="M106.5,71a5.5,5.5 0 1,0 11.0,0a5.5,5.5 0 1,0 -11.0,0Z" />
+</vector>

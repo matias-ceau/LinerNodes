@@ -31,6 +31,7 @@
                 <data android:scheme="linernodes" android:host="open" />
             </intent-filter>
         </activity>
+        <activity android:name=".ShelfActivity" android:exported="false" android:launchMode="singleTask" />
         <activity android:name=".PlayerActivity" android:exported="false" android:launchMode="singleTask" />
         <activity android:name=".PlaylistActivity" android:exported="false" />
         <activity android:name=".CreateActivity" android:exported="false" android:launchMode="singleTask" />

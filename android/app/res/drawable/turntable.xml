@@ -1,0 +1,18 @@
+<!-- A record and its arm, which ends on a node as the logo does. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="160dp" android:height="100dp" android:viewportWidth="160" android:viewportHeight="100">
+    <path android:fillColor="@color/sleeve_sign" android:pathData="M32,50a38,38 0 1,0 76,0a38,38 0 1,0 -76,0Z" />
+    <path android:strokeColor="@color/sleeve" android:strokeWidth="1.6" android:strokeLineCap="round"
+        android:strokeLineJoin="round" android:pathData="M40,50a30,30 0 1,0 60,0a30,30 0 1,0 -60,0Z" />
+    <path android:strokeColor="@color/sleeve" android:strokeWidth="1.6" android:strokeLineCap="round"
+        android:strokeLineJoin="round" android:pathData="M47,50a23,23 0 1,0 46,0a23,23 0 1,0 -46,0Z" />
+    <path android:fillColor="@color/sleeve" android:pathData="M57,50a13,13 0 1,0 26,0a13,13 0 1,0 -26,0Z" />
+    <path android:fillColor="@color/sleeve_sign" android:pathData="M61,50a9,9 0 1,0 18,0a9,9 0 1,0 -18,0Z" />
+    <path android:fillColor="@color/sleeve" android:pathData="M67,50a3,3 0 1,0 6,0a3,3 0 1,0 -6,0Z" />
+    <path android:strokeColor="@color/sleeve" android:strokeWidth="14" android:strokeLineCap="round"
+        android:strokeLineJoin="round" android:pathData="M126,20V54L99,72" />
+    <path android:strokeColor="@color/sleeve_sign" android:strokeWidth="7" android:strokeLineCap="round"
+        android:strokeLineJoin="round" android:pathData="M126,20V54L99,72" />
+    <path android:fillColor="@color/sleeve_sign" android:pathData="M117.5,20a8.5,8.5 0 1,0 17.0,0a8.5,8.5 0 1,0 -17.0,0Z" />
+    <path android:fillColor="@color/sleeve" android:pathData="M123,20a3,3 0 1,0 6,0a3,3 0 1,0 -6,0Z" />
+</vector>

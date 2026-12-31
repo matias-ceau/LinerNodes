@@ -9,8 +9,13 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.TextUtils;
 import android.util.Log;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -18,31 +23,35 @@ import android.widget.Switch;
 import android.widget.TextView;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.util.HashSet;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** The host, and all the playlists. */
+/** What is on now, and what to go on with. */
 public final class MainActivity extends Sized {
+    private static final int LAST = 4, FEW = 6; // playlists on each shelf
+
     private final Handler main = new Handler(Looper.getMainLooper());
-    private LinearLayout all, live, host, choice, lists, step, grey, controls;
-    private TextView title, voice, state;
-    private final Map<String, TextView> onAir = new HashMap<>();
-    private TextView backAlbum, nextAlbum;
+    private LinearLayout host, live, shelves, step, grey, albums;
+    private TextView title, state;
+    private ImageButton talk;
+    private final Map<String, Tile> tiles = new HashMap<>();
+    private long until; // when what is on the air ends, by the clock of this phone
+    private boolean asking;
     private Switch there; // the host, or nobody
     private Program listed;
     private List<Radio> shown;
-    private final Set<String> unfolded = new HashSet<>(); // the playlists whose words are shown
-    private Boolean awake; // what the card of the host shows
 
     @Override
     protected void onCreate(Bundle before) {
         super.onCreate(before);
-        all = Look.screen(this);
+        LinearLayout all = Look.screen(this);
+        all.setClipChildren(false); // the shelves go to the edges
+        ((ViewGroup) all.getParent()).setClipChildren(false);
         LinearLayout head = Look.row(this);
         ImageView logo = new ImageView(this);
         logo.setImageResource(R.drawable.logo);
@@ -54,31 +63,41 @@ public final class MainActivity extends Sized {
         head.addView(Look.disc(this, 48, R.drawable.settings, "Réglages", false,
                 v -> startActivity(new Intent(this, SettingsActivity.class))));
         Look.add(all, head, 0);
-        host = Look.add(all, host(), Look.EDGE);
-        live = Look.add(all, Look.column(this), 0);
-        for (String station : Radio.AIR) Look.add(live, live(station), Look.GAP);
-        choice = Look.add(all, Look.column(this), 0);
-        lists = Look.add(all, Look.column(this), 0);
+        host = Look.add(all, host(), 16);
+        live = Look.add(all, Look.row(this), Look.GAP);
+        for (String station : Radio.AIR) {
+            Tile made = new Tile(this, station);
+            tiles.put(station, made);
+            Look.share(live, made);
+        }
+        shelves = Look.add(all, Look.column(this), 0);
+        shelves.setClipChildren(false);
         Look.tabs(this, 0, R.color.card, R.color.ink, R.color.ink_soft);
         requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 1);
         if (before == null) opened(getIntent());
     }
 
-    /** What the host does now, and the little there is to set. */
+    /** One line for the host: their name, what they do, a word to say to them, on or off. */
     private LinearLayout host() {
-        LinearLayout card = Look.card(this);
-        LinearLayout head = Look.add(card, Look.row(this), 0);
-        title = Look.section(this, "");
-        head.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        there = Look.toggle(this, "L'animateur", v -> {
+        LinearLayout card = Look.column(this);
+        Look.ground(card, R.color.card);
+        card.setPadding(Look.dp(this, 14), Look.dp(this, 4), Look.dp(this, 10), Look.dp(this, 4));
+        LinearLayout line = Look.add(card, Look.row(this), 0);
+        LinearLayout words = Look.column(this);
+        words.setPadding(0, Look.dp(this, 6), 0, Look.dp(this, 6));
+        title = Look.add(words, Look.name(this, ""), 0);
+        state = Look.add(words, Look.small(this, ""), 0);
+        line.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+        talk = Look.disc(this, 48, R.drawable.talk, "", false,
+                v -> startActivity(new Intent(this, TalkActivity.class)));
+        line.addView(talk);
+        there = Look.toggle(this, "", v -> {
             if (HostService.running) stopService(new Intent(this, HostService.class));
             else start("");
             main.removeCallbacksAndMessages(null);
             main.postDelayed(this::refresh, 300); // not before it is done, or it would jump back
         });
-        head.addView(there);
-        voice = Look.add(card, Look.voice(this, ""), 6);
-        state = Look.add(card, Look.body(this, ""), 6);
+        line.addView(there);
         step = Look.add(card, Look.column(this), 0);
         Look.add(step, Look.body(this, "L'app doit voir quel titre joue le "
                 + "téléphone, et Android range ce droit dans l'accès aux notifications. "
@@ -98,49 +117,44 @@ public final class MainActivity extends Sized {
         Look.add(grey, Look.secondary(this, "Ouvrir les infos de l'appli", v -> startActivity(
                 new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                         Uri.fromParts("package", getPackageName(), null)))), Look.GAP);
-        controls = Look.add(card, Look.row(this), 0);
-        controls.addView(Look.link(this, "Lui parler",
-                v -> startActivity(new Intent(this, TalkActivity.class))));
-        backAlbum = Look.link(this, "◂ Album", v -> start(HostService.BACK_ALBUM));
-        backAlbum.setContentDescription("Album précédent");
-        nextAlbum = Look.link(this, "Album ▸", v -> start(HostService.NEXT_ALBUM));
-        nextAlbum.setContentDescription("Album suivant");
-        for (TextView one : new TextView[] {backAlbum, nextAlbum}) {
-            one.setPadding(Look.dp(this, 24), 0, 0, 0);
-            controls.addView(one);
-        }
+        albums = Look.add(card, Look.row(this), 0);
+        TextView back = Look.link(this, "◂ Album", v -> start(HostService.BACK_ALBUM));
+        back.setContentDescription("Album précédent");
+        TextView next = Look.link(this, "Album ▸", v -> start(HostService.NEXT_ALBUM));
+        next.setContentDescription("Album suivant");
+        next.setPadding(Look.dp(this, 24), 0, 0, 0);
+        albums.addView(back);
+        albums.addView(next);
         return card;
     }
 
-    /** The radio that never stops: what is on now, and one press to join it. */
-    private LinearLayout live(String station) {
-        LinearLayout card = Look.pressed(this, v -> Shelf.tune(this, station));
-        LinearLayout words = Look.column(this);
-        words.setPadding(Look.dp(this, 6), 0, 0, 0);
-        Look.add(words, Look.name(this, Radio.name(station)), 0);
-        onAir.put(station, Look.add(words, Look.small(this, Radio.about(station)), 2));
-        card.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
-        card.addView(Look.disc(this, 48, R.drawable.play, "Écouter : " + Radio.name(station), false,
-                v -> Shelf.tune(this, station)));
-        return card;
-    }
-
-    /** Asked only when the app is opened: the radio has nothing to compute meanwhile. */
+    /** What is on the air. Asked only while this screen is shown, and once for each track. */
     private void onAir() {
+        if (asking || HostService.kept(this).getString("server", "").isEmpty()) return;
+        asking = true;
         new Thread(() -> {
+            long ends = System.currentTimeMillis() + 10 * 60_000;
             for (String station : Radio.AIR) {
                 try {
-                    Radio now = Radio.live(new JSONObject(new String(Home.ask(this,
-                            "/" + station + ".json", null, 60_000), StandardCharsets.UTF_8)));
+                    JSONObject said = new JSONObject(new String(Home.ask(this,
+                            "/" + station + ".json", null, 60_000), StandardCharsets.UTF_8));
+                    Radio now = Radio.live(said);
                     if (now.items.isEmpty()) continue;
                     Radio.Item one = now.items.get(now.track(0));
-                    String said = "En ce moment : " + (station.equals(Radio.VINYL) ? one.album
-                            : one.title) + " – " + one.artist;
-                    runOnUiThread(() -> Look.say(onAir.get(station), said));
+                    long left = one.startsAt + one.seconds - now.items.get(0).startsAt
+                            - said.getInt("position");
+                    ends = Math.min(ends, System.currentTimeMillis() + 1000 * Math.max(5, left + 1));
+                    runOnUiThread(() -> tiles.get(station).plays(one));
                 } catch (IOException | JSONException | IllegalArgumentException away) {
                     Log.i(HostService.TAG, "nothing on the air: " + away);
+                    ends = Math.min(ends, System.currentTimeMillis() + 60_000);
                 }
             }
+            long then = ends;
+            runOnUiThread(() -> {
+                until = then;
+                asking = false;
+            });
         }).start();
     }
 
@@ -182,92 +196,63 @@ public final class MainActivity extends Sized {
         if (HostService.running) start(""); // back from the settings, or something is new
         new Thread(() -> PlayerService.refresh(this)).start();
         onAir();
+        list(); // what was played since comes first
         refresh();
     }
 
-    /** What to show of the list, and in which order. */
-    private void choice(boolean some) {
-        choice.removeAllViews();
-        if (!some) return;
-        LinearLayout filters = Look.add(choice, Look.row(this), 24);
-        for (int i = 0; i < Shelf.FILTERS.length; i++) {
-            int wanted = i;
-            Look.chip(filters, Shelf.FILTERS[i], i == Shelf.filter(this),
-                    v -> choose("filter", wanted));
-        }
-        TextView order = Look.add(choice, Look.link(this, Shelf.SORTS[Shelf.sort(this)] + "  ▾",
-                v -> new AlertDialog.Builder(this).setTitle("Ordre de la liste")
-                        .setSingleChoiceItems(Shelf.SORTS, Shelf.sort(this), (dialog, which) -> {
-                            choose("sort", which);
-                            dialog.dismiss();
-                        }).show()), 0);
-        order.setContentDescription("Ordre : " + Shelf.SORTS[Shelf.sort(this)]);
-    }
-
-    private void choose(String what, int which) {
-        HostService.kept(this).edit().putInt(what, which).apply();
-        list();
-    }
-
+    /** The playlists to go on with, then those that were left aside. All are in their own tab. */
     private void list() {
         listed = HostService.program;
         shown = PlayerService.radios;
-        lists.removeAllViews();
-        choice(!Shelf.all().isEmpty());
-        List<Shelf.One> found = Shelf.shown(this);
-        for (Shelf.One one : found) Look.add(lists, playlist(one), 10);
-        if (found.isEmpty() && choice.getChildCount() > 0) {
-            Look.add(lists, Look.body(this, "Aucune playlist ici."), Look.GAP);
-        }
+        shelves.removeAllViews();
+        List<Shelf.One> recent = Shelf.recent(this);
+        int some = Math.min(LAST, recent.size());
+        shelf("Récentes", recent.subList(0, some));
+        List<Shelf.One> others = new ArrayList<>(recent.subList(some, recent.size()));
+        Collections.reverse(others);
+        shelf("À ressortir", others.subList(0, Math.min(FEW, others.size())));
     }
 
-    /** The row opens its page, the arrow its summary, and the last button plays it. */
+    private void shelf(String name, List<Shelf.One> some) {
+        if (some.isEmpty()) return;
+        Look.add(shelves, Look.section(this, name), 24);
+        LinearLayout row = new LinearLayout(this);
+        int edge = Look.dp(this, Look.EDGE);
+        row.setPadding(edge, 0, edge, 0);
+        for (Shelf.One one : some) {
+            LinearLayout.LayoutParams place = new LinearLayout.LayoutParams(
+                    Look.dp(this, 132), -2);
+            if (row.getChildCount() > 0) place.leftMargin = Look.dp(this, 14);
+            row.addView(playlist(one), place);
+        }
+        HorizontalScrollView slides = new HorizontalScrollView(this);
+        slides.setHorizontalScrollBarEnabled(false);
+        slides.addView(row);
+        LinearLayout.LayoutParams wide = (LinearLayout.LayoutParams)
+                Look.add(shelves, slides, 10).getLayoutParams();
+        wide.leftMargin = wide.rightMargin = -edge;
+    }
+
+    /** The picture opens the page of the playlist, the disc on it plays it. */
     private View playlist(Shelf.One one) {
-        LinearLayout card = Look.pressed(this, v -> startActivity(new Intent(this,
-                PlaylistActivity.class).putExtra(PlaylistActivity.KEY, one.key)));
-        card.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout row = Look.row(this);
-        int side = Look.dp(this, 64);
-        row.addView(new Sleeve(this, one.name, one.cover, one.spotify()),
-                new LinearLayout.LayoutParams(side, side));
-        LinearLayout words = Look.column(this);
-        words.setPadding(Look.dp(this, 14), 0, 0, 0);
-        Look.add(words, Look.name(this, one.name), 0);
-        Look.add(words, Look.small(this, one.source()), 2);
-        row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
-        Look.add(card, row, 0);
-        LinearLayout more = Look.add(card, Look.column(this), 0);
-        if (!one.cover.summary.isEmpty()) {
-            Look.add(more, Look.voice(this, one.cover.summary), 10);
-        }
-        String dates = Shelf.dates(one.cover);
-        String spoken = one.voices > 1 ? one.voices + " interventions de " + HostService.name(this)
-                : one.voices == 1 ? "1 intervention de " + HostService.name(this) : "";
-        String small = dates + (dates.isEmpty() || spoken.isEmpty() ? "" : "\n") + spoken;
-        String awaited = one.cover.awaited(HostService.name(this));
-        if (!awaited.isEmpty()) small += (small.isEmpty() ? "" : "\n") + awaited;
-        if (!small.isEmpty()) Look.add(more, Look.small(this, small), 6);
-        more.setPadding(Look.dp(this, 2), 0, Look.dp(this, 2), Look.dp(this, 4));
-        if (more.getChildCount() > 0) row.addView(arrow(one, more));
-        row.addView(Look.disc(this, 48, R.drawable.play, "Écouter " + one.name, false,
-                v -> Shelf.play(this, one)));
-        return card;
-    }
-
-    private View arrow(Shelf.One one, View more) {
-        ImageButton arrow = Look.disc(this, 48, R.drawable.unfold, "", false, null);
-        Runnable turn = () -> {
-            boolean open = unfolded.contains(one.key);
-            more.setVisibility(open ? View.VISIBLE : View.GONE);
-            arrow.setRotation(open ? 180 : 0);
-            arrow.setContentDescription((open ? "Replier " : "En quelques mots : ") + one.name);
-        };
-        arrow.setOnClickListener(v -> {
-            if (!unfolded.remove(one.key)) unfolded.add(one.key);
-            turn.run();
-        });
-        turn.run();
-        return arrow;
+        LinearLayout made = Look.column(this);
+        View.OnClickListener open = v -> startActivity(new Intent(this, PlaylistActivity.class)
+                .putExtra(PlaylistActivity.KEY, one.key));
+        made.setOnClickListener(open);
+        int side = Look.dp(this, 132);
+        FrameLayout picture = new FrameLayout(this);
+        picture.addView(new Sleeve(this, one.name, one.cover, one.spotify()),
+                new FrameLayout.LayoutParams(side, side));
+        picture.addView(Look.disc(this, 48, R.drawable.play, "Écouter " + one.name, true,
+                        v -> Shelf.play(this, one)),
+                new FrameLayout.LayoutParams(Look.dp(this, 48), Look.dp(this, 48),
+                        Gravity.BOTTOM | Gravity.END));
+        made.addView(picture);
+        TextView name = Look.add(made, Look.name(this, one.name), 8);
+        name.setTextSize(16);
+        name.setMaxLines(2);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        return made;
     }
 
     @Override
@@ -281,54 +266,35 @@ public final class MainActivity extends Sized {
         boolean runs = linked && HostService.running;
         boolean asks = runs && !HostService.allowed;
         if (listed != HostService.program || shown != PlayerService.radios) list();
-        boolean speaks = HostService.speaking;
-        String line = "", more = "";
+        String name = HostService.name(this), more;
         if (!linked) {
-            Look.say(title, "Relier ce téléphone");
             more = "Ouvrez la page de votre radio sur ce téléphone, puis « Ouvrir l'app ».";
         } else if (!runs) {
-            Look.say(title, HostService.name(this) + " est arrêté");
+            more = "Ne parle pas entre les morceaux";
+        } else if (HostService.speaking) {
+            more = "Parle en ce moment";
         } else if (asks) {
-            Look.say(title, "Une étape pour " + HostService.name(this));
-            line = HostService.spotifyAt == 0 || HostService.next.isEmpty() ? "" : before();
+            more = "Une étape avant de parler entre les morceaux";
+        } else if (!HostService.status.isEmpty()) {
             more = HostService.status;
         } else {
-            Look.say(title, HostService.name(this) + (speaks ? " parle" : " est prêt"));
-            line = !HostService.next.isEmpty() ? before()
-                    : "Lancez une playlist : je parlerai entre les morceaux.";
-            more = HostService.spotifyAt == 0 ? "En attente de Spotify : lancez un titre."
-                    : speaks ? "" : HostService.status;
+            more = HostService.next.isEmpty() ? "Parle entre les morceaux"
+                    : "Parlera avant « " + HostService.next + " »";
         }
-        Look.say(voice, line);
+        Look.say(title, linked ? name : "Relier ce téléphone");
         Look.say(state, more);
         step.setVisibility(asks ? View.VISIBLE : View.GONE);
-        controls.setVisibility(linked ? View.VISIBLE : View.GONE);
+        talk.setVisibility(linked ? View.VISIBLE : View.GONE);
+        talk.setContentDescription("Parler à " + name);
         live.setVisibility(linked ? View.VISIBLE : View.GONE);
         Program program = HostService.program;
         Program.Track playing = HostService.playing;
-        boolean albums = runs && program != null && playing != null
-                && program.beside(playing, false) != null;
-        backAlbum.setVisibility(albums ? View.VISIBLE : View.GONE);
-        nextAlbum.setVisibility(albums ? View.VISIBLE : View.GONE);
+        albums.setVisibility(runs && program != null && playing != null
+                && program.beside(playing, false) != null ? View.VISIBLE : View.GONE);
         there.setVisibility(linked ? View.VISIBLE : View.GONE);
+        there.setContentDescription(name + " entre les morceaux");
         there.setChecked(HostService.running);
-        colour(runs && !asks);
+        if (until > 0 && System.currentTimeMillis() > until) onAir();
         main.postDelayed(this::refresh, 1000);
-    }
-
-    private static String before() {
-        return "Je parlerai avant « " + HostService.next + " ».";
-    }
-
-    /** The host has their own colour, when they are there. */
-    private void colour(boolean awakes) {
-        if (awake != null && awake == awakes) return;
-        awake = awakes;
-        Look.ground(host, awakes ? R.color.voice : R.color.card);
-        Look.tint(there, awakes ? R.color.on_voice : R.color.ink,
-                awakes ? R.color.voice : R.color.card);
-        for (View one : new View[] {title, voice, state, controls}) {
-            Look.on(one, awakes ? R.color.on_voice : R.color.ink);
-        }
     }
 }

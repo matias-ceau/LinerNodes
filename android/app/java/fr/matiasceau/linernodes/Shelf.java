@@ -95,6 +95,15 @@ final class Shelf {
         return found;
     }
 
+    /** The last ones played, made or changed, the latest first. */
+    static List<One> recent(Context context) {
+        SharedPreferences kept = HostService.kept(context);
+        List<One> found = all();
+        found.sort(Comparator.comparingLong((One one) -> -Math.max(
+                kept.getLong("played:" + one.key, 0), one.cover.changedAt * 1000)));
+        return found;
+    }
+
     static int filter(Context context) {
         return Look.within(HostService.kept(context).getInt("filter", 0), 0, FILTERS.length - 1);
     }

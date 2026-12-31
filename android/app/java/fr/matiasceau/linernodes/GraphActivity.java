@@ -116,7 +116,7 @@ public final class GraphActivity extends Sized {
         place.setMargins(edge, 0, edge, Look.dp(this, Look.GAP));
         words.addView(card, place);
         show(null);
-        Look.tabs(this, 2, R.color.graph_card, R.color.graph_ink, R.color.graph_soft);
+        Look.tabs(this, 3, R.color.graph_card, R.color.graph_ink, R.color.graph_soft);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
         String[] been = before == null ? null : before.getStringArray("path");
         if (been != null) for (String one : been) path.addLast(one);

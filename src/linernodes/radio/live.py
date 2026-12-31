@@ -567,7 +567,10 @@ def server(
                 spotify = (
                     f"<h2>Dans Spotify, avec {html.escape(self._host())}</h2>{spotify}"
                 )
-            page = _PAGE.format(app=APP, link=html.escape(link), spotify=spotify)
+            host = html.escape(self._host())
+            page = _PAGE.format(
+                app=APP, link=html.escape(link), spotify=spotify, host=host
+            )
             return page.encode()
 
         def _file(self, path: Path, kind: str) -> None:
@@ -725,7 +728,7 @@ border:.1rem solid currentColor}}
 </style>
 <h1><svg viewBox="0 0 48 48" aria-hidden="true"><path fill-rule="evenodd" d="SIGN"/></svg>
 LinerNodes</h1>
-<p class="say">Entre deux morceaux, je raconte ce qui les relie.</p>
+<p class="say">Entre deux morceaux, {host} raconte ce qui les relie.</p>
 {spotify}
 <h2>Sur ce téléphone, la première fois</h2>
 <ol><li>Installez l'app.<a class="do first" href="/{app}">Télécharger l'app</a>

@@ -235,9 +235,11 @@ final class Look {
     static void tabs(Activity activity, int here, int ground, int on, int off) {
         LinearLayout bar = row(activity);
         bar.setBackgroundColor(activity.getColor(ground));
-        String[] names = {"Playlists", "Créer", "Graphe"};
-        int[] pictures = {R.drawable.list, R.drawable.add, R.drawable.graph};
-        Class<?>[] places = {MainActivity.class, CreateActivity.class, GraphActivity.class};
+        String[] names = {"Accueil", "Playlists", "Créer", "Graphe"};
+        int[] pictures = {R.drawable.home, R.drawable.list, R.drawable.add,
+            R.drawable.graph};
+        Class<?>[] places = {MainActivity.class, ShelfActivity.class, CreateActivity.class,
+            GraphActivity.class};
         for (int i = 0; i < names.length; i++) {
             Class<?> place = places[i];
             TextView one = text(activity, R.style.Name, names[i]);

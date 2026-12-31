@@ -40,7 +40,7 @@ Until it is drawn: three or four linked nodes on a grid of three by three, in an
 | Sleeve | `#0F4A4C` | `#1D5F61` |
 | Record, for what comes from Spotify | `#4A4590` | `#5D57A8` |
 
-**A pink ground means the host**: they are there, or they speak. When they are stopped, their card is a card like the others. What they write in a talk has only a pink line on its left: a ground on each answer is heavy. Pink is never a button, a warning or a link.
+**A pink ground means the words of the host**, where a track is shown. On the home screen their line is a card like the others, on or off: a large pink card there looked like a fault. What they write in a talk has only a pink line on its left: a ground on each answer is heavy. Pink is never a button, a warning or a link.
 
 Contrast (WCAG asks 4.5 for text, 3 for shapes):
 
@@ -84,13 +84,15 @@ Sizes: 30 for the title of a screen, 20 for a section, 18 for a name, 17 for wha
 
 ## Order of a screen
 
-What the host does now, in a few lines, then the music, then what is hardly ever of use. A step of the first time comes on top while it has to be done, and disappears afterwards.
+The home screen: one line for the host, the two stations as drawings with only what is on, then the playlists to go on with. The whole list, its filters and its order have their own tab.
+
+Elsewhere: what plays, then the music, then what is hardly ever of use. A step of the first time comes on top while it has to be done, and disappears afterwards.
 
 ## The words
 
 - French, « vous », with every accent and French quotation marks with their spaces.
-- The host says « je », in serif: « Je parlerai avant « Footprints ». » Their name is **Verso**, the back of the sleeve, where the notes are.
-- A title says the state, a button says the act: « Verso est prêt », « Lui parler ».
+- The host is **Verso**, the back of the sleeve, where the notes are. The app speaks of them by their name: « Parlera avant « Footprints » », « Parler à Verso ». They say « je » only in what they truly say: aloud, or in a talk. Never both on one screen for the same thing.
+- A button says the act.
 - What is on or off, as the host, is a switch beside its title, never a button whose word changes.
 - When something fails, say what to do: « Tailscale est-il activé ? »
 - No exclamation mark, no emoji, no technical word.
