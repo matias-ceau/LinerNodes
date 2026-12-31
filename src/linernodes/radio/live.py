@@ -12,7 +12,7 @@ import json
 import re
 import shutil
 import subprocess
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -26,6 +26,7 @@ from .playlist import Spoken
 from .spotify import NAME
 
 PROGRAM, APP = "program.json", "linernodes.apk"
+KEPT = "kept voices"  # those of the playlists before
 SAYS = ("like", "ban")
 MARK = "X-LinerNodes"  # a page of the web cannot send it without being allowed to
 _VOICE = re.compile(r"/voices/([0-9a-f]{16}\.mp3)")
@@ -54,7 +55,7 @@ def save(
 ) -> None:
     """Write what the host says in a playlist, beside the other playlists they present.
 
-    Without choices, the host leaves it. The voices of no playlist are taken away.
+    Without choices, the host leaves it. The voices of no playlist are put aside.
     """
     tracks: list[dict[str, Any]] = []
     for number, choice in enumerate(choices):
@@ -89,9 +90,17 @@ def save(
     new.write_text(json.dumps(program, ensure_ascii=False), encoding="utf-8")
     new.replace(folder / PROGRAM)
     kept = {t["voice"] for t in tracks}
-    for old in (folder / "voices").glob("*.mp3"):
-        if old.name not in kept:
-            old.unlink()
+    put_aside(folder / "voices", kept, folder / KEPT)
+
+
+def put_aside(voices: Path, in_use: Collection[str | None], kept: Path) -> None:
+    """Move the voices no longer in use to `kept`: they were paid for, none is deleted."""
+    for old in voices.glob("*.mp3"):
+        if old.name not in in_use:
+            kept.mkdir(parents=True, exist_ok=True)
+            shutil.move(
+                old, kept / old.name
+            )  # named after its text: same name, same text
 
 
 def server(

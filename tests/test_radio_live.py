@@ -155,3 +155,12 @@ def test_the_album_of_a_listen_has_its_story(listened):  # noqa: F811
     heard = next(t for t in shelf.tracks if t.album_id and not t.owned)
     shelf.groups[heard.album_id] = "a-group"
     assert "a-group" in subjects(shelf, [Choice(heard, "genre", "")])
+
+
+def test_the_voices_of_a_playlist_before_are_kept(tmp_path):
+    voices = tmp_path / "voices"
+    voices.mkdir()
+    (voices / "old.mp3").write_bytes(b"paid for")
+    live.save(tmp_path, [], {}, {}, 5)
+    assert not list(voices.iterdir())
+    assert (tmp_path / live.KEPT / "old.mp3").read_bytes() == b"paid for"

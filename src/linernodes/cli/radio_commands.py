@@ -429,11 +429,9 @@ def radio_navidrome(
         )
         write_playlist(path, choices, shelf.music, name, music, pieces)
         _remember(store, choices)
-        # What was said stays in the store. The sound of the playlist before is of no use.
+        # What was said stays in the store, and its sound out of sight of Navidrome.
         kept = {Path(piece.file).name for piece in pieces.values()}
-        for old in voices.glob("*.mp3"):
-            if old.name not in kept:
-                old.unlink()
+        live.put_aside(voices, kept, live.default_folder() / live.KEPT)
         _print_said(said, as_json)
         last = f'{len(choices)} tracks in Navidrome, playlist "{name}"'
         _print(shelf, choices, as_json, last, playlist=name, host=said)
