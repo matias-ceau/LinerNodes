@@ -46,7 +46,7 @@ public final class GraphActivity extends Activity {
     private LinearLayout card, kinds, found;
     private ScrollView results;
     private EditText typed;
-    private TextView state;
+    private TextView state, choice; // the choice of a folder, when there is none
     private int search; // the last one: what comes back for another is late
 
     @Override
@@ -64,6 +64,7 @@ public final class GraphActivity extends Activity {
         Look.add(head, title, 0);
         state = Look.add(head, Look.small(this, ""), 2);
         state.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        choice = Look.add(head, Look.link(this, "", v -> Vault.choose(this)), 0);
         typed = new EditText(this);
         typed.setHint("Album, artiste, label ou genre");
         typed.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -132,7 +133,7 @@ public final class GraphActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        web.shutdownNow();
+        web.shutdown(); // what is read of the notes is kept, even when one leaves
         main.removeCallbacksAndMessages(null);
     }
 
@@ -159,24 +160,41 @@ public final class GraphActivity extends Activity {
         around(id);
     }
 
-    /** The part around this note, or the one the radio begins with. */
+    @Override
+    protected void onActivityResult(int asked, int result, Intent data) {
+        super.onActivityResult(asked, result, data);
+        if (asked != Vault.PICK || result != RESULT_OK || !Vault.chosen(this, data)) return;
+        path.clear();
+        around("");
+    }
+
+    /** The notes of this phone come first, then the radio, then what was seen last. */
     private void around(String id) {
-        if (HostService.kept(this).getString("server", "").isEmpty()) {
+        boolean notes = Vault.folder(this) != null;
+        Asking.shown(choice, false);
+        if (!notes && HostService.kept(this).getString("server", "").isEmpty()) {
             show(Graph.example(), EXAMPLE);
+            offer("Lire les notes de ce téléphone");
             return;
         }
         if (graph.notes.isEmpty()) Look.say(state, "Lecture de votre bibliothèque…");
         web.execute(() -> {
+            if (isDestroyed()) return;
             File kept = new File(getFilesDir(), KEPT);
-            Graph got = null;
+            Graph got = notes ? noted(id) : null;
+            boolean mine = got != null;
             String said = "";
-            try {
-                byte[] text = Home.ask(this, "/graph.json?around=" + Asking.coded(id), null);
-                got = Graph.of(new JSONObject(new String(text, StandardCharsets.UTF_8)));
-                Home.write(kept, text);
-            } catch (IOException | JSONException | RuntimeException error) {
-                Log.i(HostService.TAG, "no graph: " + error);
-                said = Asking.AWAY;
+            if (!mine) {
+                try {
+                    String there = id.startsWith(Library.MARK) ? "" : id; // the radio has others
+                    byte[] text = Home.ask(this, "/graph.json?around=" + Asking.coded(there),
+                            null);
+                    got = Graph.of(new JSONObject(new String(text, StandardCharsets.UTF_8)));
+                    Home.write(kept, text);
+                } catch (IOException | JSONException | RuntimeException error) {
+                    Log.i(HostService.TAG, "no graph: " + error);
+                    said = Asking.AWAY;
+                }
             }
             if (got == null && graph.notes.isEmpty()) {
                 try { // what was seen last is better than nothing
@@ -192,8 +210,29 @@ public final class GraphActivity extends Activity {
             main.post(() -> {
                 if (shown == null) Look.say(state, told);
                 else show(shown, told);
+                if (!mine) {
+                    offer(notes ? "Aucune note d'album dans « " + Vault.name(Vault.folder(this))
+                            + " » : choisir un autre dossier" : "Lire les notes de ce téléphone");
+                }
             });
         });
+    }
+
+    /** The part of the library that the notes of this phone tell, or nothing. */
+    private Graph noted(String id) {
+        try {
+            Library library = Vault.library(this, part -> main.post(() ->
+                    Look.say(state, "Première lecture de vos notes… " + part + " %")));
+            return Graph.of(library.around(id, Vault.playing(), Vault.playlists()));
+        } catch (IOException | JSONException | RuntimeException error) {
+            Log.i(HostService.TAG, "no notes here: " + error);
+            return null;
+        }
+    }
+
+    private void offer(String words) {
+        choice.setText(words);
+        Asking.shown(choice, true);
     }
 
     private void show(Graph other, String said) {
@@ -206,7 +245,10 @@ public final class GraphActivity extends Activity {
         view.show(graph);
         Graph.Note middle = graph.notes.isEmpty() ? null : graph.notes.get(0);
         boolean real = middle != null && !middle.id.isEmpty();
-        if (real && path.isEmpty()) path.addLast(middle.id);
+        if (real && !middle.id.equals(path.peekLast())) { // it is where one begins
+            path.clear();
+            path.addLast(middle.id);
+        }
         Look.say(state, !said.isEmpty() ? said : real ? "Autour de " + middle.name
                 : "Votre bibliothèque est encore vide.");
         if (real) view.choose(middle);
@@ -229,8 +271,16 @@ public final class GraphActivity extends Activity {
 
     private void look(String asked, int now) {
         web.execute(() -> {
+            if (now != search) return;
             JSONArray got = null;
-            try {
+            if (Vault.folder(this) != null) {
+                try {
+                    got = Vault.library(this, part -> {}).find(asked);
+                } catch (IOException | JSONException | RuntimeException error) {
+                    Log.i(HostService.TAG, "no notes here: " + error);
+                }
+            }
+            if (got == null) try {
                 got = new JSONObject(new String(Home.ask(this, "/graph.json?q="
                         + Asking.coded(asked), null), StandardCharsets.UTF_8))
                         .getJSONArray("found");

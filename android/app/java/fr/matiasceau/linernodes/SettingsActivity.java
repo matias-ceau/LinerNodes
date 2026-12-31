@@ -282,6 +282,29 @@ public final class SettingsActivity extends Activity {
 
     // --- This phone
 
+    private void notes(android.net.Uri folder) {
+        if (folder == null) {
+            Vault.choose(this);
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("Notes du graphe")
+                .setItems(new String[] {"Choisir un autre dossier", "Prendre celles de la radio"},
+                        (dialog, which) -> {
+                            if (which == 0) {
+                                Vault.choose(this);
+                            } else {
+                                Vault.forget(this);
+                                phone();
+                            }
+                        }).show();
+    }
+
+    @Override
+    protected void onActivityResult(int asked, int result, Intent data) {
+        super.onActivityResult(asked, result, data);
+        if (asked == Vault.PICK && result == RESULT_OK) Vault.chosen(this, data);
+    }
+
     private void phone() {
         phone.removeAllViews();
         Look.add(phone, Look.section(this, "Ce téléphone"), 28);
@@ -295,6 +318,10 @@ public final class SettingsActivity extends Activity {
                 Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(
                 Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
                 new ComponentName(this, Ears.class).flattenToString())));
+        android.net.Uri notes = Vault.folder(this);
+        row(phone, "Notes du graphe", notes == null ? "Celles de la radio. Choisissez le dossier "
+                + "« music » de brain-dump pour les lire sur ce téléphone"
+                : "Lues sur ce téléphone, dans « " + Vault.name(notes) + " »", v -> notes(notes));
         if (server.isEmpty()) return;
         row(phone, "Essayer la voix", "Une intervention, comme entre deux titres", v ->
                 startForegroundService(new Intent(this, HostService.class)

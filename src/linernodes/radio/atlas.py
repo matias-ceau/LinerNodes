@@ -174,16 +174,19 @@ class Atlas:
 
     def find(self, typed: str) -> list[Note]:
         """The notes with all these words in their name, albums and artists first."""
-        words = normalize_name(typed).split()
+        words, whole = _words(typed), normalize_name(typed)
         if not words:
             return []
         order = list(NEAR)
         found = []
         for note in self.notes.values():
-            name = f" {normalize_name(note.name)}"
-            if all(f" {word}" in name for word in words):
-                exact = name.strip() != " ".join(words)
-                found.append((exact, order.index(note.kind) > 1, _weight(note), note))
+            name, key = _words(note.name), normalize_name(note.name)
+            if key.startswith(whole) or all(
+                any(one.startswith(word) for one in name) for word in words
+            ):
+                found.append(
+                    (key != whole, order.index(note.kind) > 1, _weight(note), note)
+                )
         found.sort(key=lambda one: one[:3])
         return [one[3] for one in found[:FOUND]]
 
@@ -196,6 +199,11 @@ class Atlas:
                 held |= self._artists.get(who, set())
                 held |= self._songs.get((who, title), set())
         return held
+
+
+def _words(name: str) -> list[str]:
+    parts = re.split(r"[\s/-]+", name.strip())
+    return [normalize_name(one) for one in parts if one]
 
 
 def _of(name: str) -> str:

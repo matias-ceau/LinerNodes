@@ -1,12 +1,13 @@
 """The map of the library: a part at a time, albums and artists first."""
 
 import json
+from pathlib import Path
 
 import pytest
 
 from linernodes.backend.database.database import LinerDatabase
 from linernodes.cli.radio_atlas import Atlases
-from linernodes.radio import live
+from linernodes.radio import french, live
 from linernodes.radio.atlas import Atlas
 from linernodes.radio.french import role
 
@@ -35,6 +36,25 @@ def test_an_album_leads_to_who_made_it_and_to_their_other_albums(home):  # noqa:
     assert found[0] is note
     assert artist in {n.name for n in found if n.kind == "artist"}
     assert all(set(n.links) & {o.id for o in found} for n in found)
+
+
+def test_any_word_of_a_name_finds_it(home):  # noqa: F811
+    known = atlas()
+    note = next(n for n in known.notes.values() if n.kind == "album")
+    note.name = "Head Hunters"
+    for typed in ("hunt", "Hunters head", "headhunters", "head hunters"):
+        assert note in known.find(typed), typed
+    assert note not in known.find("unters")
+    assert known.find(" - ") == []
+
+
+def test_the_app_has_the_same_words_for_what_people_do():
+    """The phone reads the notes without the radio: roles.txt is written from french.py."""
+    kept = Path(__file__).parents[1] / "android/app/res/raw/roles.txt"
+    known = sorted({*french._PLAYED, *french._ROLES})
+    assert kept.read_text(encoding="utf-8").splitlines() == [
+        f"{one}\t{role(one)}" for one in known
+    ]
 
 
 def test_the_middle_is_the_album_heard_last(home):  # noqa: F811

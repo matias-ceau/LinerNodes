@@ -57,6 +57,7 @@ One playlist being made, and two ways to fill it, under the same list of tracks.
 - **Albums and artists have the place of honour**: larger, with the hole of a record, always named. People, genres and labels are smaller, and named when they are near what is chosen. The legend shows and hides each kind.
 - The radio gives the library a part at a time, 60 notes at most, as thousands at once are a cloud and not a map. It begins around the album heard last. "Centrer ici" goes on from a note, a search goes anywhere, and Back returns.
 - It is read from `music.db`, where the owner's notes are already imported, and an album says when it is "Dans vos notes". Who recommended an album is private, and stays out.
+- **The notes of the phone come first.** When the owner chose their folder (`music`, or one that holds it), the app reads them there, without any network: all once, then only those that changed. It only reads, with the picker of Android and no permission on the rest. The rules are those of the radio, the listens apart. Without that folder, or when it is gone, the radio gives the graph as before.
 - From a note: the playlists it is in, and "En faire une playlist", which opens the talk with the wish written.
 - Without the radio, the last part seen is shown; without a link to a radio, an example.
 

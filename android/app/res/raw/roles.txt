@@ -1,0 +1,67 @@
+French horn	cor
+Hammond organ	orgue Hammond
+Rhodes piano	piano Rhodes
+accordion	accordéon
+acoustic guitar	guitare acoustique
+alto saxophone	saxophone alto
+arranger	arrangements
+background vocals	chœurs
+baritone saxophone	saxophone baryton
+bass	basse
+bass clarinet	clarinette basse
+bass guitar	basse
+bell	cloches
+cello	violoncelle
+choir vocals	chœurs
+clarinet	clarinette
+composer	composition
+conductor	direction
+congas	congas
+cornet	cornet
+double bass	contrebasse
+drum machine	boîte à rythmes
+drums	batterie
+drums (drum set)	batterie
+electric bass guitar	basse électrique
+electric guitar	guitare électrique
+electric piano	piano électrique
+electronic organ	orgue électronique
+engineer	prise de son
+flugelhorn	bugle
+flute	flûte
+guitar	guitare
+handclaps	claquements de mains
+harmonica	harmonica
+harp	harpe
+harpsichord	clavecin
+horn	cor
+instrument arranger	arrangements
+keyboard	claviers
+lead vocals	chant
+lyricist	paroles
+marimba	marimba
+membranophone	percussions
+mixing	mixage
+organ	orgue
+other vocals	voix
+percussion	percussions
+performing orchestra	orchestre
+piano	piano
+producer	production
+programming	programmation
+recording engineer	prise de son
+remixer	remix
+saxophone	saxophone
+soprano saxophone	saxophone soprano
+spoken vocals	voix parlée
+strings	cordes
+synthesizer	synthétiseur
+tenor saxophone	saxophone ténor
+trombone	trombone
+trumpet	trompette
+tuba	tuba
+vibraphone	vibraphone
+viola	alto
+violin	violon
+vocals	chant
+writer	écriture
