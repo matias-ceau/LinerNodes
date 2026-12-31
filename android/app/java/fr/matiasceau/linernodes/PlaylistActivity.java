@@ -56,7 +56,7 @@ public final class PlaylistActivity extends Asking {
         bar.addView(talkView, new LinearLayout.LayoutParams(-1, 0));
         state(bar);
         subject = Look.add(bar, Look.link(this, "", v -> about("", "")), 0);
-        writing(bar, "En parler à " + HostService.NAME + "…", this::send);
+        writing(bar, "En parler à " + HostService.name(this) + "…", this::send);
         words.setOnFocusChangeListener((v, there) -> {
             if (there && count > 0 && !open) {
                 open = true;
@@ -194,7 +194,7 @@ public final class PlaylistActivity extends Asking {
 
     private void host(LinearLayout thread, String id, String text, boolean first,
             View.OnClickListener play) {
-        LinearLayout more = piece(thread, id, Look.voice(this, HostService.NAME), true, first,
+        LinearLayout more = piece(thread, id, Look.voice(this, HostService.name(this)), true, first,
                 false);
         if (text != null && !text.isEmpty()) Look.add(more, Look.voice(this, text), 4);
         if (play != null) Look.add(more, Look.link(this, "Écouter à partir d'ici", play), 0);
@@ -365,7 +365,7 @@ public final class PlaylistActivity extends Asking {
         if (now.toString().equals(seen)) return;
         seen = now.toString();
         shown(head, count > 0);
-        head.setText((open ? "Replier la discussion" : "Discussion avec " + HostService.NAME)
+        head.setText((open ? "Replier la discussion" : "Discussion avec " + HostService.name(this))
                 + (open ? "  ▾" : "  ▴"));
         talk.removeAllViews();
         for (Talk one : mine.subList(Math.max(0, count - HELD), count)) {

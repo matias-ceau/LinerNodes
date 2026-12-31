@@ -29,6 +29,8 @@ import org.json.JSONObject;
 
 /** Make a playlist: type its titles, or tell the host what it should be. */
 public class CreateActivity extends Asking {
+    static final String WISH = "wish";
+
     Draft draft;
     private LinearLayout picture, second, news, modes, adds, asks, found, talk;
     private TextView count, place, empty;
@@ -56,7 +58,7 @@ public class CreateActivity extends Asking {
         tracks.setPadding(edge - Look.dp(this, 8), 0, Look.dp(this, 8), edge);
         list.addView(tracks, new LinearLayout.LayoutParams(-1, 0, 1));
         empty = Look.voice(this, "Cherchez un titre pour commencer. Ou dites à "
-                + HostService.NAME + " ce que vous voulez écouter : une photo de disques lui "
+                + HostService.name(this) + " ce que vous voulez écouter : une photo de disques lui "
                 + "suffit.");
         empty.setPadding(edge, edge, edge, edge);
         list.addView(empty, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -73,8 +75,28 @@ public class CreateActivity extends Asking {
         if (before != null) {
             typed.setText(before.getCharSequence("typed"));
             words.setText(before.getCharSequence("words"));
+        } else {
+            wish(getIntent());
         }
         show();
+    }
+
+    @Override
+    protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        wish(intent);
+        show();
+    }
+
+    /** From elsewhere in the app comes what to ask the host. It waits for the owner to send it. */
+    private void wish(android.content.Intent intent) {
+        String asked = intent.getStringExtra(WISH);
+        if (asked == null) return;
+        intent.removeExtra(WISH);
+        draft.asks = true;
+        draft.keep(this);
+        words.setText(asked);
+        words.setSelection(asked.length());
     }
 
     /** Where the draft is kept. */
@@ -632,15 +654,15 @@ public class CreateActivity extends Asking {
         }
         String told = some + (some > 1 ? " titres iront dans " : " titre ira dans ")
                 + (draft.to.equals(Draft.SPOTIFY) ? "Spotify." : "vos fichiers.")
-                + (propositions == 0 ? "" : "\nLes propositions de " + HostService.NAME
+                + (propositions == 0 ? "" : "\nLes propositions de " + HostService.name(this)
                 + " que vous n'avez pas retirées en font partie.")
                 + (left == 0 ? "" : left > 1 ? "\n" + left + " introuvables seront laissés."
                 : "\n1 introuvable sera laissé.")
-                + "\n\n" + HostService.NAME + " peut la présenter : ses interventions arrivent "
+                + "\n\n" + HostService.name(this) + " peut la présenter : ses interventions arrivent "
                 + "quelques minutes après.";
         new AlertDialog.Builder(this).setTitle("« " + draft.name + " »").setMessage(told)
-                .setPositiveButton("Avec " + HostService.NAME, (d, w) -> save(true))
-                .setNegativeButton("Sans " + HostService.NAME, (d, w) -> save(false))
+                .setPositiveButton("Avec " + HostService.name(this), (d, w) -> save(true))
+                .setNegativeButton("Sans " + HostService.name(this), (d, w) -> save(false))
                 .setNeutralButton("Annuler", null).show();
     }
 

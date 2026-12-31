@@ -123,7 +123,7 @@ public final class PlayerActivity extends Activity {
         if (radio != shown) fill(radio);
         setTitle(radio.name);
         Look.say(from, radio.name);
-        Look.say(title, item.host ? HostService.NAME : item.title);
+        Look.say(title, item.host ? HostService.name(this) : item.title);
         Look.say(artist, item.host ? "" : item.artist);
         Look.say(why, item.host ? item.title : item.why);
         Look.say(state, !PlayerService.status.isEmpty() ? PlayerService.status
@@ -159,7 +159,7 @@ public final class PlayerActivity extends Activity {
             LinearLayout one = Look.row(this);
             Node node = new Node(this, item.host, i == 0, i == radio.items.size() - 1);
             one.addView(node, new LinearLayout.LayoutParams(Look.dp(this, 32), -1));
-            TextView line = item.host ? Look.voice(this, HostService.NAME)
+            TextView line = item.host ? Look.voice(this, HostService.name(this))
                     : Look.body(this, item.title + " – " + item.artist);
             line.setPadding(Look.dp(this, 10), Look.dp(this, 10), 0, Look.dp(this, 10));
             one.addView(line, new LinearLayout.LayoutParams(0, -2, 1));

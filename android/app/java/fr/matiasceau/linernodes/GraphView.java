@@ -23,7 +23,7 @@ final class GraphView extends View {
     private static final float EYE = 3; // how far it is seen from; the graph has a radius of 1
 
     final Set<Graph.Kind> hidden = EnumSet.noneOf(Graph.Kind.class);
-    private final Graph graph;
+    private Graph graph;
     private final Map<Graph.Note, float[]> seen = new IdentityHashMap<>(); // x, y, scale, depth
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final GestureDetector fingers;
@@ -68,6 +68,12 @@ final class GraphView extends View {
                         return true;
                     }
                 });
+    }
+
+    void show(Graph other) {
+        graph = other;
+        zoom = 1;
+        choose(null);
     }
 
     void choose(Graph.Note note) {

@@ -3,8 +3,11 @@ package fr.matiasceau.linernodes;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 
-/** Notes and their links, each with a place in space. An example, until the radio gives its own. */
+/** Notes and their links, each with a place in space: a part of the library, or an example. */
 final class Graph {
     enum Kind {
         ALBUM("Albums", R.color.node_album, 15), ARTIST("Artistes", R.color.node_artist, 15),
@@ -31,6 +34,8 @@ final class Graph {
         final String name, says;
         final List<Note> links = new ArrayList<>();
         final float[] at = new float[3], push = new float[3];
+        String id = ""; // for the radio; nothing in the example
+        final List<String[]> playlists = new ArrayList<>(); // key and name of those it is in
 
         Note(Kind kind, String name, String says) {
             this.kind = kind;
@@ -49,6 +54,39 @@ final class Graph {
         }
         notes.add(made);
         return made;
+    }
+
+    /** The answer of the radio, whose first note is in the middle. */
+    static Graph of(JSONObject said) throws JSONException {
+        Graph graph = new Graph();
+        JSONArray all = said.getJSONArray("notes");
+        for (int i = 0; i < all.length(); i++) {
+            JSONObject one = all.getJSONObject(i);
+            JSONArray links = one.getJSONArray("links"), lists = one.getJSONArray("playlists");
+            Note[] linked = new Note[links.length()];
+            for (int n = 0; n < linked.length; n++) linked[n] = graph.notes.get(links.getInt(n));
+            Note note = graph.add(kind(one), one.getString("name"), one.getString("says"), linked);
+            note.id = one.getString("id");
+            for (int n = 0; n < lists.length(); n++) {
+                JSONObject list = lists.getJSONObject(n);
+                note.playlists.add(new String[] {list.getString("key"), list.getString("name")});
+            }
+        }
+        graph.settle();
+        return graph;
+    }
+
+    static Kind kind(JSONObject one) throws JSONException {
+        try {
+            return Kind.valueOf(one.getString("kind").toUpperCase(java.util.Locale.ROOT));
+        } catch (IllegalArgumentException unknown) {
+            return Kind.NOTE;
+        }
+    }
+
+    boolean has(Kind kind) {
+        for (Note one : notes) if (one.kind == kind) return true;
+        return false;
     }
 
     static Graph example() {
@@ -87,6 +125,7 @@ final class Graph {
 
     /** Linked notes come near each other, and all the others keep away. */
     private void settle() {
+        if (notes.isEmpty()) return;
         Random chance = new Random(5);
         for (Note one : notes) for (int i = 0; i < 3; i++) one.at[i] = chance.nextFloat() - 0.5f;
         for (int turn = 0; turn < 400; turn++) {
@@ -97,7 +136,7 @@ final class Graph {
                     float force = -0.05f / (far * far);
                     if (one.links.contains(other)) {
                         force += 0.3f * (far - 0.4f) / Math.min(one.links.size(), other.links.size());
-                    };
+                    }
                     for (int i = 0; i < 3; i++) {
                         one.push[i] += force * (other.at[i] - one.at[i]) / far;
                     }
@@ -119,11 +158,11 @@ final class Graph {
         float far = 0;
         for (Note one : notes) {
             for (int i = 0; i < 3; i++) {
-                one.at[i] = (one.at[i] - middle[i]) / (float) Math.sqrt(wide[i]);
+                one.at[i] = (one.at[i] - middle[i]) / Math.max(0.01f, (float) Math.sqrt(wide[i]));
             }
             far = Math.max(far, (float) Math.hypot(Math.hypot(one.at[0], one.at[1]), one.at[2]));
         }
-        for (Note one : notes) for (int i = 0; i < 3; i++) one.at[i] /= far;
+        for (Note one : notes) for (int i = 0; i < 3; i++) one.at[i] /= Math.max(0.01f, far);
     }
 
     private static float distance(Note one, Note other) {

@@ -211,7 +211,7 @@ public final class TalkActivity extends Activity {
                 ? "C'est le premier titre."
                 : "Aucun lien connu avec le titre d'avant.");
         Look.say(host, track.text == null || track.text.isEmpty() ? ""
-                : HostService.NAME + " en dit : " + track.text);
+                : HostService.name(this) + " en dit : " + track.text);
     }
 
     // --- What is said

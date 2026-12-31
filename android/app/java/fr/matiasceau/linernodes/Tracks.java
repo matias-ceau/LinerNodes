@@ -69,7 +69,7 @@ final class Tracks extends ScrollView {
                     : "Introuvable sur Spotify : laissé de côté"), 2);
         } else if (news) {
             Look.add(words, Look.small(context, item.news.equals("read")
-                    ? "Lu dans votre fichier" : "Proposé par " + HostService.NAME), 2);
+                    ? "Lu dans votre fichier" : "Proposé par " + HostService.name(context)), 2);
         }
         row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
         row.setOnClickListener(v -> menu(item));

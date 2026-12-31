@@ -452,7 +452,9 @@ public final class PlayerService extends Service {
         File place = new File(context.getFilesDir(), "radios.json");
         try {
             byte[] text = Home.ask(context, "/radios.json", null);
-            radios = Radio.all(new String(text, StandardCharsets.UTF_8));
+            String said = new String(text, StandardCharsets.UTF_8);
+            radios = Radio.all(said);
+            HostService.named(context, new org.json.JSONObject(said).optString("host"));
             Home.write(place, text);
         } catch (IOException | JSONException | IllegalArgumentException error) {
             Log.i(HostService.TAG, "the radios are not known: " + error);
@@ -488,7 +490,7 @@ public final class PlayerService extends Service {
         MediaMetadata.Builder said = new MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, item.title)
                 .putString(MediaMetadata.METADATA_KEY_ARTIST,
-                        item.host ? HostService.NAME : item.artist)
+                        item.host ? HostService.name(this) : item.artist)
                 .putLong(MediaMetadata.METADATA_KEY_DURATION, duration());
         if (cover != null) said.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, cover);
         session.setMetadata(said.build());
@@ -513,7 +515,7 @@ public final class PlayerService extends Service {
         return new Notification.Builder(this, "player").setSmallIcon(R.drawable.logo)
                 .setColor(getColor(R.color.petrol))
                 .setContentTitle(item == null ? "LinerNodes" : item.title)
-                .setContentText(item == null ? "" : item.host ? HostService.NAME : item.artist)
+                .setContentText(item == null ? "" : item.host ? HostService.name(this) : item.artist)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setStyle(new Notification.MediaStyle().setMediaSession(session.getSessionToken()))
                 .setContentIntent(PendingIntent.getActivity(this, 0,

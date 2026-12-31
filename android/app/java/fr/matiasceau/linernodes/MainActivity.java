@@ -29,7 +29,6 @@ public final class MainActivity extends Activity {
     private Program listed;
     private List<Radio> shown;
     private final Set<String> unfolded = new HashSet<>(); // the playlists whose words are shown
-    private TextView sample;
     private Boolean awake; // what the card of the host shows
 
     @Override
@@ -43,14 +42,13 @@ public final class MainActivity extends Activity {
         head.addView(logo, new LinearLayout.LayoutParams(Look.dp(this, 32), Look.dp(this, 32)));
         TextView name = Look.title(this, "LinerNodes");
         name.setPadding(Look.dp(this, 10), 0, 0, 0);
-        head.addView(name);
-        Look.add(all, head, 4);
+        head.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+        head.addView(Look.disc(this, 48, R.drawable.settings, "Réglages", false,
+                v -> startActivity(new Intent(this, SettingsActivity.class))));
+        Look.add(all, head, 0);
         host = Look.add(all, host(), Look.EDGE);
         choice = Look.add(all, Look.column(this), 0);
         lists = Look.add(all, Look.column(this), 0);
-        // Hardly ever of use: it stays out of the way.
-        sample = Look.add(all, Look.link(this, "Essayer la voix de " + HostService.NAME,
-                v -> start(HostService.TRY)), 16);
         Look.tabs(this, 0, R.color.card, R.color.ink, R.color.ink_soft);
         requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 1);
         if (before == null) opened(getIntent());
@@ -62,7 +60,7 @@ public final class MainActivity extends Activity {
         LinearLayout head = Look.add(card, Look.row(this), 0);
         title = Look.section(this, "");
         head.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        there = Look.toggle(this, HostService.NAME, v -> {
+        there = Look.toggle(this, "L'animateur", v -> {
             if (HostService.running) stopService(new Intent(this, HostService.class));
             else start("");
             main.removeCallbacksAndMessages(null);
@@ -192,8 +190,8 @@ public final class MainActivity extends Activity {
             Look.add(more, Look.voice(this, one.cover.summary), 10);
         }
         String dates = Shelf.dates(one.cover);
-        String spoken = one.voices > 1 ? one.voices + " interventions de " + HostService.NAME
-                : one.voices == 1 ? "1 intervention de " + HostService.NAME : "";
+        String spoken = one.voices > 1 ? one.voices + " interventions de " + HostService.name(this)
+                : one.voices == 1 ? "1 intervention de " + HostService.name(this) : "";
         String small = dates + (dates.isEmpty() || spoken.isEmpty() ? "" : "\n") + spoken;
         if (!small.isEmpty()) Look.add(more, Look.small(this, small), 6);
         more.setPadding(Look.dp(this, 2), 0, Look.dp(this, 2), Look.dp(this, 4));
@@ -230,19 +228,19 @@ public final class MainActivity extends Activity {
         boolean runs = linked && HostService.running;
         boolean asks = runs && !HostService.allowed;
         if (listed != HostService.program || shown != PlayerService.radios) list();
-        boolean speaks = HostService.SPEAKS.equals(HostService.status);
+        boolean speaks = HostService.speaking;
         String line = "", more = "";
         if (!linked) {
             Look.say(title, "Relier ce téléphone");
             more = "Ouvrez la page de votre radio sur ce téléphone, puis « Ouvrir l'app ».";
         } else if (!runs) {
-            Look.say(title, HostService.NAME + " est arrêté");
+            Look.say(title, HostService.name(this) + " est arrêté");
         } else if (asks) {
-            Look.say(title, "Une étape pour " + HostService.NAME);
+            Look.say(title, "Une étape pour " + HostService.name(this));
             line = HostService.spotifyAt == 0 || HostService.next.isEmpty() ? "" : before();
             more = HostService.status;
         } else {
-            Look.say(title, speaks ? HostService.SPEAKS : HostService.NAME + " est prêt");
+            Look.say(title, HostService.name(this) + (speaks ? " parle" : " est prêt"));
             line = !HostService.next.isEmpty() ? before()
                     : "Lancez une playlist, sans lecture aléatoire : je parlerai entre les "
                     + "morceaux.";
@@ -253,7 +251,6 @@ public final class MainActivity extends Activity {
         Look.say(state, more);
         step.setVisibility(asks ? View.VISIBLE : View.GONE);
         controls.setVisibility(linked ? View.VISIBLE : View.GONE);
-        sample.setVisibility(linked ? View.VISIBLE : View.GONE);
         there.setVisibility(linked ? View.VISIBLE : View.GONE);
         there.setChecked(HostService.running);
         colour(runs && !asks);

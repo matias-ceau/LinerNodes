@@ -57,7 +57,7 @@ public final class HostService extends Service {
     static final String SPOTIFY = "com.spotify.music";
 
     // What the screen shows.
-    static final String NAME = "Verso", SPEAKS = NAME + " parle";
+    static volatile boolean speaking;
     static volatile boolean running;
     static volatile String status = "";
     static volatile long spotifyAt;
@@ -107,6 +107,15 @@ public final class HostService extends Service {
             }
         }
     };
+
+    /** The one of the host, as the radio gave it last. */
+    static String name(Context context) {
+        return kept(context).getString("host", "Verso");
+    }
+
+    static void named(Context context, String name) {
+        if (!name.isEmpty()) kept(context).edit().putString("host", name).apply();
+    }
 
     static SharedPreferences kept(Context context) {
         return context.getSharedPreferences("linernodes", MODE_PRIVATE);
@@ -333,7 +342,8 @@ public final class HostService extends Service {
         note("speaking");
         // The track then begins again from its first note.
         if (remote != null && position() < BEGINNING) remote.getTransportControls().seekTo(0);
-        show(SPEAKS);
+        speaking = true;
+        show(name(this) + " parle");
         return true;
     }
 
@@ -341,6 +351,7 @@ public final class HostService extends Service {
         if (player == null) return;
         player.release();
         player = null;
+        speaking = false;
         audio.abandonAudioFocusRequest(focus);
         note("spoke");
         show("");
@@ -373,7 +384,7 @@ public final class HostService extends Service {
                 return;
             }
         }
-        tell(NAME + " n'a encore rien enregistré");
+        tell(name(this) + " n'a encore rien enregistré");
     }
 
     // --- The radio at home
@@ -399,6 +410,7 @@ public final class HostService extends Service {
             Program found = new Program(new String(text, StandardCharsets.UTF_8));
             Home.write(new File(getFilesDir(), "program.json"), text);
             program = found;
+            named(this, found.host);
             Set<String> wanted = new HashSet<>();
             if (now != null) {
                 for (Program.Track track : found.tracks) {
@@ -543,7 +555,7 @@ public final class HostService extends Service {
                 : "Prêt à parler entre les morceaux";
         Notification.Builder made = new Notification.Builder(this, "host")
                 .setSmallIcon(R.drawable.logo).setColor(getColor(R.color.petrol))
-                .setContentTitle("Animateur").setContentText(line)
+                .setContentTitle(name(this)).setContentText(line)
                 .setOngoing(true).setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setContentIntent(PendingIntent.getActivity(this, 0,
                         new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE));

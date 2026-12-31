@@ -115,7 +115,7 @@ abstract class Asking extends Activity {
     }
 
     static void waits(LinearLayout talk) {
-        TextView wait = Look.small(talk.getContext(), HostService.NAME + " réfléchit…");
+        TextView wait = Look.small(talk.getContext(), HostService.name(talk.getContext()) + " réfléchit…");
         wait.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         Look.add(talk, wait, 10);
     }

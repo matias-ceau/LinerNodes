@@ -26,12 +26,14 @@ final class Program {
     }
 
     final long madeAt;
+    final String host; // their name, or nothing
     final List<Playlist> playlists = new ArrayList<>(); // the last one made comes first
     final List<Track> tracks = new ArrayList<>();
 
     Program(String text) throws JSONException {
         JSONObject said = new JSONObject(text);
         madeAt = said.getLong("made_at");
+        host = said.optString("host");
         JSONArray lists = said.optJSONArray("playlists");
         for (int i = 0; lists != null && i < lists.length(); i++) {
             JSONObject one = lists.getJSONObject(i);
