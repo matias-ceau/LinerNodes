@@ -451,3 +451,11 @@ def test_what_plays_is_asked_in_the_words_of_spotify(isolated_home, monkeypatch)
 )
 def test_the_reasons_in_french(why, said):
     assert french(why) == said
+
+
+def test_the_actions_of_an_agent_are_not_shown_as_words(isolated_home):
+    with RadioStore() as store:
+        store.ask(1, "", "", '[{"do": "undo"}]')
+        store.ask(1, "", "", "Undo that")
+    asked = [one["asked"] for one in radio_talk.Desk().talks()]
+    assert asked == ["Demandé par un agent", "Undo that"]

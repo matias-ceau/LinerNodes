@@ -579,6 +579,8 @@ def _program() -> dict[str, Any]:
 
 def _shown(one: Any) -> dict[str, Any]:
     said = one._asdict()
+    if one.asked.lstrip()[:1] in ("[", "{"):  # the actions of an agent, not words
+        said["asked"] = "Demandé par un agent"
     if one.state in ("waiting", "working") and time.time() - one.at > LOST:
         said |= {"state": "failed", "done": [*one.done, "Resté sans réponse"]}
     return said
