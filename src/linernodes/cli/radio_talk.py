@@ -8,6 +8,7 @@ import fcntl
 import json
 import re
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -31,7 +32,7 @@ from ..radio.knowing import RECENT, Heard, Knowing, said
 from ..radio.openrouter import OpenRouterError
 from ..radio.playlist import Spoken
 from ..radio.spotify import Found, Spotify, SpotifyError
-from ..radio.store import Advice, Fact, RadioStore, Verdict
+from ..radio.store import Advice, Fact, RadioStore, Remark, Verdict
 from ..radio.talk import (
     LAST,
     Action,
@@ -45,6 +46,7 @@ from ..radio.talk import (
 from ..text import normalize_name
 from . import radio_commands
 from .radio_commands import Purse, _clear_errors, _json, _stories_of, every, radio
+from .radio_notes import Known, keep, mark, write
 from .radio_settings import Settings
 
 TOLD = 20_000  # characters of the articles given to answer
@@ -55,6 +57,7 @@ MIND = "gemini-4-neon-medium"  # who answers: it thinks more than who writes
 ROUNDS = 3  # answers of the AI for one talk, the last one without looking further
 LOST = 900  # seconds after which a talk without an answer will have none
 CHANGES = ("remove", "ban", "move", "add", "order", "undo")
+LONG = ("make", "create", "albums")  # they take minutes, and make another playlist
 OWN = re.compile(r"[0-9a-f]{16}")  # the ID of a playlist of the owner's files
 Later = Callable[[], list[str]]  # what takes minutes, and the lines that tell it
 
@@ -223,6 +226,8 @@ def follow(
     folder, now = live.default_folder(), int(time.time())
     state = store.presence().get(place.address, ("", ""))[0]
     silent = not host if host is not None else state == "silent"
+    # Asked for a word on one track where they are silent: that one, and no other.
+    alone = silent and host is None and bool(again)
     shelf, choices = radio_commands._picked(place.found)
     verdicts, kept = store.verdicts(), live.said_before(folder)
     pieces: dict[int, Spoken] = {}
@@ -242,9 +247,9 @@ def follow(
             if fix.why is not None:
                 kind = "tie" if fix.why else ""
                 choices[number] = replace(choice, kind=kind, why=fix.why)
-        elif refused and why or silent:
+        elif refused and why or host is False:
             voice = None
-        elif not voice and not refused:
+        elif not voice and not refused and not silent:
             uri = choice.track.uri
             last = choices[number - 1].track.uri if number else ""
             voice, text = kept.get((uri, last), (None, ""))
@@ -262,14 +267,17 @@ def follow(
         for t in live.read(folder)["tracks"]
         if t.get("playlist") == place.address
     )
-    speaks = not silent and (speaks or bool(host) or state == "awaited")
+    speaks = (
+        alone or not silent and (speaks or bool(host or again) or state == "awaited")
+    )
     about = _stories_of(shelf, choices)
     live.save(folder, choices, pieces, texts, now, place.address, place.name, about)
     if silent:
         store.attend(now, place.address, "silent")
     if not speaks:
         return None
-    store.attend(now, place.address, "awaited")
+    if not alone:
+        store.attend(now, place.address, "awaited")
 
     def later() -> list[str]:
         ways = [
@@ -291,7 +299,7 @@ def follow(
             ) -> None:
                 if not more:
                     attended(own, place.address, trouble)
-                if sent_away(own, place.address):
+                if sent_away(own, place.address) and not alone:
                     return
                 voices = {
                     ways[n]: (Path(p.file).name, said[n]) for n, p in made.items()
@@ -305,7 +313,7 @@ def follow(
                 folder / "voices",
                 place.name,
                 every(),
-                beside={n for n, way in enumerate(ways) if way in there},
+                beside={n for n, way in enumerate(ways) if alone or way in there},
                 again=anew,
                 ready=ready,
                 home=place.address,
@@ -404,16 +412,17 @@ def dress(tracks: Sequence[dict[str, Any]]) -> None:
             continue  # silent, or a piece of before, that names the track before
         voices = [track["voice"], *(one.voice for one in some)]
         track["comments"] = list(dict.fromkeys(voices))
+        track["says"] = track.get("text") or ""  # of the track alone
         voice, text = links.get((before or home, track["id"]), ("", ""))
         judged = verdicts.get((before, track["id"]))
         if voice and not (judged and judged.verdict == "bad"):
-            track["link"] = voice
+            track["link"], track["link_says"] = voice, text
             track["text"] = f"{text} {track.get('text') or ''}".strip()
 
 
 def facts(place: Place, store: RadioStore) -> list[dict[str, Any]]:
     """Each track, why it is there and what is said of it."""
-    verdicts, opinions = store.verdicts(), store.opinions()
+    verdicts = store.verdicts()
     links, before = store.links(), place.address
     made = []
     for number, (one, track) in enumerate(
@@ -424,6 +433,8 @@ def facts(place: Place, store: RadioStore) -> list[dict[str, Any]]:
             links.get((before, track["id"]), ("", ""))[1] if track.get("voice") else ""
         )
         before = track["id"]
+        own: dict[str, Any] = {"artist": one.artists[0][1], "title": one.title}
+        mark([own])
         made.append(
             {
                 "number": number,
@@ -436,7 +447,10 @@ def facts(place: Place, store: RadioStore) -> list[dict[str, Any]]:
                 "why": track.get("why") or "",
                 "host_says": f"{link} {track.get('text') or ''}".strip(),
                 "verdict": judged.verdict if judged else None,
-                "opinion": opinions.get(track["id"]),
+                "opinion": own["opinion"] or None,
+                "their_notes": [
+                    {"note": n["id"], "text": n["text"]} for n in own["notes"]
+                ],
             }
         )
     return made
@@ -628,7 +642,15 @@ def discuss(
         about = there.number(place, uri) if uri else place.now
         count = len(place.found)
         if actions is not None:
-            answer = Answer("", [checked(_this(one, about), count) for one in actions])
+            answer = Answer(
+                "",
+                [
+                    checked(
+                        _this(one, about, lambda uri: there.number(place, uri)), count
+                    )
+                    for one in actions
+                ],
+            )
         else:
             answer = _answer(
                 store,
@@ -647,23 +669,45 @@ def discuss(
             later = there.follow(place)
     slow = [later] if later else []
     slow += [
-        lambda one=one: _long(Spotify(), one)
+        lambda one=one: _long(Spotify(), one, bool(OWN.fullmatch(link)))
         for one in answer.actions
-        if one["do"] in ("make", "create")
+        if one["do"] in LONG
     ]
     done += [f"Non compris : {one}" for one in answer.refused]
     return place, answer, done, slow
 
 
-def _this(one: Any, about: int | None) -> Any:
+def _this(
+    one: Any, about: int | None, number: Callable[[str], int | None] = lambda uri: None
+) -> Any:
     """A button of the app names the track it shows: its number may have changed."""
-    if not isinstance(one, dict) or one.get("track") != "this":
+    if not isinstance(one, dict):
+        return one
+    one = _numbered(one, number)
+    if one.get("track") != "this":
         return one
     if one.get("do") == "undo":
         return {"do": "undo"}
     if about is None:
         raise TalkError("ce titre n'est plus dans la playlist")
     return {**one, "track": about}
+
+
+def _numbered(one: dict[str, Any], number: Callable[[str], int | None]) -> Any:
+    """The app names tracks by their address: the numbers may have changed meanwhile."""
+
+    def of(named: Any) -> Any:
+        if not isinstance(named, str) or named == "this":
+            return named
+        found = number(named)
+        if found is None:
+            raise TalkError("la playlist a changé entre-temps : ouvrez-la de nouveau")
+        return found
+
+    given = {k: of(one[k]) for k in ("track", "after") if k in one}
+    if one.get("do") == "order" and isinstance(one.get("tracks"), list):
+        given["tracks"] = [of(named) for named in one["tracks"]]
+    return {**one, **given}
 
 
 def _missing(place: Place) -> bool:
@@ -676,7 +720,8 @@ def _do(
 ) -> tuple[list[str], Later | None]:
     """Do what is quick. Return a line for each, and how to make the voices missed."""
     now, done = int(time.time()), []
-    judged = learned = False
+    judged = learned = noted = False
+    gone: list[Remark] = []
     host: bool | None = None
     again: dict[tuple[str, str], Fix] = {}
     for one in actions:
@@ -690,6 +735,19 @@ def _do(
                 done.append(
                     f"{'Aimé' if opinion == 'like' else 'Plus jamais'} : {title}"
                 )
+            case "unlike" if what and number:
+                track = place.tracks[number - 1]["id"]
+                store.say(now, track, what.artists[0][1], what.title, "none")
+                done.append(f"Avis retiré : {title}")
+            case "note" if what and number:
+                track, who = place.tracks[number - 1]["id"], what.artists[0][1]
+                keep(store, Known(track, who, what.title, what.album), one["text"])
+                noted = True
+                done.append(f"Noté sur {title}")
+            case "erase":
+                taken = store.unremark(now, one["note"])
+                gone += [taken] if taken else []
+                done.append(f"Note retirée : {taken.title}" if taken else "Rien à ôter")
             case "judge":
                 pair = place.pair(number) if number else ("", "")
                 track = place.tracks[number - 1] if number else {}
@@ -719,11 +777,13 @@ def _do(
                 learned = learned or fact is not None
                 done.append(f"Oublié : {_french(fact)}" if fact else "Rien à oublier")
             case "retell" if number:
-                if not place.hosted:
-                    done.append("Cette playlist n'a pas d'animateur")
-                    continue
                 again[place.pair(number)] = Fix(one["why"], one["text"])
-                done.append(f"Le passage vers {title} va être redit")
+                spoken = place.tracks[number - 1].get("voice")
+                done.append(
+                    f"Le passage vers {title} va être redit"
+                    if spoken or one["why"] or one["text"]
+                    else f"Un commentaire arrive pour {title}"
+                )
             case "speak" | "silence" as asked_:
                 host = asked_ == "speak"
                 done.append(
@@ -748,15 +808,30 @@ def _do(
                     done.append(f"Juste après : « {same.title} »")
                 except SpotifyError as error:
                     done.append(f"Pas mis à la suite, « {same.title} » : {error}")
+    if noted or gone:
+        _write_notes(gone)
     changes = [one for one in actions if one["do"] in CHANGES]
     if changes:
         told = _change(there, store, place, changes)
         done += told
-        if told and (place.hosted or host):
+        if told and (place.hosted or host or again):
             return done, there.follow(there.again(place), again, host)
-    if host is not None or (judged or learned or again) and place.hosted:
+    if host is not None or again or (judged or learned) and place.hosted:
         return done, there.follow(place, again, host)
     return done, None
+
+
+def _write_notes(gone: Sequence[Remark]) -> None:
+    """Meanwhile: the library has to be read, and nobody waits for it."""
+
+    def work() -> None:
+        try:
+            for line in write(gone):
+                click.echo(f"Not in the notes, {line}", err=True)
+        except Exception as error:  # noqa: BLE001 - it is kept, and goes with the next one
+            click.echo(f"Not in the notes: {type(error).__name__}: {error}", err=True)
+
+    threading.Thread(target=work, name="notes").start()
 
 
 _SET = {
@@ -895,7 +970,7 @@ def given(files: Sequence[Any]) -> tuple[list[dict[str, str]], list[bytes]]:
     return texts, pictures
 
 
-def _long(spotify: Spotify, one: Action) -> list[str]:
+def _long(spotify: Spotify, one: Action, own: bool = False) -> list[str]:
     """What takes some minutes: another playlist, and its host."""
     if one["do"] == "make":
         discover = 25 if one["discover"] is None else one["discover"]
@@ -915,6 +990,10 @@ def _long(spotify: Spotify, one: Action) -> list[str]:
             seed=None,
         )
         return ["La radio est refaite, avec son animateur"]
+    if one["do"] == "albums":
+        from .radio_albums import by_talk  # it is made of what is here
+
+        return by_talk(one, own)
     uris, missing = [], []
     for track in one["tracks"]:
         same = find(spotify, track["artist"], track["title"])
@@ -962,7 +1041,7 @@ def hold(
             if not isinstance(error, (*ERRORS, click.ClickException)):
                 raise
             return []
-        long = any(one["do"] in ("make", "create") for one in answer.actions)
+        long = any(one["do"] in LONG for one in answer.actions)
         state = "working" if long else "done"
         store.answer(number, state, answer.text, done, place.address)
     if not long:
@@ -1121,7 +1200,9 @@ def radio_do(actions: str, link: str, as_json: bool) -> None:
 
     \b
     Track numbers are those of `linernodes radio show`.
-    remove, like, ban: track    move: track, after    add: artist, title, after
+    remove, like, ban, unlike: track    move: track, after    add: artist, title, after
+    note: track, text (what the owner says of it)    erase: note
+    albums: name, albums (each with artist and title), else count, from, genre, mood
     order: tracks (all the numbers)    undo    queue: artist, title
     judge: verdict (good, bad, none), track, note; without track, the whole playlist
     advise: says (more, less, never), kind (artist, album, genre), name, days

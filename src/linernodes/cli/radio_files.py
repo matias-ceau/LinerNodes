@@ -67,7 +67,8 @@ class InFiles:
             reasons.append(item.why or None)
             before, piece = item.path, None
         state = self.store.presence().get(link, ("", ""))[0]
-        hosted = bool(self.pieces) or state == "awaited"
+        # One word asked for on a track does not bring the host to all the others.
+        hosted = state != "silent" and (bool(self.pieces) or state == "awaited")
         place = Place(name, link, [], [], None, hosted, True)
         tracks = [self._track(item.path, item) for item in self.items]
         self._fill(place, tracks, reasons)
@@ -254,9 +255,10 @@ class InFiles:
         self._write(place)
         if host is False:
             self.store.attend(now_, place.address, "silent")
-        if not place.hosted:
+        alone = not place.hosted
+        if alone and not anew:
             return None
-        self.store.attend(now_, place.address, "awaited")
+        self.store.attend(now_, place.address, "silent" if alone else "awaited")
         link, name = place.address, place.name
 
         def later() -> list[str]:
@@ -272,7 +274,7 @@ class InFiles:
                 ) -> None:
                     if not more:
                         attended(store, link, trouble)
-                    if sent_away(store, link):
+                    if sent_away(store, link) and not alone:
                         return
                     new = {self._passage(n): piece for n, piece in made.items()}
                     there.add(link, new)
@@ -285,7 +287,9 @@ class InFiles:
                     self._voices,
                     name,
                     every(),
-                    beside={n for n in count if self._passage(n) in there.pieces},
+                    beside={
+                        n for n in count if alone or self._passage(n) in there.pieces
+                    },
                     again={
                         n: anew[self._passage(n)]
                         for n in count

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Literal, NamedTuple, Self
 
 from ..backend.database.database import default_db_path
-from ..text import normalize_name
+from ..text import normalize_name, normalize_title
 from .cover import Cover, Picture
 
 Opinion = Literal["like", "ban", "none"]
@@ -73,6 +73,44 @@ class Comment(NamedTuple):
 
 # "awaited" until all they say is made, "there" then, "silent" when sent away.
 Presence = Literal["awaited", "there", "silent"]
+
+
+class Remark(NamedTuple):
+    """What the owner wrote of a track, in their own words."""
+
+    number: int
+    at: int
+    recording: str
+    artist: str
+    artist_id: str  # MusicBrainz IDs, or nothing
+    album: str
+    album_id: str  # of the release group
+    year: int | None
+    title: str
+    text: str
+
+    @property
+    def song(self) -> tuple[str, str]:
+        return normalize_name(self.artist), normalize_title(self.title)
+
+
+class Aired(NamedTuple):
+    """A track of the radio that never stops, heard or not."""
+
+    number: int
+    starts_at: int
+    seconds: int
+    recording: str
+    path: str
+    artist: str
+    title: str
+    album: str
+    kind: str
+    why: str
+
+    @property
+    def ends_at(self) -> int:
+        return self.starts_at + self.seconds
 
 
 class Fact(NamedTuple):
@@ -263,6 +301,38 @@ MIGRATIONS = (
         made_at INTEGER NOT NULL
     );
     """,
+    # What the owner wrote of a track, and what the radio that never stops gave.
+    """
+    CREATE TABLE remarks (
+        id INTEGER PRIMARY KEY,
+        written_at INTEGER NOT NULL,
+        recording TEXT NOT NULL,
+        artist TEXT NOT NULL,
+        artist_id TEXT NOT NULL,
+        album TEXT NOT NULL,
+        album_id TEXT NOT NULL,
+        year INTEGER,
+        title TEXT NOT NULL,
+        text TEXT NOT NULL,
+        withdrawn_at INTEGER
+    );
+    CREATE INDEX idx_remarks_recording ON remarks(recording);
+    CREATE TRIGGER remarks_are_kept BEFORE DELETE ON remarks
+    BEGIN SELECT RAISE(ABORT, 'what the owner wrote is never deleted'); END;
+    CREATE TABLE aired (
+        id INTEGER PRIMARY KEY,
+        starts_at INTEGER NOT NULL,
+        seconds INTEGER NOT NULL,
+        recording TEXT NOT NULL,
+        path TEXT NOT NULL,
+        artist TEXT NOT NULL,
+        title TEXT NOT NULL,
+        album TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        why TEXT NOT NULL
+    );
+    CREATE INDEX idx_aired_starts_at ON aired(starts_at);
+    """,
 )
 
 
@@ -333,6 +403,17 @@ class RadioStore:
         """The last opinion given on each recording."""
         rows = self.conn.execute("SELECT recording, opinion FROM opinions ORDER BY id")
         return dict(rows.fetchall())
+
+    def named_opinions(self) -> dict[str, tuple[str, str, str]]:
+        """The same with the artist and title, for a track known by another ID elsewhere."""
+        rows = self.conn.execute(
+            "SELECT recording, opinion, artist, title FROM opinions ORDER BY id"
+        )
+        found: dict[str, tuple[str, str, str]] = {}
+        for recording, *one in rows:
+            found.pop(recording, None)  # the last one said comes last
+            found[recording] = tuple(one)
+        return found
 
     def skips(self) -> Counter[str]:
         rows = self.conn.execute(
@@ -463,6 +544,110 @@ class RadioStore:
             Fact(number, at, kind, json.loads(names), text)
             for number, at, kind, names, text in rows
         ]
+
+    # --- What the owner wrote of a track
+
+    def remark(self, one: Remark) -> Remark:
+        """Keep a remark, and return it with its number."""
+        with self.conn:
+            row = self.conn.execute(
+                "INSERT INTO remarks (written_at, recording, artist, artist_id, album, "
+                "album_id, year, title, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                one[1:],
+            )
+        return one._replace(number=int(row.lastrowid or 0))
+
+    def place(
+        self, number: int, artist_id: str, album: str, album_id: str, year: int | None
+    ) -> None:
+        """Say which note a remark belongs to, once it is known."""
+        with self.conn:
+            self.conn.execute(
+                "UPDATE remarks SET artist_id = ?, album = ?, album_id = ?, year = ? "
+                "WHERE id = ?",
+                (artist_id, album, album_id, year, number),
+            )
+
+    def unremark(self, at: int, number: int) -> Remark | None:
+        """Take a remark back. It is kept, and shown nowhere."""
+        found = next((one for one in self.remarks() if one.number == number), None)
+        if found:
+            with self.conn:
+                self.conn.execute(
+                    "UPDATE remarks SET withdrawn_at = ? WHERE id = ?", (at, number)
+                )
+        return found
+
+    def remarks(self) -> list[Remark]:
+        """All that hold, the oldest first."""
+        rows = self.conn.execute(
+            "SELECT id, written_at, recording, artist, artist_id, album, album_id, "
+            "year, title, text FROM remarks WHERE withdrawn_at IS NULL ORDER BY id"
+        )
+        return list(map(Remark._make, rows))
+
+    # --- The radio that never stops
+
+    def air(self, tracks: Iterable[Aired]) -> None:
+        with self.conn:
+            self.conn.executemany(
+                "INSERT INTO aired (starts_at, seconds, recording, path, artist, title, "
+                "album, kind, why) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (one[1:] for one in tracks),
+            )
+
+    def aired(self, since: int, count: int = -1) -> list[Aired]:
+        """What ends after a moment, in order."""
+        rows = self.conn.execute(
+            "SELECT id, starts_at, seconds, recording, path, artist, title, album, kind, "
+            "why FROM aired WHERE starts_at + seconds > ? ORDER BY id LIMIT ?",
+            (since, count),
+        )
+        return list(map(Aired._make, rows))
+
+    def last_aired(self, count: int) -> list[Aired]:
+        """The last ones planned, in order."""
+        rows = self.conn.execute(
+            "SELECT id, starts_at, seconds, recording, path, artist, title, album, kind, "
+            "why FROM aired ORDER BY id DESC LIMIT ?",
+            (count,),
+        ).fetchall()
+        return list(map(Aired._make, reversed(rows)))
+
+    def reaired(self, number: int) -> Aired | None:
+        """One of them, if it was not dropped since."""
+        rows = self.conn.execute(
+            "SELECT id, starts_at, seconds, recording, path, artist, title, album, kind, "
+            "why FROM aired WHERE id = ?",
+            (number,),
+        )
+        return next(map(Aired._make, rows), None)
+
+    def begins(self, number: int, at: int) -> None:
+        """Somebody hears this one begin: those after it follow its clock."""
+        first = at
+        rows = self.conn.execute(
+            "SELECT id, seconds FROM aired WHERE id >= ? ORDER BY id", (number,)
+        ).fetchall()
+        with self.conn:
+            for identity, seconds in rows:
+                self.conn.execute(
+                    "UPDATE aired SET starts_at = ? WHERE id = ?", (at, identity)
+                )
+                at += seconds
+            # What was gone past ended there.
+            if rows:
+                self.conn.execute(
+                    "UPDATE aired SET seconds = MAX(0, ? - starts_at), "
+                    "starts_at = MIN(?, starts_at) "
+                    "WHERE id < ? AND starts_at + seconds > ?",
+                    (first, first, number, first),
+                )
+
+    def unplan(self, after: int) -> None:
+        """Drop what was planned after this one: nobody heard it, and it is chosen again."""
+        with self.conn:
+            self.conn.execute("DELETE FROM aired WHERE id > ?", (after,))
 
     def spoke(
         self, at: int, playlist: str, recording: str, text: str, cost: float

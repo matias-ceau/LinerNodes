@@ -41,9 +41,10 @@ from ..knowledge_graph.notes import (
 )
 from ..text import normalize_name, normalize_title, same_name_key
 from .host import Writer, lasting
-from .store import RadioStore, Told
+from .store import RadioStore, Remark, Told
 
 BLOCK, SOURCES = "radio", "wikipedia,musicbrainz"
+REMARKS, OWNER = "remarks", "owner"  # what the owner wrote from the app
 NO_NOTE = "no note, and none can be made"
 AT_ONCE = 20  # texts
 _FRONT = re.compile(r"\A\ufeff?---[ \t]*\r?\n.*?^---[ \t]*$", re.DOTALL | re.MULTILINE)
@@ -166,17 +167,35 @@ def own_words(note: Note) -> str:
     return "\n".join(lines)
 
 
-def plan(book: Notebook, stories: Iterable[Told], only: str = "") -> PeoplePlan:
+def remarks(
+    book: Notebook, there: Iterable[Remark], gone: Iterable[Remark] = ()
+) -> PeoplePlan:
+    """What the owner wrote of their tracks, in a block of its own of the same notes.
+
+    `gone` was taken back: its note may have to lose a line, or the last one.
+    """
+    stories = [Told(*one[1:], [], one.text) for one in there]
+    stories += [Told(*one[1:], [], "") for one in gone]
+    return plan(book, stories, block_id=REMARKS)
+
+
+def plan(
+    book: Notebook, stories: Iterable[Told], only: str = "", block_id: str = BLOCK
+) -> PeoplePlan:
     """What would be written, in the notes whose name contains `only`. Nothing is written."""
+    own = block_id == REMARKS
+    sources = OWNER if own else SOURCES
     made, skipped = PeoplePlan(), defaultdict(set)
     there: dict[Path, tuple[Note, list[Told]]] = {}
     missing: dict[str, list[Told]] = defaultdict(list)
     for one in stories:
-        if not one.story:
+        if not one.story and not own:
             continue
         note = book.album(one.album_id, one.artist, one.album) or book.person(
             one.artist_id, one.artist
         )
+        if not one.story and not (note and known_block(note, block_id)):
+            continue
         if note:
             there.setdefault(note.path, (note, []))[1].append(one)
         elif not one.artist_id or book.others(one.artist_id, one.artist):
@@ -192,14 +211,14 @@ def plan(book: Notebook, stories: Iterable[Told], only: str = "") -> PeoplePlan:
         if note.problem:
             skipped[UNREADABLE].add(f"{place}: {note.problem}")
             continue
-        known = known_block(note, BLOCK)
+        known = known_block(note, block_id)
         if known and known.edited_by_human:
             skipped[EDITED].add(place)
             continue
-        block = page(told, note.kind == "album")
+        block = page(told, note.kind == "album", own)
         made.blocks[place] = block
         try:
-            text = updated_note(note, BLOCK, SOURCES, block, before=HEADING)
+            text = updated_note(note, block_id, sources, block, before=HEADING)
         except NoteError as error:
             skipped[CANNOT_BE_WRITTEN].add(f"{place}: {error}")
             continue
@@ -216,8 +235,8 @@ def plan(book: Notebook, stories: Iterable[Told], only: str = "") -> PeoplePlan:
         if not fits_every_device(name) or taken.get(same_name_key(name)):
             skipped[NO_NOTE].add(told[0].artist)
             continue
-        block, place = page(told, False), f"{FOLDERS['person']}/{name}.md"
-        text = new_person_note(mbid, block, BLOCK, SOURCES)
+        block, place = page(told, False, own), f"{FOLDERS['person']}/{name}.md"
+        text = new_person_note(mbid, block, block_id, sources)
         made.blocks[place] = block
         made.changes.append(PersonChange(place, block, text, True, True))
     made.changes.sort(key=lambda change: change.place)
@@ -225,21 +244,24 @@ def plan(book: Notebook, stories: Iterable[Told], only: str = "") -> PeoplePlan:
     return made
 
 
-def page(told: Iterable[Told], of_album: bool) -> str:
+def page(told: Iterable[Told], of_album: bool, own: bool = False) -> str:
     """The block of a note: a line for each story."""
     lines = []
     for one in told:
+        if own and not one.story:
+            continue
         album = _bare(one.album)
         where = ", ".join(filter(None, (album and f"*{album}*", str(one.year or ""))))
         about = f"**{_bare(one.title)}**"
         if where and not of_album:
             about += f" ({where})"
         day = time.strftime("%Y-%m-%d", time.localtime(one.at))
-        links = [_link(address) for address in one.sources] or ["MusicBrainz"]
+        links = [_link(address) for address in one.sources]
+        links = links or ([] if own else ["MusicBrainz"])
         lines.append(
             f"- {about}: {plain(one.story or '')} ({', '.join([*links, day])})"
         )
-    return "\n".join(["# radio", "", *dict.fromkeys(lines)])
+    return "\n".join(["# mes notes" if own else "# radio", "", *dict.fromkeys(lines)])
 
 
 def _bare(title: str) -> str:

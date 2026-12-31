@@ -33,14 +33,17 @@ PROGRAM, APP = "program.json", "linernodes.apk"
 KEPT = "kept voices"  # those of the playlists before
 PIECES = "pieces.json"  # what they were about
 LARGEST = 20_000_000  # bytes of what is sent to make a playlist, with its pictures
-SAYS = ("like", "ban")
+SAYS = ("like", "ban", "none")
 MARK = "X-LinerNodes"  # a page of the web cannot send it without being allowed to
 _VOICE = re.compile(r"/voices/([0-9a-f]{16}\.mp3)")
 _LOCAL = re.compile(r"/(sounds|covers)/([0-9a-f]{16})")
 _RANGE = re.compile(r"bytes=(\d+)-(\d*)")
 _HOST = re.compile(r"[\w.:-]+")
 
-Say = Callable[[str, str], None]  # an ID of the program, "like" or "ban"
+# An ID of the program and one of SAYS. Returns what follows from it, for the owner.
+Say = Callable[[str, str], str | None]
+# An ID, what the owner writes of it, and the number of a remark to take back.
+Remarked = Callable[[str, str, int | None], str]
 Tell = Callable[[str], None]
 # A track of the radio's own files: when it began, how many seconds of it, and if skipped.
 Heard = Callable[[Item, int, int, bool], None]
@@ -78,6 +81,7 @@ def save(
                 "uri": track.uri,
                 "title": track.title,
                 "artist": track.artist,
+                "album": track.album,
                 # What is said may name the one before: it holds only after it.
                 "after": before.uri if before else None,
                 "after_title": before.title if before else None,
@@ -208,6 +212,7 @@ class Making(Protocol):
     def suggest(self, typed: str, where: str) -> dict[str, Any]: ...
     def match(self, artist: str, title: str, where: str) -> dict[str, Any]: ...
     def opened(self, link: str) -> dict[str, Any]: ...
+    def album(self, own: str, uri: str) -> dict[str, Any]: ...
     def start(self, asked: dict[str, Any]) -> str: ...
     def report(self, number: str) -> dict[str, Any] | None: ...
 
@@ -229,7 +234,19 @@ class Mapped(Protocol):
     def find(self, typed: str) -> list[dict[str, str]]: ...
 
 
+class Airing(Protocol):
+    """The radio that never stops."""
+
+    def shown(self) -> dict[str, Any]: ...
+    def begins(self, number: int, position: int = 0) -> dict[str, Any]: ...
+
+
 class Server(ThreadingHTTPServer):
+    station: Airing | None = None
+    note: Remarked | None = None
+    play: Callable[[str, str], None] | None = (
+        None  # a playlist of Spotify, from a track
+    )
     maker: Making | None = None
     settings: Setting | None = None
     atlas: Mapped | None = None
@@ -239,6 +256,8 @@ class Server(ThreadingHTTPServer):
     dress: Callable[[Sequence[dict[str, Any]]], None] = staticmethod(
         lambda tracks: None
     )
+    # Adds to them what the owner thinks and wrote of them.
+    mark: Callable[[Sequence[dict[str, Any]]], None] = staticmethod(lambda tracks: None)
     # What each playlist shows of itself, by its address, or its ID for the own files.
     covers: Callable[[], Mapping[str, Mapping[str, Any]]] = dict
 
@@ -273,8 +292,12 @@ def server(
                 known["radios"] = [
                     {**covers.get(one["id"], {}), **one} for one in known["radios"]
                 ]
+                for one in known["radios"]:
+                    self._server().mark(one["items"])
                 body = json.dumps(known, ensure_ascii=False).encode()
                 self._answer(200, "application/json", body)
+            elif self.path == "/live.json":
+                self._on_air(None)
             elif self.path == "/talks.json":
                 said = {
                     "talks": self._server().talks(),
@@ -292,7 +315,9 @@ def server(
                 self._file(file, "audio/mpeg") if file else self._answer(404)
             elif self.path.partition("?")[0] == "/graph.json":
                 self._graph()
-            elif self.path.startswith(("/find.json?", "/make/", "/playlist.json?")):
+            elif self.path.startswith(
+                ("/find.json?", "/make/", "/playlist.json?", "/album.json?")
+            ):
                 self._maker_says()
             elif own and local:
                 self._own(local, *own.groups())
@@ -354,6 +379,10 @@ def server(
             try:
                 if asked.path == "/playlist.json":
                     return self._give(maker.opened(said.get("of", "")))
+                if asked.path == "/album.json":
+                    return self._give(
+                        maker.album(said.get("own", ""), said.get("uri", ""))
+                    )
                 if "title" in said:
                     names = said.get("artist", ""), said["title"]
                     return self._give(maker.match(*names, where))
@@ -380,6 +409,48 @@ def server(
                 return self._answer(400)
             self._give({"id": number})
 
+        def _on_air(self, number: int | None, place: int = 0) -> None:
+            station = self._server().station
+            if not station:
+                return self._answer(404)
+            try:
+                self._give(
+                    station.shown() if number is None else station.begins(number, place)
+                )
+            except Exception as error:  # noqa: BLE001 - nothing to play, or no library
+                tell(f"nothing on the air: {error}")
+                self._answer(502)
+
+        def _asked(self, size: int) -> None:
+            """A remark on a track, a place to go to in Spotify, or a track that begins."""
+            server = self._server()
+            if not 0 < size <= 20_000:
+                return self._answer(400)
+            try:
+                asked = json.loads(self.rfile.read(size))
+                if self.path == "/live":
+                    place = int(asked.get("position") or 0)
+                    return self._on_air(int(asked["begins"]), place)
+                if self.path == "/play" and server.play:
+                    server.play(str(asked["playlist"]), str(asked["uri"]))
+                    return self._give({})
+                if self.path == "/note" and server.note:
+                    text = " ".join(str(asked.get("text") or "").split())[:1000]
+                    gone = asked.get("forget")
+                    if not text and not isinstance(gone, int):
+                        return self._answer(400)
+                    item = local.find(str(asked["id"])) if local else None
+                    identity = item.path if item and item.path else str(asked["id"])
+                    told = server.note(identity, text, gone)
+                    return self._give({"told": told})
+            except (ValueError, TypeError, LookupError, AttributeError) as error:
+                tell(f"not done, {self.path}: {error}")
+                return self._answer(400)
+            except RuntimeError as error:
+                tell(f"not done, {self.path}: {error}")
+                return self._answer(502)
+            self._answer(404)
+
         def do_POST(self) -> None:
             try:
                 size = int(self.headers.get("Content-Length") or 0)
@@ -389,6 +460,8 @@ def server(
                 return self._make(size)
             if self.path in ("/settings", "/sample") and self.headers.get(MARK):
                 return self._set(size)
+            if self.path in ("/live", "/note", "/play") and self.headers.get(MARK):
+                return self._asked(size)
             if self.path not in (
                 "/say",
                 "/log",
@@ -416,15 +489,17 @@ def server(
                     return self._answer(200, "application/json", b"{}")
                 says = asked["says"]
                 if item and item.path and says in SAYS:
-                    say(item.path, says)
-                    return self._answer(200, "application/json", b"{}")
+                    return self._give({"told": say(item.path, says) or ""})
                 known = {t["id"] for t in _program(folder)["tracks"]}
-            except (ValueError, KeyError, TypeError, OSError):
+            except (ValueError, LookupError, TypeError, OSError):
                 return self._answer(400)
             if says not in SAYS or identity not in known:
                 return self._answer(400)
-            say(identity, says)
-            self._answer(200, "application/json", b"{}")
+            try:
+                self._give({"told": say(identity, says) or ""})
+            except LookupError:
+                tell(f"{says} is lost: nobody knows {identity}")
+                self._answer(400)
 
         def _give_program(self) -> None:
             """The program, its reasons in the language of the app."""
@@ -435,6 +510,7 @@ def server(
             for track in program["tracks"]:
                 track["shown"] = french(track.get("why") or "")
             self._server().dress(program["tracks"])
+            self._server().mark(program["tracks"])
             program["host"] = self._host()
             covers = self._server().covers()
             program["playlists"] = [

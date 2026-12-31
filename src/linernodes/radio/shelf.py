@@ -165,6 +165,7 @@ class Shelf:
                 conn.execute("SELECT entity_id, listens FROM entity_listens")
             )
         self._true_genres: dict[str, frozenset[str]] = {}
+        self._songs: dict[tuple[str, str], Track] | None = None
         self._called: dict[str, str] = {}  # name -> artist, once it was looked for
         self._bearers: dict[str, set[str]] = defaultdict(set)
         for person in self.graph.people:
@@ -251,6 +252,12 @@ class Shelf:
         tunes = {tune for tune, on in graph.tunes.get(album, {}).items() if place in on}
         writers = frozenset().union(*(graph.writers.get(t, set()) for t in tunes))
         return players, frozenset(tunes), writers
+
+    def of_song(self, song: tuple[str, str]) -> Track | None:
+        """A version of a title, by its artist and title made plain."""
+        if self._songs is None:
+            self._songs = {t.song: t for t in self.by_recording.values()}
+        return self._songs.get(song)
 
     def add(self, tracks: Iterable[Track]) -> None:
         """Tracks from elsewhere, so that the links lead to them too."""

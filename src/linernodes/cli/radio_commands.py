@@ -21,7 +21,7 @@ from collections.abc import (
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import closing, contextmanager, nullcontext, suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import click
 from rich.console import Console
@@ -45,6 +45,7 @@ from ..radio.host import (
     by_agy,
     gaps,
     material,
+    openings,
     places,
     record,
     subjects,
@@ -63,9 +64,9 @@ from ..radio.spotify import NAME, Found, Spotify
 from ..radio.spotify_shelf import SpotifyShelf
 from ..radio.store import Advice, Comment, Opinion, RadioStore, Told
 from ..radio.talk import TIES
-from ..radio.taste import Taste, kind_of, votes
+from ..radio.taste import Taste, by_song, kind_of, votes
 from ..sources.beets_source import BeetsSource
-from ..text import normalize_name
+from ..text import normalize_name, normalize_title
 from .sync_commands import _clear_errors, _tell_skipped, notes
 
 AT_ONCE = 4  # voices asked for together
@@ -252,29 +253,37 @@ def _chooser(
         first = shelf.find(start) if start else None
         if first == []:
             raise click.ClickException(f"Nothing named {start!r} can be played.")
-        liked_files, banned_files = _said_in_navidrome()
-        hearts |= liked_files
-        rng = random.Random(seed)
         yield (
             shelf,
-            Chooser(
+            _choosing(
                 shelf,
                 store,
+                hearts,
                 explore=explore / 100,
                 surprise=surprise / 100,
                 among=among,
-                rng=rng,
-                liked=[t.recording for t in shelf.tracks if hearts & {t.uri, t.path}],
-                banned=[
-                    shelf.by_path[file].recording
-                    for file in banned_files
-                    if file in shelf.by_path
-                ],
+                rng=random.Random(seed),
                 **found,
             ),
             store,
             first,
         )
+
+
+def _choosing(
+    shelf: Shelf, store: RadioStore, hearts: Iterable[str] = (), **how: Any
+) -> Chooser:
+    """A chooser that knows the hearts given elsewhere, too."""
+    liked, banned = _said_in_navidrome()
+    liked |= set(hearts)
+    by_path = shelf.by_path
+    return Chooser(
+        shelf,
+        store,
+        liked=[t.recording for t in shelf.tracks if liked & {t.uri, t.path}],
+        banned=[by_path[file].recording for file in banned if file in by_path],
+        **how,
+    )
 
 
 def _at_one_end(shelf: Shelf, lively: bool) -> list[Track]:
@@ -567,7 +576,7 @@ def _present(
     try:
         paid = purse.open()
         writer, check = purse.write, purse.check
-        where = places(choices, every)
+        where = openings(choices) or places(choices, every)
         some = choices if stories_first else [choices[n] for n in where]
         _ask_stories(shelf, some, config)
         with LookupStore(default_lookups_path()) as lookups:
@@ -581,11 +590,17 @@ def _present(
                 where = sorted(some_.union(missed))
             elif stories_first:
                 where = places(choices, every, told(shelf, story))
+            if whole := openings(choices):  # they present the albums, not the tracks
+                missed = set(whole) - set(beside or ())
+                where = sorted(missed | set(again or ()))
             if not where:
                 if ready:
                     ready({}, {}, False, "")
                 return spoken, said
             book, facts = _notebook(config), store.facts()
+            noted: dict[tuple[str, str], list[str]] = {}
+            for remark in store.remarks():
+                noted.setdefault(remark.song, []).append(remark.text)
 
             def corrected(place: int) -> list[str]:
                 near = [one.track for one in choices[max(0, place - 1) : place + 1]]
@@ -601,6 +616,8 @@ def _present(
                 story,
                 lambda one: _words(book, shelf, one),
                 corrected,
+                _years(),
+                lambda one: noted.get(one.track.song, []),
             )
         advice = [a.name for a in store.advice(now) if a.kind == "host"]
         held = settings.shown(config.config.get("host") or {})
@@ -609,7 +626,15 @@ def _present(
             given,
             held["language"],
             [*filter(None, [held["tone"]]), *advice],
-            store.last_said(30),
+            # Not what they had said of it, when it is to be said again.
+            [
+                *(
+                    one.text
+                    for place in again or ()
+                    for one in store.comments().get(choices[place].track.recording, ())
+                ),
+                *store.last_said(30),
+            ],
             held["name"],
             settings.LENGTHS[held["length"]],
         )
@@ -709,6 +734,24 @@ def _present(
     if said:
         _write_down(store, config, purse)
     return spoken, said
+
+
+def _years() -> Callable[[Choice], dict[str, int]]:
+    """How often each track was heard in the years that are over: this no longer changes."""
+    if not default_history_path().exists():
+        return lambda choice: {}
+    found: dict[tuple[str, str], dict[str, int]] = {}
+    with HistoryStore(default_history_path()) as history:
+        rows = history.conn.execute(
+            "SELECT artist, title, strftime('%Y', listened_at, 'unixepoch', 'localtime') "
+            "AS year, COUNT(*) FROM listens GROUP BY 1, 2, 3 ORDER BY 3"
+        ).fetchall()
+    for artist, title, year, times in rows:
+        if year < time.strftime("%Y"):
+            song = normalize_name(artist), normalize_title(title)
+            known = found.setdefault(song, {})
+            known[year] = known.get(year, 0) + times
+    return lambda choice: found.get(choice.track.song, {})
 
 
 def _notebook(config: ConfigManager) -> journal.Notebook | None:
@@ -1112,9 +1155,9 @@ def radio_taste(as_json: bool) -> None:
             for files in _said_in_navidrome()
         )
         advice = store.advice(now)
-        taste = Taste(
-            shelf, advice, votes(store.opinions(), store.skips(), liked, banned)
-        )
+        opinions, people = by_song(shelf, store.named_opinions())
+        given = votes(opinions, store.skips(), liked, banned)
+        taste = Taste(shelf, advice, given, people)
     said = [
         {
             "says": a.says,
@@ -1232,14 +1275,17 @@ def radio_serve(port: int) -> None:
 
     local = _local(ConfigManager())
 
-    def say(identity: str, says: str) -> None:
+    def say(identity: str, says: str) -> str:
+        known = radio_notes.known(identity)
+        if known is None:
+            raise LookupError(identity)
         with RadioStore() as store:
-            known = store.given(identity)
-            if not known and (track := _shelf().by_path.get(identity)):
-                identity, known = track.recording, (track.artist, track.title)
-            if known:
-                opinion: Opinion = "like" if says == "like" else "ban"
-                store.say(int(time.time()), identity, *known, opinion)
+            opinion = cast(Opinion, says)
+            now, names = int(time.time()), (known.artist, known.title)
+            store.say(now, known.recording, *names, opinion)
+        station.think_again()
+        tell(f"{says}: {known.title} / {known.artist}")
+        return radio_notes.outcome(says, known)
 
     def heard(item: Item, at: int, seconds: int, skipped: bool) -> None:
         track = _shelf().by_path.get(item.path)
@@ -1254,12 +1300,18 @@ def radio_serve(port: int) -> None:
     from . import (
         radio_atlas,
         radio_covers,
+        radio_live,
         radio_maker,
+        radio_notes,
         radio_settings,
     )  # they are made of the commands of this file
     from .radio_talk import Desk, dress
 
     desk, folder = Desk(), live.default_folder()
+    station = radio_live.Station(tell)
+    if local:
+        local.more = station.items
+        local.album = radio_live.album_of
     with (
         _clear_errors(),
         live.server(folder, port, say, tell, local, heard) as server,
@@ -1270,6 +1322,10 @@ def radio_serve(port: int) -> None:
         server.covers = radio_covers.shown
         server.settings = radio_settings.Settings()
         server.atlas = radio_atlas.Atlases(local)
+        server.station = station
+        server.note = radio_notes.Notes(tell).note
+        server.mark = radio_notes.mark
+        server.play = radio_live.play
         server.maker = maker = radio_maker.Maker()
         maker.prepare()
         radio_covers.watch(local)

@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 
-from ..text import normalize_name
+from ..text import normalize_name, normalize_title
 from .shelf import Shelf, Track
 from .store import Advice
 
@@ -42,16 +42,40 @@ def votes(
     return {r: max(-1.0, vote) for r, vote in found.items() if vote}
 
 
+def by_song(
+    shelf: Shelf, named: Mapping[str, tuple[str, str, str]]
+) -> tuple[dict[str, str], dict[str, float]]:
+    """Opinions by the recordings of this shelf, and votes for the artists of the others.
+
+    A track liked in a playlist of Spotify has another ID than the file at home, or than
+    the listen of it. What was said of it holds for the song.
+    """
+    opinions = {recording: one[0] for recording, one in named.items()}
+    others = {r: one for r, one in named.items() if r not in shelf.by_recording}
+    people: dict[str, float] = defaultdict(float)
+    for opinion, artist, title in others.values():
+        same = shelf.of_song((normalize_name(artist), normalize_title(title)))
+        if same:
+            opinions[same.recording] = opinion
+        elif opinion != "none" and (person := shelf.called(artist)):
+            people[person] += 1.0 if opinion == "like" else -1.0
+    return opinions, dict(people)
+
+
 class Taste:
     def __init__(
         self,
         shelf: Shelf,
         advice: Iterable[Advice] = (),
         given: Mapping[str, float] | None = None,
+        people: Mapping[str, float] | None = None,  # votes for music not on the shelf
     ) -> None:
         self.shelf, self.advice, self.given = shelf, list(advice), dict(given or {})
         self.artists: dict[str, float] = defaultdict(float)
         self.genres: dict[str, float] = defaultdict(float)
+        self.people = dict(people or {})
+        for artist, vote in self.people.items():
+            self.artists[artist] += vote
         for recording, vote in self.given.items():
             track = shelf.by_recording.get(recording)
             if track:
@@ -75,11 +99,16 @@ class Taste:
     def __bool__(self) -> bool:
         return bool(self.artists or self.genres or any(self._said.values()))
 
-    def updated(self, advice: list[Advice], given: Mapping[str, float]) -> Taste:
+    def updated(
+        self,
+        advice: list[Advice],
+        given: Mapping[str, float],
+        people: Mapping[str, float],
+    ) -> Taste:
         """The same one when nothing was said since."""
-        if advice == self.advice and given == self.given:
+        if (advice, given, people) == (self.advice, self.given, self.people):
             return self
-        return Taste(self.shelf, advice, given)
+        return Taste(self.shelf, advice, given, people)
 
     def never(self, track: Track) -> bool:
         if not self._said:

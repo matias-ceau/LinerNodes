@@ -10,7 +10,7 @@ import hashlib
 import subprocess
 import threading
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -46,6 +46,9 @@ class Local:
     served: str  # the music folder as Navidrome sees it
     music: Sequence[Path]  # where that folder may be here
     cache: Path
+    # What else may be asked for: the tracks on the air, and what the host says there.
+    more: Callable[[], list[Item]] = list
+    album: Callable[[str], str] = lambda path: ""  # the name of the album of a file
     _locks: dict[str, threading.Lock] = field(
         default_factory=lambda: defaultdict(threading.Lock)
     )
@@ -84,6 +87,7 @@ class Local:
                         "why": item.why,
                         "shown": french(item.why),
                         "seconds": item.seconds,
+                        "album": self.album(item.path) if item.path else "",
                     }
                 )
             made = int(path.stat().st_mtime)
@@ -97,7 +101,7 @@ class Local:
             for item in items:
                 if item.id == identity:
                     return item
-        return None
+        return next((item for item in self.more() if item.id == identity), None)
 
     def sound(self, item: Item) -> tuple[Path, str]:
         """The file as it is. What Android cannot read becomes FLAC, which loses nothing."""
@@ -148,6 +152,7 @@ class Local:
     def _tidy(self) -> None:
         """Copies are made again when needed: keep those of the current playlists."""
         wanted = {item.id for _, _, items in self.radios() for item in items}
+        wanted |= {item.id for item in self.more()}
         for old in self.cache.glob("[0-9a-f]*-*.*"):
             if old.name.partition("-")[0] not in wanted:
                 old.unlink(missing_ok=True)

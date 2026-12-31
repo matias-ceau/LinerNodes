@@ -25,7 +25,7 @@ from ..radio.playlist import Spoken, write_playlist
 from ..radio.shelf import Shelf, Track
 from ..radio.spotify import Found, SpotifyError
 from ..radio.store import RadioStore
-from ..radio.talk import MOST, TalkError
+from ..radio.talk import MOST, TalkError, checked
 from ..text import normalize_name
 from . import radio_commands, radio_talk
 from .radio_commands import Purse, every
@@ -191,12 +191,13 @@ class Maker:
         to = asked.get("to")
         if do == "change":
             to = OWN if radio_talk.OWN.fullmatch(link) else SPOTIFY
+        if do == "albums" and to in (OWN, SPOTIFY):
+            return self._begin(self._albums_work(asked, to))
         if do not in ("ask", "save", "change") or to not in (OWN, SPOTIFY):
             raise TalkError("not something to do")
         most = 3 * MOST if do != "change" else 10_000  # it may be a long one already
         pieces = [self._piece(one) for one in _list(asked, "tracks", most)]
         name = " ".join(str(asked.get("name") or "").split())[:100]
-        number = secrets.token_hex(8)
         work: Callable[[], Report]
         if do == "ask":
             text = " ".join(str(asked.get("text") or "").split())[:4000]
@@ -222,11 +223,52 @@ class Maker:
                     return self._change(link, name, to, pieces, was)
                 return self._save(name, to, pieces, host)
 
+        return self._begin(work)
+
+    def _begin(self, work: Callable[[], Report]) -> str:
+        number = secrets.token_hex(8)
         self._reports[number] = {"state": "working"}
         while len(self._reports) > KEPT:
             self._reports.popitem(last=False)
         self._work.submit(self._hold, number, work)
         return number
+
+    def _albums_work(self, asked: dict[str, Any], to: str) -> Callable[[], Report]:
+        from . import radio_albums  # it saves with this one
+
+        wanted = checked({k: v for k, v in asked.items() if k != "to"}, 0)
+        host = asked.get("host") is True
+
+        def work() -> Report:
+            return radio_albums.make(
+                to == OWN,
+                wanted["count"],
+                wanted["from"],
+                wanted["genre"],
+                wanted["mood"],
+                wanted["name"],
+                host,
+                wanted["albums"],
+                self,
+            )
+
+        return work
+
+    def album(self, own: str, uri: str) -> Report:
+        """All the tracks of the album that a track comes from, in its order."""
+        from .radio_albums import of_file
+
+        if own:
+            self._read()
+            entry = self._own.get(own)
+            shelf = radio_commands._shelf(LONGEST)
+            track = shelf.by_path.get(entry.path) if entry else None
+            found = [_entry(t, t.path) for t in of_file(shelf, track)] if track else []
+        elif _URI.fullmatch(uri):
+            found = [_of(one) for one in radio_talk.Spotify().album(uri)]
+        else:
+            found = []
+        return {"ready": True, "tracks": [_shown(one) for one in found]}
 
     def report(self, number: str) -> Report | None:
         return self._reports.get(number)
@@ -367,6 +409,9 @@ class Maker:
         return {"answer": "\n".join(done) or "Rien à changer", "missing": missing}
 
     # --- Saving
+
+    def save(self, name: str, own: bool, pieces: Sequence[Piece], host: bool) -> Report:
+        return self._save(name, OWN if own else SPOTIFY, pieces, host)
 
     def _save(self, name: str, to: str, pieces: Sequence[Piece], host: bool) -> Report:
         return (self._save_own if to == OWN else self._save_spotify)(name, pieces, host)

@@ -12,7 +12,7 @@ from statistics import fmean
 
 from .shelf import Link, Shelf, Track
 from .store import RadioStore
-from .taste import Taste, votes
+from .taste import Taste, by_song, votes
 
 DAY = 86_400
 WEIGHTS = {
@@ -146,6 +146,12 @@ class Chooser:
             "favourite", "Nothing leads on from there: one of yours."
         )
 
+    def resume(self, tracks: Iterable[Track]) -> None:
+        """Go on after these: none of them comes again yet."""
+        self.chosen = list(tracks)
+        self._recordings = {t.recording for t in self.chosen}
+        self._songs = {t.song for t in self.chosen}
+
     def _followed(self, before: Track, link: Link, track: Track) -> Choice:
         return self._take(track, link.kind, self.shelf.why(link, before, track))
 
@@ -253,11 +259,12 @@ class Chooser:
         """Read again each time: a like may come from another terminal."""
         if self.store is None:
             return
-        self._opinions = self.store.opinions()
+        self._opinions, people = by_song(self.shelf, self.store.named_opinions())
         self._skips = self.store.skips()
         self.taste = self.taste.updated(
             self.store.advice(self.clock()),
             votes(self._opinions, self._skips, self.liked, self.banned),
+            people,
         )
         verdicts = self.store.verdicts()
         self._refused = {p for p, one in verdicts.items() if one.verdict == "bad"}

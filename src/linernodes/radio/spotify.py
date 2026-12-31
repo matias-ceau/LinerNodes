@@ -17,6 +17,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from ..backend.database.database import default_db_path
+from ..text import normalize_name
 
 ACCOUNTS, API = "accounts.spotify.com", "api.spotify.com"
 RETURN_TO = "http://127.0.0.1:8888/callback"  # as registered for the owner's app
@@ -256,6 +257,47 @@ class Spotify:
 
     def queue(self, uri: str) -> None:
         self._call("POST", f"/me/player/queue?{urlencode({'uri': uri})}")
+
+    def play(self, address: str, uri: str) -> None:
+        """Go to a track of a playlist, on the device that plays."""
+        asked = _PLAYLIST.fullmatch(address)
+        if not asked:
+            raise SpotifyError("this is not the link of a Spotify playlist")
+        where = {"context_uri": f"spotify:playlist:{asked[1]}", "offset": {"uri": uri}}
+        self._call("PUT", "/me/player/play", where)
+
+    def album(self, uri: str) -> list[Found]:
+        """All the tracks of the album that a track comes from, in order."""
+        one = self._call("GET", f"/tracks/{uri.rpartition(':')[2]}").get("album") or {}
+        if one.get("album_type") == "compilation" or not one.get("id"):
+            return []
+        return self._tracks_of(one)
+
+    def named_album(self, artist: str, title: str) -> list[Found]:
+        """The tracks of an album by its names, never one of somebody else."""
+        words = {"album": title, "artist": artist}
+        query = " ".join(f'{k}:"{v.replace(chr(34), " ")}"' for k, v in words.items())
+        asked = urlencode({"q": query, "type": "album", "limit": 10})
+        page = self._call("GET", f"/search?{asked}").get("albums") or {}
+        who, what = normalize_name(artist), normalize_name(title)
+        near = []
+        for one in filter(None, page.get("items") or ()):
+            names = [normalize_name(a["name"]) for a in one.get("artists") or ()]
+            same = normalize_name(one.get("name") or "")
+            if who in names and same.startswith(what):
+                near.append((same != what, len(same), one))
+        near.sort(key=lambda found: found[:2])
+        return self._tracks_of(near[0][2]) if near else []
+
+    def _tracks_of(self, one: dict[str, Any]) -> list[Found]:
+        tracks, offset = [], 0
+        while True:
+            path = f"/albums/{one['id']}/tracks?limit=50&offset={offset}"
+            page = self._call("GET", path)
+            tracks += [_found({**t, "album": one}) for t in page.get("items") or ()]
+            if not page.get("next"):
+                return tracks
+            offset += 50
 
     def skip(self) -> None:
         self._call("POST", "/me/player/next")
