@@ -56,7 +56,7 @@ One playlist being made, and two ways to fill it, under the same list of tracks.
 - The notes of the library in space: a finger turns them, two bring them nearer, a press chooses one and lights its links. A card at the bottom tells the note and leads to the next ones.
 - **Albums and artists have the place of honour**: larger, with the hole of a record, always named. People, genres and labels are smaller, and named when they are near what is chosen. The legend shows and hides each kind.
 - The radio gives the library a part at a time, 60 notes at most, as thousands at once are a cloud and not a map. It begins around the album heard last. "Centrer ici" goes on from a note, a search goes anywhere, and Back returns.
-- It is read from `music.db`, where the owner's notes are already imported, and an album says when it is "Dans vos notes". Who recommended an album is private, and stays out.
+- It is read from `music.db`, where the owner's notes are already imported, and an album says when it is "Dans vos notes". Who recommended it is there too, as a ring: the graph is for the owner only. An AI is not told: "En faire une playlist" from a friend names the albums, not them.
 - **The notes of the phone come first.** When the owner chose their folder (`music`, or one that holds it), the app reads them there, without any network: all once, then only those that changed. It only reads, with the picker of Android and no permission on the rest. The rules are those of the radio, the listens apart. Without that folder, or when it is gone, the radio gives the graph as before.
 - From a note: the playlists it is in, and "En faire une playlist", which opens the talk with the wish written.
 - Without the radio, the last part seen is shown; without a link to a radio, an example.
@@ -74,6 +74,7 @@ Behind a gear at the top of the main screen.
 | Tone | free text, of one or two sentences |
 | Budget of the month | with what is spent |
 | Language | of the host |
+| Size of the app | from 70 to 130 %, words and pictures together; on this phone |
 | This phone | the radio it is linked to, the access to the player, try the voice |
 
 ## Design

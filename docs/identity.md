@@ -40,7 +40,7 @@ Until it is drawn: three or four linked nodes on a grid of three by three, in an
 | Sleeve | `#0F4A4C` | `#1D5F61` |
 | Record, for what comes from Spotify | `#4A4590` | `#5D57A8` |
 
-**A pink ground means the host**: they are there, or they speak. When they are stopped, their card is a card like the others. Pink is never a button, a warning or a link.
+**A pink ground means the host**: they are there, or they speak. When they are stopped, their card is a card like the others. What they write in a talk has only a pink line on its left: a ground on each answer is heavy. Pink is never a button, a warning or a link.
 
 Contrast (WCAG asks 4.5 for text, 3 for shapes):
 
@@ -56,7 +56,7 @@ Contrast (WCAG asks 4.5 for text, 3 for shapes):
 | Sign on a record | 7.1 | 5.3 |
 | Links on paper | 3.8 | 4.8 |
 
-The graph is drawn on the dark paper, with one colour for each kind of node. An album is a square, as a sleeve is, and a genre a diamond: colour never speaks alone. Albums and artists are larger, with the hole of a record, and always named.
+The graph is drawn on the dark paper, with one colour for each kind of node. An album is a square, as a sleeve is, and a genre a diamond: colour never speaks alone. Albums and artists are larger, with the hole of a record, and always named. Who recommended an album is a yellow ring, `#F2C14E`.
 
 | Album | Artist | Track | Genre | Label | Person |
 |---|---|---|---|---|---|
@@ -72,7 +72,7 @@ The fonts of the system: nothing to download, and every accent is there.
 | Serif | Noto Serif | what is told about the music, by the host or under a title |
 | Plain | Roboto | everything else |
 
-Sizes: 30 for the title of a screen, 20 for a section, 18 for a name, 17 for what is told, 16 for text, 14 at least. In `sp`, so that they follow the choice of the owner. No capitals for whole words.
+Sizes: 30 for the title of a screen, 20 for a section, 18 for a name, 17 for what is told, 16 for text, 14 at least. In `sp`, so that they follow the choice of the owner. In a talk, 15 for all. The settings make the whole app smaller or larger, from 70 to 130 %. No capitals for whole words.
 
 ## Shapes and spacing
 
@@ -108,8 +108,8 @@ The playlists and covers of these pictures are examples.
 |---|---|---|
 | The app | ![The app, light](identity/app-light.png) | ![The app, dark](identity/app-dark.png) |
 | A playlist, and the graph | ![The page of a playlist](identity/page-light.png) | ![The graph](identity/graph.png) |
-| Talking about one | ![A track added by the host](identity/page-talk.png) | |
-| Making one, by hand and by talk | ![Titles found while typing](identity/create-light.png) | ![A photo read by the host](identity/create-dark.png) |
+| Talking | ![About a playlist, on its page](identity/page-talk.png) | ![About what plays](identity/talk-dark.png) |
+| Making one, by hand | ![Titles found while typing](identity/create-light.png) | |
 | The settings | ![The settings of the host](identity/settings-light.png) | |
 | The player | ![The player, light](identity/player-light.png) | ![The player, dark](identity/player-dark.png) |
 

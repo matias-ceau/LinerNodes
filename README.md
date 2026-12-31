@@ -377,7 +377,8 @@ photo of a list of records if you have one. The AI that writes for the host read
 
 The gear of the app sets the host: name, voice (with a sample of each), language, tone, how often
 and how long they speak, and the budget of the month. It holds for the next pieces only. "Graphe"
-shows your library around the album heard last, then around any album, artist, label or genre.
+shows your library around the album heard last, then around any album, artist, label or genre,
+with who recommended what. The gear also makes the whole app smaller or larger.
 
 The same app plays the playlists of `radio navidrome` itself, the host included, and opens the
 one of Spotify. It gets your files as they are: only what Android cannot read (ALAC, APE,
