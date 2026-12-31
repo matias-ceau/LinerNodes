@@ -18,7 +18,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import closing, contextmanager, nullcontext, suppress
 from pathlib import Path
 from typing import Any
@@ -40,6 +40,7 @@ from ..radio import journal, live, picked, settings, sound, stories
 from ..radio.chooser import Choice, Chooser, NothingToPlay
 from ..radio.host import (
     HostError,
+    Piece,
     articles,
     by_agy,
     gaps,
@@ -60,7 +61,7 @@ from ..radio.playlist import Spoken, check_owned, write_playlist
 from ..radio.shelf import Shelf, Track
 from ..radio.spotify import NAME, Found, Spotify
 from ..radio.spotify_shelf import SpotifyShelf
-from ..radio.store import Advice, Opinion, RadioStore, Told
+from ..radio.store import Advice, Comment, Opinion, RadioStore, Told
 from ..radio.talk import TIES
 from ..radio.taste import Taste, kind_of, votes
 from ..sources.beets_source import BeetsSource
@@ -530,6 +531,10 @@ class Purse:
 Ready = Callable[[Mapping[int, Spoken], Mapping[int, str], bool, str], None]
 
 
+PLACES = ("voices", live.KEPT)  # where the sound of a comment may be
+ENOUGH = 2  # comments of a track, made for other playlists: no more are paid for
+
+
 def _present(
     shelf: Shelf,
     choices: list[Choice],
@@ -543,11 +548,14 @@ def _present(
     again: Mapping[int, str]
     | None = None,  # and here, whatever is around: what to tell
     ready: Ready | None = None,
+    home: str = "",  # the address of a playlist that may be played in any order
 ) -> tuple[dict[int, Spoken], list[dict[str, str]]]:
     """What the host says, by the number of the track it comes before.
 
     A radio without its host is still a radio: what fails is told, and left out.
     `ready` gets the pieces as they are made, and is always called at the end.
+    With `home`, what ties two tracks has a voice of its own, and what is said of a track
+    is attached to it. Without, all is one piece.
     """
     config, now = ConfigManager(), int(time.time())
     fresh: dict[int, Spoken] = {}
@@ -607,6 +615,27 @@ def _present(
         )
         model = config.get("host", "model", settings.MODEL)
         voice = held["voice"]
+        ready_made: dict[int, Comment] = {}
+        if home:
+            attached = store.comments()
+            for piece in pieces:
+                recording = choices[piece.place].track.recording
+                some_c = [
+                    one
+                    for one in attached.get(recording, [])
+                    if any((folder.parent / at / one.voice).exists() for at in PLACES)
+                ]
+                mine = [one for one in some_c if one.playlist == home]
+                if piece.place in (again or ()) or piece.link is None:
+                    continue
+                if mine or len(some_c) >= ENOUGH:
+                    ready_made[piece.place] = (mine or some_c)[0]
+        else:
+            pieces = [Piece(p.place, p.whole) for p in pieces]
+
+        def speaks(text: str) -> Future[tuple[bytes, float]] | None:
+            return pool.submit(paid.speak, model, voice, text) if text else None
+
         with ThreadPoolExecutor(AT_ONCE) as pool:
             while pieces:
                 check()
@@ -616,27 +645,57 @@ def _present(
                     pieces[: AT_ONCE if far else 1],
                     pieces[AT_ONCE if far else 1 :],
                 )
-                calls = [pool.submit(paid.speak, model, voice, p.text) for p in some]
-                wait(calls)
+                calls = [
+                    (
+                        speaks(p.link or ""),
+                        speaks("" if p.place in ready_made else p.text),
+                    )
+                    for p in some
+                ]
+                wait([call for two in calls for call in two if call])
                 # What was paid is written down first, whatever failed beside it.
-                for piece, call in zip(some, calls, strict=True):
-                    if not call.exception():
-                        recording = choices[piece.place].track.recording
+                for piece, (tie, call) in zip(some, calls, strict=True):
+                    recording = choices[piece.place].track.recording
+                    if tie and not tie.exception():
+                        cost = tie.result()[1]
+                        store.spoke(now, playlist, recording, piece.link or "", cost)
+                    if call and not call.exception():
                         cost = call.result()[1]
                         store.spoke(now, playlist, recording, piece.text, cost)
                         store.tell(_telling(shelf, choices[piece.place], piece.text))
-                for piece, call in zip(some, calls, strict=True):
+                for piece, (tie, call) in zip(some, calls, strict=True):
                     track = choices[piece.place].track
                     title = f"Radio: {track.artist}, {track.title}"
-                    sound_, _ = call.result()
-                    made = record(sound_, piece.text, title, folder)
+                    old, text = ready_made.get(piece.place), piece.text
+                    if call:
+                        made = record(call.result()[0], text, title, folder)
+                    else:
+                        assert old
+                        made, text = (
+                            Spoken(f"{folder.name}/{old.voice}", title, 0),
+                            old.text,
+                        )
+                    if home and piece.link is not None:
+                        if call:
+                            one = Comment(Path(made.file).name, text, home)
+                            instead = piece.place in (again or ())
+                            store.comment(now, track.recording, one, instead)
+                        file = ""
+                        if tie:
+                            sound = tie.result()[0]
+                            file = Path(
+                                record(sound, piece.link, title, folder).file
+                            ).name
+                        place = piece.place
+                        before = choices[place - 1].track.recording if place else ""
+                        store.link(now, home, before, track.recording, file, piece.link)
                     spoken[piece.place] = fresh[piece.place] = made
-                    texts[piece.place] = piece.text
+                    texts[piece.place] = text
                     said.append(
                         {
                             "before": track.title,
                             "id": track.recording,
-                            "text": piece.text,
+                            "text": text,
                         }
                     )
                 if ready and pieces:
@@ -856,7 +915,7 @@ def radio_spotify(
             folder = live.default_folder()
             voices = folder / "voices"
             pieces, said = (
-                _present(shelf, choices, store, voices, "Spotify", every)
+                _present(shelf, choices, store, voices, "Spotify", every, home=address)
                 if host
                 else ({}, [])
             )
@@ -1132,7 +1191,14 @@ def radio_present(playlist: str, every: int, stop: bool, as_json: bool) -> None:
         shelf, choices = _picked(found)
         with RadioStore() as store:
             pieces, said = _present(
-                shelf, choices, store, folder / "voices", name, every, True
+                shelf,
+                choices,
+                store,
+                folder / "voices",
+                name,
+                every,
+                True,
+                home=address,
             )
             if not pieces:
                 raise click.ClickException("The host said nothing: nothing changed.")
@@ -1191,7 +1257,7 @@ def radio_serve(port: int) -> None:
         radio_maker,
         radio_settings,
     )  # they are made of the commands of this file
-    from .radio_talk import Desk
+    from .radio_talk import Desk, dress
 
     desk, folder = Desk(), live.default_folder()
     with (
@@ -1199,6 +1265,7 @@ def radio_serve(port: int) -> None:
         live.server(folder, port, say, tell, local, heard) as server,
     ):
         server.talk, server.talks = desk.talk, desk.talks
+        server.dress = dress
         desk.resume()
         server.covers = radio_covers.shown
         server.settings = radio_settings.Settings()

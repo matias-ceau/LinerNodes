@@ -189,11 +189,15 @@ def _placed(
         for t in live.read(live.default_folder())["tracks"]
         if t.get("playlist") == address
     }
+    attached = {one.voice for some in store.comments().values() for one in some}
     alone = {uri: t for (uri, _), t in reversed(known.items())}
     tracks, before = [], None
     for one in found:
         same = known.get((one.uri, before))
-        track = dict(same or {"id": alone.get(one.uri, {}).get("id", one.uri)})
+        old = alone.get(one.uri, {})
+        track = dict(same or {"id": old.get("id", one.uri)})
+        if not same and old.get("voice") in attached:  # it follows its track
+            track |= {"voice": old["voice"], "text": old.get("text")}
         if same and "why" not in same:  # a program of before
             track["kind"], track["why"] = store.reason(same["id"])
         tracks.append(track)
@@ -304,6 +308,7 @@ def follow(
                 beside={n for n, way in enumerate(ways) if way in there},
                 again=anew,
                 ready=ready,
+                home=place.address,
             )
         return []
 
@@ -381,14 +386,44 @@ def _in_turn() -> Iterator[None]:
         yield
 
 
+def dress(tracks: Sequence[dict[str, Any]]) -> None:
+    """Give the tracks of a program all that may be said there, in any order.
+
+    `comments` are voices that hold after any track, `link` one for the track before only.
+    """
+    with RadioStore() as store:
+        comments, links = store.comments(), store.links()
+        verdicts = store.verdicts()
+    last: dict[str, str] = {}
+    for track in tracks:
+        home = track.get("playlist") or ""
+        before = last.get(home, "")
+        last[home] = track["id"]
+        some = comments.get(track["id"], [])
+        if track.get("voice") not in {one.voice for one in some}:
+            continue  # silent, or a piece of before, that names the track before
+        voices = [track["voice"], *(one.voice for one in some)]
+        track["comments"] = list(dict.fromkeys(voices))
+        voice, text = links.get((before or home, track["id"]), ("", ""))
+        judged = verdicts.get((before, track["id"]))
+        if voice and not (judged and judged.verdict == "bad"):
+            track["link"] = voice
+            track["text"] = f"{text} {track.get('text') or ''}".strip()
+
+
 def facts(place: Place, store: RadioStore) -> list[dict[str, Any]]:
     """Each track, why it is there and what is said of it."""
     verdicts, opinions = store.verdicts(), store.opinions()
+    links, before = store.links(), place.address
     made = []
     for number, (one, track) in enumerate(
         zip(place.found, place.tracks, strict=True), 1
     ):
         judged = verdicts.get(place.pair(number))
+        link = (
+            links.get((before, track["id"]), ("", ""))[1] if track.get("voice") else ""
+        )
+        before = track["id"]
         made.append(
             {
                 "number": number,
@@ -399,7 +434,7 @@ def facts(place: Place, store: RadioStore) -> list[dict[str, Any]]:
                 "album": one.album,
                 "year": one.year,
                 "why": track.get("why") or "",
-                "host_says": track.get("text") or "",
+                "host_says": f"{link} {track.get('text') or ''}".strip(),
                 "verdict": judged.verdict if judged else None,
                 "opinion": opinions.get(track["id"]),
             }

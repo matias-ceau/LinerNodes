@@ -1,6 +1,7 @@
 package fr.matiasceau.linernodes;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -12,6 +13,16 @@ import org.json.JSONObject;
 final class Program {
     static final class Track {
         String id, uri, title, artist, after, afterTitle, voice, playlist, why, text;
+        String link; // said first, when the track before is the right one
+        List<String> comments = Collections.emptyList(); // these hold after any track
+
+        /** Everything that may be said there. */
+        List<String> voices() {
+            List<String> all = new ArrayList<>(comments);
+            if (voice != null && !all.contains(voice)) all.add(voice);
+            if (link != null) all.add(link);
+            return all;
+        }
     }
 
     static final class Playlist {
@@ -56,8 +67,16 @@ final class Program {
             track.playlist = text(one, "playlist");
             track.why = text(one, "shown");
             track.text = text(one, "text");
-            if (track.voice != null && !track.voice.matches("[0-9a-f]{16}\\.mp3")) {
-                throw new JSONException("not the name of a voice");
+            track.link = text(one, "link");
+            JSONArray some = one.optJSONArray("comments");
+            if (some != null) {
+                track.comments = new ArrayList<>();
+                for (int j = 0; j < some.length(); j++) track.comments.add(some.getString(j));
+            }
+            for (String voice : track.voices()) {
+                if (!voice.matches("[0-9a-f]{16}\\.mp3")) {
+                    throw new JSONException("not the name of a voice");
+                }
             }
             tracks.add(track);
         }
@@ -83,6 +102,18 @@ final class Program {
             if (found == null) found = track;
         }
         return found;
+    }
+
+    /** Whether a track comes where its playlist has it. */
+    boolean inOrder(Track track, String uriBefore, String titleBefore) {
+        if (!holds(track, uriBefore, titleBefore)) return false;
+        if (track.after != null || uriBefore == null) return true;
+        // The first one opens the playlist, but not in the middle of a shuffled one.
+        for (Track one : tracks) {
+            if (Objects.equals(one.playlist, track.playlist)
+                    && (uriBefore.equals(one.uri) || same(titleBefore, one.title))) return false;
+        }
+        return true;
     }
 
     /** The track of this program that another one had, in the same playlist. */

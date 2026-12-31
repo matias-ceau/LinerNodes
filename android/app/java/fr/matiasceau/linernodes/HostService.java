@@ -34,6 +34,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -252,7 +253,7 @@ public final class HostService extends Service {
         show("");
         // What is on the phone does not wait for the radio, which may be far or asleep.
         Program.Track track = current();
-        boolean ready = track != null && (track.voice == null || voice(track.voice).exists());
+        boolean ready = track != null && here(track.voices());
         if (ready) present();
         web.execute(() -> {
             if (System.currentTimeMillis() - askedAt > FRESH) refresh(nowUri);
@@ -268,28 +269,53 @@ public final class HostService extends Service {
         return known == null || uri == null ? null : known.find(uri, title, artist, uriBefore, titleBefore);
     }
 
+    private boolean here(List<String> voices) {
+        for (String one : voices) if (!voice(one).exists()) return false;
+        return true;
+    }
+
+    private long saidAt(String voice) {
+        return kept(this).getLong("said:" + voice, 0);
+    }
+
     private void present() {
+        Program known = program;
         Program.Track track = current();
         show("");
         if (track == null) note("not in the program");
         if (track == null || track.voice == null) return;
-        if (!Program.holds(track, uriBefore, titleBefore)) {
-            note("another order: silent before " + track.title + ", after " + titleBefore);
-            return;
+        boolean inOrder = known.inOrder(track, uriBefore, titleBefore);
+        List<String> some = track.comments;
+        if (some.isEmpty()) {
+            if (!inOrder) {
+                note("another order: silent before " + track.title + ", after " + titleBefore);
+                return;
+            }
+            some = List.of(track.voice);
         }
-        String key = "said:" + track.voice;
-        if (System.currentTimeMillis() - kept(this).getLong(key, 0) < AGAIN_AFTER) {
-            note("said not long ago");
-            return;
+        // The one of the playlist first, then those that were not heard for the longest.
+        String chosen = null;
+        for (String one : some) {
+            if (voice(one).exists() && (chosen == null || saidAt(one) < saidAt(chosen))) {
+                chosen = one;
+            }
         }
-        File voice = voice(track.voice);
-        if (!voice.exists()) {
+        if (chosen == null) {
             note("no voice yet for " + track.title);
             return;
         }
+        String key = "said:" + chosen;
+        if (System.currentTimeMillis() - saidAt(chosen) < AGAIN_AFTER) {
+            note("said not long ago");
+            return;
+        }
+        List<File> voices = new ArrayList<>();
+        boolean linked = inOrder && track.link != null && voice(track.link).exists();
+        if (linked) voices.add(voice(track.link));
+        voices.add(voice(chosen));
         String expected = title;
         whenHeard(15, () -> {
-            if (Objects.equals(expected, title) && player == null && speak(voice)) {
+            if (Objects.equals(expected, title) && player == null && speak(voices)) {
                 kept(this).edit().putLong(key, System.currentTimeMillis()).apply();
             }
         });
@@ -308,7 +334,8 @@ public final class HostService extends Service {
 
     // --- The voice
 
-    private boolean speak(File voice) {
+    /** Say these one after the other. */
+    private boolean speak(List<File> voices) {
         AudioAttributes kind = new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
@@ -322,12 +349,16 @@ public final class HostService extends Service {
             return false;
         }
         focus = asked;
+        List<File> left = new ArrayList<>(voices.subList(1, voices.size()));
         player = new MediaPlayer();
         try {
             player.setAudioAttributes(kind);
             player.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK);
-            player.setDataSource(voice.getPath());
-            player.setOnCompletionListener(done -> finish(true));
+            player.setDataSource(voices.get(0).getPath());
+            player.setOnCompletionListener(done -> {
+                if (left.isEmpty()) finish(true);
+                else goOn(done, left.remove(0));
+            });
             player.setOnErrorListener((failed, what, extra) -> {
                 finish(true);
                 return true;
@@ -345,6 +376,21 @@ public final class HostService extends Service {
         speaking = true;
         show(name(this) + " parle");
         return true;
+    }
+
+    private void goOn(MediaPlayer now, File voice) {
+        try {
+            now.reset();
+            now.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
+            now.setDataSource(voice.getPath());
+            now.prepare();
+            now.start();
+        } catch (IOException | IllegalStateException error) {
+            note("the voice cannot be played: " + error);
+            finish(true);
+        }
     }
 
     private void finish(boolean goOn) {
@@ -379,7 +425,7 @@ public final class HostService extends Service {
         for (Program.Track track : known.tracks) {
             if (track.voice != null && voice(track.voice).exists()) {
                 main.post(() -> {
-                    if (player == null) speak(voice(track.voice));
+                    if (player == null) speak(List.of(voice(track.voice)));
                 });
                 return;
             }
@@ -414,11 +460,12 @@ public final class HostService extends Service {
             Set<String> wanted = new HashSet<>();
             if (now != null) {
                 for (Program.Track track : found.tracks) {
-                    if (now.equals(track.uri) && track.voice != null) fetch(track.voice);
+                    if (!now.equals(track.uri)) continue;
+                    for (String one : track.voices()) fetch(one);
                 }
             }
             for (Program.Track track : found.tracks) {
-                if (track.voice != null) wanted.add(track.voice);
+                wanted.addAll(track.voices());
             }
             // Later, so that the current track does not wait for the others.
             web.execute(() -> fetchAll(wanted));

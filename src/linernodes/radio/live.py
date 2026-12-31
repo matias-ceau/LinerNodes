@@ -235,6 +235,10 @@ class Server(ThreadingHTTPServer):
     atlas: Mapped | None = None
     talk: Talked | None = None  # without it, nothing can be said
     talks: Callable[[], list[dict[str, Any]]] = list
+    # Adds to the tracks what may be said in another order.
+    dress: Callable[[Sequence[dict[str, Any]]], None] = staticmethod(
+        lambda tracks: None
+    )
     # What each playlist shows of itself, by its address, or its ID for the own files.
     covers: Callable[[], Mapping[str, Mapping[str, Any]]] = dict
 
@@ -258,7 +262,9 @@ def server(
             elif self.path == f"/{APP}":
                 self._file(folder / APP, "application/vnd.android.package-archive")
             elif voice:
-                self._file(folder / "voices" / voice[1], "audio/mpeg")
+                file = folder / "voices" / voice[1]
+                kept = folder / KEPT / voice[1]
+                self._file(file if file.exists() else kept, "audio/mpeg")
             elif self.path == "/radios.json":
                 known: dict[str, Any] = local.catalog() if local else {"radios": []}
                 if self._server().settings:
@@ -428,6 +434,7 @@ def server(
                 return self._answer(404)
             for track in program["tracks"]:
                 track["shown"] = french(track.get("why") or "")
+            self._server().dress(program["tracks"])
             program["host"] = self._host()
             covers = self._server().covers()
             program["playlists"] = [

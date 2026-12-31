@@ -63,6 +63,14 @@ class Told(NamedTuple):
     story: str | None = None  # what lasts of it, None until somebody looked
 
 
+class Comment(NamedTuple):
+    """What the host says of a track, whatever was played before."""
+
+    voice: str  # its file
+    text: str
+    playlist: str  # the one it was made for
+
+
 # "awaited" until all they say is made, "there" then, "silent" when sent away.
 Presence = Literal["awaited", "there", "silent"]
 
@@ -235,6 +243,26 @@ MIGRATIONS = (
         trouble TEXT NOT NULL
     );
     """,
+    # What the host says of a track holds in any order; what ties it to another, only there.
+    """
+    CREATE TABLE comments (
+        voice TEXT PRIMARY KEY,
+        recording TEXT NOT NULL,
+        playlist TEXT NOT NULL,
+        text TEXT NOT NULL,
+        made_at INTEGER NOT NULL,
+        withdrawn_at INTEGER
+    );
+    CREATE TABLE links (
+        id INTEGER PRIMARY KEY,
+        playlist TEXT NOT NULL,
+        before TEXT NOT NULL,
+        recording TEXT NOT NULL,
+        voice TEXT NOT NULL,
+        text TEXT NOT NULL,
+        made_at INTEGER NOT NULL
+    );
+    """,
 )
 
 
@@ -377,6 +405,54 @@ class RadioStore:
         """Where the host stands, and what stopped them, by playlist."""
         rows = self.conn.execute("SELECT playlist, state, trouble FROM presence")
         return {one: (state, trouble) for one, state, trouble in rows}
+
+    def comment(
+        self, at: int, recording: str, one: Comment, instead: bool = False
+    ) -> None:
+        """Attach a comment to a track, or put it in place of the others of its playlist."""
+        with self.conn:
+            if instead:
+                self.conn.execute(
+                    "UPDATE comments SET withdrawn_at = ? WHERE recording = ? "
+                    "AND playlist = ? AND withdrawn_at IS NULL",
+                    (at, recording, one.playlist),
+                )
+            self.conn.execute(
+                "INSERT OR REPLACE INTO comments VALUES (?, ?, ?, ?, ?, NULL)",
+                (one.voice, recording, one.playlist, one.text, at),
+            )
+
+    def comments(self) -> dict[str, list[Comment]]:
+        """The comments of each recording, the last one first."""
+        rows = self.conn.execute(
+            "SELECT recording, voice, text, playlist FROM comments "
+            "WHERE withdrawn_at IS NULL ORDER BY made_at DESC, rowid DESC"
+        )
+        found: dict[str, list[Comment]] = {}
+        for recording, *one in rows:
+            found.setdefault(recording, []).append(Comment(*one))
+        return found
+
+    def link(
+        self, at: int, playlist: str, before: str, recording: str, voice: str, text: str
+    ) -> None:
+        """Keep what ties a track to the one before, empty when nothing does.
+
+        Without a track before, it opens this playlist.
+        """
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO links (playlist, before, recording, voice, text, made_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (playlist, before, recording, voice, text, at),
+            )
+
+    def links(self) -> dict[tuple[str, str], tuple[str, str]]:
+        """The voice and text of the last link by its recordings, or playlist and opening."""
+        rows = self.conn.execute(
+            "SELECT playlist, before, recording, voice, text FROM links ORDER BY id"
+        )
+        return {(b or p, r): (voice, text) for p, b, r, voice, text in rows}
 
     def facts(self) -> list[Fact]:
         rows = self.conn.execute(
