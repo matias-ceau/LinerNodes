@@ -20,7 +20,7 @@ from ..backend.database.database import default_db_path
 
 ACCOUNTS, API = "accounts.spotify.com", "api.spotify.com"
 RETURN_TO = "http://127.0.0.1:8888/callback"  # as registered for the owner's app
-SCOPES = "playlist-modify-private user-library-read"
+SCOPES = "playlist-modify-private playlist-modify-public user-read-playback-state user-modify-playback-state user-library-read"
 NAME = "LinerNodes radio"
 ABOUT = "Written by the radio of LinerNodes, replaced each time."
 AT_ONCE = 100  # tracks Spotify takes in one request
