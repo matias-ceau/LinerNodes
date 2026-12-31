@@ -217,6 +217,9 @@ class Spotify:
             self._call("POST", f"/playlists/{playlist}/items", some)
         return f"https://open.spotify.com/playlist/{playlist}"
 
+    def rename(self, address: str, name: str) -> None:
+        self._call("PUT", f"/playlists/{address.rpartition('/')[2]}", {"name": name})
+
     def change(self, address: str, wanted: list[str]) -> None:
         """Bring a playlist to these tracks, touching only those that differ."""
         items = f"/playlists/{address.rpartition('/')[2]}/items"

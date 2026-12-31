@@ -484,6 +484,13 @@ class RadioStore:
         )
         return [text for (text,) in rows]
 
+    def said_in(self, playlist: str) -> dict[str, str]:
+        """The last words before each recording, those of this playlist first."""
+        rows = self.conn.execute(
+            "SELECT recording, text FROM said ORDER BY playlist = ?, id", (playlist,)
+        )
+        return dict(rows.fetchall())
+
     def reason(self, recording: str) -> tuple[str, str]:
         """The kind and words of the last link that gave a recording."""
         row = self.conn.execute(

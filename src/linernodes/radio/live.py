@@ -46,7 +46,7 @@ Heard = Callable[[Item, int, int, bool], None]
 
 # What is said to the radio: the words, the address of the playlist and of the track, and
 # what a button asks for. Returns the number of the talk, answered later.
-Talked = Callable[[str, str, str, list[dict[str, Any]] | None], int]
+Talked = Callable[..., int]  # and the files joined, if any, as `files`
 
 
 def default_folder() -> Path:
@@ -206,6 +206,7 @@ class Making(Protocol):
 
     def suggest(self, typed: str, where: str) -> dict[str, Any]: ...
     def match(self, artist: str, title: str, where: str) -> dict[str, Any]: ...
+    def opened(self, link: str) -> dict[str, Any]: ...
     def start(self, asked: dict[str, Any]) -> str: ...
     def report(self, number: str) -> dict[str, Any] | None: ...
 
@@ -250,10 +251,11 @@ def server(
                 said = {
                     "talks": self._server().talks(),
                     "made_at": read(folder).get("made_at", 0),
+                    "radios_at": local.changed_at() if local else 0,
                 }
                 body = json.dumps(said, ensure_ascii=False).encode()
                 self._answer(200, "application/json", body)
-            elif self.path.startswith(("/find.json?", "/make/")):
+            elif self.path.startswith(("/find.json?", "/make/", "/playlist.json?")):
                 self._maker_says()
             elif own and local:
                 self._own(local, *own.groups())
@@ -278,11 +280,13 @@ def server(
             maker, asked = self._server().maker, urlsplit(self.path)
             if not maker:
                 return self._answer(404)
-            if asked.path != "/find.json":
+            if asked.path.startswith("/make/"):
                 return self._give(maker.report(asked.path.removeprefix("/make/")))
             said = {k: v[0] for k, v in parse_qs(asked.query).items()}
             where = said.get("in", "")
             try:
+                if asked.path == "/playlist.json":
+                    return self._give(maker.opened(said.get("of", "")))
                 if "title" in said:
                     names = said.get("artist", ""), said["title"]
                     return self._give(maker.match(*names, where))
@@ -323,7 +327,7 @@ def server(
                 "/talk",
             ) or not self.headers.get(MARK):
                 return self._answer(404)
-            if not 0 < size <= 20_000:
+            if not 0 < size <= (LARGEST if self.path == "/talk" else 20_000):
                 return self._answer(400)
             if self.path == "/log":  # what the app did, to find what goes wrong
                 for line in self.rfile.read(size).decode(errors="replace").splitlines():
@@ -379,11 +383,18 @@ def server(
                 text = " ".join(str(asked["text"]).split())[:2000]
                 where = [str(asked.get(key) or "") for key in ("playlist", "uri")]
                 actions = asked.get("actions")
+                files = asked.get("files") or []
+                if not text and files:
+                    text = "Lisez ce que je joins, et ajoutez ces titres."
                 if not text or not isinstance(actions, list | None) or not talk:
                     return self._answer(400)
-            except (ValueError, KeyError, TypeError, AttributeError):
+                if not isinstance(files, list):
+                    return self._answer(400)
+                more = {"files": files} if files else {}
+                number = talk(text, where[0], where[1], actions, **more)
+            except (ValueError, KeyError, TypeError, AttributeError, RuntimeError):
                 return self._answer(400)
-            body = json.dumps({"id": talk(text, where[0], where[1], actions)}).encode()
+            body = json.dumps({"id": number}).encode()
             self._answer(200, "application/json", body)
 
         def _page(self) -> bytes:

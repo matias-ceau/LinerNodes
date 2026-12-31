@@ -59,6 +59,16 @@ class Local:
                 found.append((path, *self._read(path, lines)))
         return found
 
+    def items(self, playlist: Path) -> list[Item]:
+        lines = playlist.read_text(encoding="utf-8").splitlines()
+        return self._read(playlist, lines)[1]
+
+    def changed_at(self) -> int:
+        """When one of the playlists was last written."""
+        return max(
+            (int(p.stat().st_mtime) for p in self.folder.glob("*.m3u")), default=0
+        )
+
     def catalog(self) -> dict[str, Any]:
         radios = []
         for path, name, items in self.radios():
@@ -78,7 +88,7 @@ class Local:
                 )
             made = int(path.stat().st_mtime)
             radios.append(
-                {"id": _id(path), "name": name, "made_at": made, "items": tracks}
+                {"id": file_id(path), "name": name, "made_at": made, "items": tracks}
             )
         return {"radios": radios}
 
@@ -156,7 +166,7 @@ class Local:
             elif line and not line.startswith("#"):
                 file, path = self._place(playlist, line)
                 if file:
-                    items.append(Item(_id(file), file, path, title, why, seconds))
+                    items.append(Item(file_id(file), file, path, title, why, seconds))
         return name, items
 
     def _place(self, playlist: Path, line: str) -> tuple[Path | None, str]:
@@ -197,5 +207,5 @@ def _codec(file: Path) -> str:
     return done.stdout.strip()
 
 
-def _id(file: Path) -> str:
+def file_id(file: Path) -> str:
     return hashlib.sha256(str(file).encode()).hexdigest()[:16]

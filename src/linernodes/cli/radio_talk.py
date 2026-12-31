@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import fcntl
 import json
+import re
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager, redirect_stdout, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import click
 
@@ -39,8 +42,10 @@ from .radio_commands import Purse, _clear_errors, _json, _stories_of, radio
 
 EVERY = 4  # tracks between two words of the host, where a playlist changed
 TOLD = 20_000  # characters of the articles given to answer
+FILES, PICTURE, TEXT = 4, 4_000_000, 20_000  # at most: files, bytes, characters
 LOST = 900  # seconds after which a talk without an answer will have none
 CHANGES = ("remove", "ban", "move", "add", "order", "undo")
+OWN = re.compile(r"[0-9a-f]{16}")  # the ID of a playlist of the owner's files
 Later = Callable[[], list[str]]  # what takes minutes, and the lines that tell it
 
 
@@ -64,6 +69,67 @@ class Place:
         """The recordings of a passage, by the number of its second track."""
         before = self.tracks[number - 2]["id"] if number > 1 else ""
         return before, self.tracks[number - 1]["id"]
+
+
+class Where(Protocol):
+    """Where a playlist lives, and what can be done with it there."""
+
+    def look(self, link: str, uri: str = "") -> Place: ...
+    def number(self, place: Place, uri: str) -> int | None: ...
+    def again(self, place: Place) -> Place: ...
+    def find(self, artist: str, title: str) -> Found | None: ...
+    def told(self, asked: str) -> dict[str, Any]: ...
+    def queue(self, uri: str) -> None: ...
+    def skip(self) -> None: ...
+    def put(self, place: Place, wanted: list[str], name: str = "") -> None: ...
+    def follow(self, place: Place) -> Later | None: ...
+
+
+class InSpotify:
+    def __init__(self, store: RadioStore) -> None:
+        self.spotify, self.store = Spotify(), store
+        self.queue, self.skip = self.spotify.queue, self.spotify.skip
+
+    def look(self, link: str, uri: str = "") -> Place:
+        return look(self.spotify, self.store, link, uri)
+
+    def number(self, place: Place, uri: str) -> int | None:
+        return place.uris.index(uri) + 1 if uri in place.uris else None
+
+    def again(self, place: Place) -> Place:
+        playing = (place.uris[place.now - 1], "") if place.now else None
+        return _placed(
+            self.spotify, self.store, place.name, place.address, place.found, playing
+        )
+
+    def find(self, artist: str, title: str) -> Found | None:
+        return find(self.spotify, artist, title)
+
+    def told(self, asked: str) -> dict[str, Any]:
+        return {}
+
+    def put(self, place: Place, wanted: list[str], name: str = "") -> None:
+        try:
+            if name and name != place.name:
+                self.spotify.rename(place.address, name)
+            if wanted != place.uris:
+                self.spotify.change(place.address, wanted)
+        finally:  # what Spotify holds now, even when it stopped in the middle
+            place.name, _, place.found = self.spotify.playlist(place.address)
+        # It may tell the old name for a while.
+        place.name = name or place.name
+
+    def follow(self, place: Place) -> Later | None:
+        return follow(place, self.store)
+
+
+def where(store: RadioStore, link: str) -> Where:
+    """The owner's files have an ID, and Spotify a link, or nothing for what plays."""
+    if OWN.fullmatch(link):
+        from .radio_files import InFiles  # it is made of what is here
+
+        return InFiles(store)
+    return InSpotify(store)
 
 
 def look(spotify: Spotify, store: RadioStore, link: str = "", uri: str = "") -> Place:
@@ -259,18 +325,18 @@ def discuss(
     link: str = "",
     uri: str = "",
     actions: list[Any] | None = None,
+    files: Sequence[Any] = (),
 ) -> tuple[Place, Answer, list[str], list[Later]]:
     """Answer, do what is quick, and return what remains to do."""
-    spotify, config = Spotify(), ConfigManager()
+    there, config = where(store, link), ConfigManager()
+    texts, pictures = given(files)
     with _in_turn():
-        place, later = look(spotify, store, link, uri), None
+        place, later = there.look(link, uri), None
         if place.hosted and not place.followed:  # it was changed by hand
-            later = follow(place, store)
-            place = _again(spotify, store, place)
+            later = there.follow(place)
+            place = there.again(place)
         # A track named and no longer there is not to be taken for the one that plays.
-        about = place.uris.index(uri) + 1 if uri in place.uris else None
-        if not uri:
-            about = place.now
+        about = there.number(place, uri) if uri else place.now
         count = len(place.found)
         if actions is not None:
             answer = Answer("", [checked(_this(one, about), count) for one in actions])
@@ -301,18 +367,21 @@ def discuss(
                             for t in store.talks(LAST + 1)
                             if t.answer or t.done
                         ],
-                    )
+                        **there.told(asked),
+                        **({"files": texts} if texts else {}),
+                    ),
+                    *([pictures] if pictures else []),
                 ),
                 count,
             )
-        done, new = _do(spotify, store, place, answer.actions)
+        done, new = _do(there, store, place, answer.actions)
         if new is not None:
             later = new
         elif later is None and place.hosted and _missing(place):
-            later = follow(place, store)
+            later = there.follow(place)
     slow = [later] if later else []
     slow += [
-        lambda one=one: _long(spotify, one)
+        lambda one=one: _long(Spotify(), one)
         for one in answer.actions
         if one["do"] in ("make", "create")
     ]
@@ -336,13 +405,8 @@ def _missing(place: Place) -> bool:
     return any("about" not in track for track in place.tracks)
 
 
-def _again(spotify: Spotify, store: RadioStore, place: Place) -> Place:
-    playing = (place.uris[place.now - 1], "") if place.now else None
-    return _placed(spotify, store, place.name, place.address, place.found, playing)
-
-
 def _do(
-    spotify: Spotify, store: RadioStore, place: Place, actions: list[Action]
+    there: Where, store: RadioStore, place: Place, actions: list[Action]
 ) -> tuple[list[str], Later | None]:
     """Do what is quick. Return a line for each, and how to make the voices missed."""
     now, done = int(time.time()), []
@@ -379,35 +443,35 @@ def _do(
                 store.advise(Advice("host", one["text"], "so", None, now))
                 done.append(f"Consigne pour l'animateur : {one['text']}")
             case "queue":
-                same = find(spotify, one["artist"], one["title"])
+                same = there.find(one["artist"], one["title"])
                 if same is None:
                     done.append(f"Introuvable : {one['title']}, {one['artist']}")
                     continue
                 try:
-                    spotify.queue(same.uri)
+                    there.queue(same.uri)
                     done.append(f"Juste après : « {same.title} »")
                 except SpotifyError as error:
                     done.append(f"Pas mis à la suite, « {same.title} » : {error}")
     changes = [one for one in actions if one["do"] in CHANGES]
     if changes:
-        told = _change(spotify, store, place, changes)
+        told = _change(there, store, place, changes)
         done += told
         if told and place.hosted:
-            return done, follow(_again(spotify, store, place), store)
+            return done, there.follow(there.again(place))
     if judged and place.hosted:
-        return done, follow(place, store)
+        return done, there.follow(place)
     return done, None
 
 
 def _change(
-    spotify: Spotify, store: RadioStore, place: Place, changes: list[Action]
+    there: Where, store: RadioStore, place: Place, changes: list[Action]
 ) -> list[str]:
-    """Change the playlist on Spotify, and `place` with it."""
+    """Change the playlist, and `place` with it."""
     old, done = place.uris, []
     names = {one.uri: one.title for one in place.found}
 
     def search(artist: str, title: str) -> str | None:
-        same = find(spotify, artist, title)
+        same = there.find(artist, title)
         if same is None:
             done.append(f"Introuvable : {title}, {artist}")
             return None
@@ -427,27 +491,83 @@ def _change(
         return [*done, "La playlist serait vide : rien n'est changé"]
     if wanted == old:
         return done
-    playing = place.uris[place.now - 1] if place.now else ""
-    store.changed(int(time.time()), place.address, old)
-    try:
-        spotify.change(place.address, wanted)
-    finally:  # what Spotify holds now, even when it stopped in the middle
-        place.name, _, place.found = spotify.playlist(place.address)
-    now = set(place.uris)
+    done += _put(there, store, place, wanted, names)
     if undone:
-        done.append("Playlist remise comme avant")
-    else:
-        done += [f"Retiré : « {names[u]} »" for u in old if u not in now]
-        done += [
-            f"Ajouté : « {names.get(u, u)} »" for u in place.uris if u not in set(old)
-        ]
-        if any(one["do"] in ("move", "order") for one in changes):
-            done.append("Ordre changé")
+        return ["Playlist remise comme avant"]
+    if any(one["do"] in ("move", "order") for one in changes):
+        done.append("Ordre changé")
+    return done
+
+
+def _put(
+    there: Where,
+    store: RadioStore,
+    place: Place,
+    wanted: list[str],
+    names: dict[str, str],
+    name: str = "",
+) -> list[str]:
+    """Give the playlist these tracks, and tell those that came and went."""
+    old = place.uris
+    playing = place.uris[place.now - 1] if place.now else ""
+    if wanted != old:
+        store.changed(int(time.time()), place.address, old)
+    there.put(place, wanted, name)
+    now = set(place.uris)
+    names = {one.uri: one.title for one in place.found} | names
+    done = [f"Retiré : « {names[u]} »" for u in old if u not in now]
+    done += [f"Ajouté : « {names[u]} »" for u in place.uris if u not in set(old)]
     place.now = place.uris.index(playing) + 1 if playing in now else None
     if playing and playing not in now:
         with suppress(SpotifyError):
-            spotify.skip()
+            there.skip()
     return done
+
+
+def rewrite(
+    store: RadioStore, link: str, was: list[str], wanted: list[str], name: str = ""
+) -> tuple[list[str], Later | None]:
+    """Give a playlist the tracks that were chosen by hand, from what it was then."""
+    there = where(store, link)
+    with _in_turn():
+        place = there.look(link)
+        if place.uris != was:
+            raise TalkError("la playlist a changé entre-temps : ouvrez-la de nouveau")
+        if not wanted:
+            raise TalkError("une playlist garde au moins un titre")
+        name = "" if name == place.name else name
+        if wanted == was and not name:
+            return [], None
+        names = {one.uri: one.title for one in place.found}
+        done = _put(there, store, place, wanted, names, name)
+        kept = [uri for uri in was if uri in set(wanted)]
+        if kept != [uri for uri in wanted if uri in set(was)]:
+            done.append("Ordre changé")
+        if name:
+            done.append(f"Nom changé : « {name} »")
+        return done, there.follow(there.again(place)) if place.hosted else None
+
+
+def given(files: Sequence[Any]) -> tuple[list[dict[str, str]], list[bytes]]:
+    """The texts, and the pictures that are ones. Raises TalkError."""
+    texts, pictures = [], []
+    if len(files) > FILES:
+        raise TalkError(f"{FILES} files at most")
+    for one in files:
+        if not isinstance(one, dict):
+            raise TalkError("not a file")
+        if "text" in one:
+            text = str(one["text"])[:TEXT]
+            texts.append({"name": str(one.get("name") or "")[:100], "text": text})
+            continue
+        try:
+            picture = base64.b64decode(str(one.get("picture") or ""), validate=True)
+        except (binascii.Error, ValueError) as error:
+            raise TalkError("not a picture") from error
+        if not picture.startswith(b"\xff\xd8\xff") or len(picture) > PICTURE:
+            raise TalkError("not a JPEG picture, or too large")
+        pictures.append(picture)
+    return texts, pictures
 
 
 def _long(spotify: Spotify, one: Action) -> list[str]:
@@ -499,12 +619,17 @@ ERRORS = (TalkError, SpotifyError, HostError, OpenRouterError)
 
 
 def hold(
-    number: int, asked: str, link: str, uri: str, actions: list[Any] | None
+    number: int,
+    asked: str,
+    link: str,
+    uri: str,
+    actions: list[Any] | None,
+    files: Sequence[Any] = (),
 ) -> list[Later]:
     """Answer a talk of the store, and return what remains to do."""
     with RadioStore() as store:
         try:
-            place, answer, done, slow = discuss(store, asked, link, uri, actions)
+            place, answer, done, slow = discuss(store, asked, link, uri, actions, files)
         except Exception as error:  # the app waits for an answer, whatever happened
             store.answer(number, "failed", "", [_plain(error)], link)
             if not isinstance(error, (*ERRORS, click.ClickException)):
@@ -555,12 +680,26 @@ class Desk:
         self.quick, self.slow = ThreadPoolExecutor(1), ThreadPoolExecutor(1)
 
     def talk(
-        self, text: str, link: str, uri: str, actions: list[dict[str, Any]] | None
+        self,
+        text: str,
+        link: str,
+        uri: str,
+        actions: list[dict[str, Any]] | None,
+        files: Sequence[Any] = (),
     ) -> int:
-        titles = {t["uri"]: t["title"] for t in _program()["tracks"]}
+        texts, pictures = given(files)
+        if OWN.fullmatch(link):
+            local = radio_commands._local(ConfigManager())
+            item = local.find(uri) if local and uri else None
+            about = item.name.partition(" - ")[2] if item else ""
+        else:
+            titles = {t["uri"]: t["title"] for t in _program()["tracks"]}
+            about = titles.get(uri, "")
+        joined = [one["name"] or "Texte" for one in texts] + ["Photo"] * len(pictures)
+        shown = "\n".join([text, *(f"+ {name}" for name in joined)])
         with RadioStore() as store:
-            number = store.ask(int(time.time()), link, titles.get(uri, ""), text)
-        _watched(self.quick, self._hold, number, text, link, uri, actions)
+            number = store.ask(int(time.time()), link, about, shown)
+        _watched(self.quick, self._hold, number, text, link, uri, actions, files)
         return number
 
     def _hold(self, number: int, *said: Any) -> None:
@@ -590,7 +729,8 @@ _playlist = click.option(
     "--playlist",
     "link",
     default="",
-    help="Its link on Spotify. Else the one that plays, or the last one presented.",
+    help="Its link on Spotify, or its ID in the app for your files. "
+    "Else the one that plays, or the last one presented.",
 )
 
 
@@ -600,7 +740,7 @@ _playlist = click.option(
 def radio_show(link: str, as_json: bool) -> None:
     """Show a playlist as it is on Spotify, and why each track follows the one before."""
     with _clear_errors(), RadioStore() as store:
-        place = look(Spotify(), store, link)
+        place = where(store, link).look(link)
         tracks = facts(place, store)
         if as_json:
             said = {

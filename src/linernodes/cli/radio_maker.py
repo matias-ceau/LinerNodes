@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import base64
-import binascii
 import hashlib
 import re
 import secrets
@@ -30,10 +28,10 @@ from ..radio.talk import MOST, TalkError
 from ..text import normalize_name
 from . import radio_commands, radio_talk
 from .radio_commands import Purse
-from .radio_talk import ERRORS, EVERY, find
+from .radio_files import entries_of
+from .radio_talk import ERRORS, EVERY, FILES, find, given
 
 LONGEST = 24 * 60  # minutes: a track that somebody asks for may last
-FILES, PICTURE, TEXT = 4, 4_000_000, 20_000  # at most: files, bytes, characters
 KEPT = 100  # answers, and searches, that may be asked for again
 FRESH = 600  # seconds a search of Spotify holds
 _URI = re.compile(r"spotify:track:\w{22}")
@@ -188,17 +186,20 @@ class Maker:
 
     def start(self, asked: dict[str, Any]) -> str:
         """Begin what is asked, and return the number of the report. Raises TalkError."""
-        do = asked.get("do")
+        do, link = asked.get("do"), str(asked.get("playlist") or "")
         to = asked.get("to")
-        if do not in ("ask", "save") or to not in (OWN, SPOTIFY):
+        if do == "change":
+            to = OWN if radio_talk.OWN.fullmatch(link) else SPOTIFY
+        if do not in ("ask", "save", "change") or to not in (OWN, SPOTIFY):
             raise TalkError("not something to do")
-        pieces = [self._piece(one) for one in _list(asked, "tracks", 3 * MOST)]
+        most = 3 * MOST if do != "change" else 10_000  # it may be a long one already
+        pieces = [self._piece(one) for one in _list(asked, "tracks", most)]
         name = " ".join(str(asked.get("name") or "").split())[:100]
         number = secrets.token_hex(8)
         work: Callable[[], Report]
         if do == "ask":
             text = " ".join(str(asked.get("text") or "").split())[:4000]
-            texts, pictures = _files(_list(asked, "files", FILES))
+            texts, pictures = given(_list(asked, "files", FILES))
             if not text and not texts and not pictures:
                 raise TalkError("nothing is said")
             before = [
@@ -213,8 +214,11 @@ class Maker:
             if not name or not pieces:
                 raise TalkError("a playlist has a name and tracks")
             host = asked.get("host") is True
+            was = [str(one) for one in _list(asked, "was", 10_000)]
 
             def work() -> Report:
+                if do == "change":
+                    return self._change(link, name, to, pieces, was)
                 return self._save(name, to, pieces, host)
 
         self._reports[number] = {"state": "working"}
@@ -306,6 +310,59 @@ class Maker:
             "tracks": [_shown(p.entry) | {"news": p.news} for p in after],
             "missing": missing,
         }
+
+    # --- Changing one by hand
+
+    def opened(self, link: str) -> Report:
+        """A playlist as it is now, to be changed on the phone."""
+        if radio_talk.OWN.fullmatch(link):
+            local = radio_commands._local(ConfigManager())
+            if local is None:
+                raise TalkError("no playlists of files")
+            name, items = entries_of(local, link)
+            self._read()
+            known = {entry.path: entry for entry in self._own.values()}
+            tracks = [
+                known.get(one.path)
+                or Entry(
+                    one.name.partition(" - ")[2],
+                    one.name.partition(" - ")[0],
+                    "",
+                    None,
+                    one.seconds,
+                    one.path,
+                )
+                for one in items
+            ]
+            for one in tracks:  # those that the library lost can be sent back, too
+                self._own.setdefault(identity(one.path), one)
+        else:
+            name, _, found = radio_talk.Spotify().playlist(link)
+            tracks = [_of(one) for one in found]
+        return {"name": name, "tracks": [_shown(one) for one in tracks]}
+
+    def _change(
+        self, link: str, name: str, to: str, pieces: Sequence[Piece], was: list[str]
+    ) -> Report:
+        wanted: list[str] = []
+        missing = []
+        for piece in pieces:
+            entry = piece.entry
+            place = entry.path if to == OWN else entry.uri
+            if not place:
+                same = self._find(entry.artist, entry.title, to)
+                place = (same.path if to == OWN else same.uri) if same else ""
+            if not place:
+                missing.append(f"{entry.title}, {entry.artist}")
+            elif place not in wanted or was.count(place) > 1:
+                wanted.append(place)
+        if to == OWN:
+            was = [self._own[one].path if one in self._own else "" for one in was]
+        with RadioStore() as store:
+            done, later = radio_talk.rewrite(store, link, was, wanted, name)
+        if later:
+            self._slow.submit(_told, later)
+        return {"answer": "\n".join(done) or "Rien à changer", "missing": missing}
 
     # --- Saving
 
@@ -405,7 +462,7 @@ class Maker:
 _NAMES = ("title", "artist")
 
 
-def _told(work: Callable[[], None]) -> None:
+def _told(work: Callable[[], object]) -> None:
     try:
         work()
     except Exception as error:  # noqa: BLE001 - the playlist is there without its host
@@ -424,26 +481,6 @@ def _list(asked: dict[str, Any], key: str, most: int) -> list[Any]:
     if not isinstance(found, list) or len(found) > most:
         raise TalkError(f"{key}: a list of {most} at most")
     return found
-
-
-def _files(files: list[Any]) -> tuple[list[dict[str, str]], list[bytes]]:
-    """The texts, and the pictures that are ones."""
-    texts, pictures = [], []
-    for one in files:
-        if not isinstance(one, dict):
-            raise TalkError("not a file")
-        if "text" in one:
-            text = str(one["text"])[:TEXT]
-            texts.append({"name": str(one.get("name") or "")[:100], "text": text})
-            continue
-        try:
-            picture = base64.b64decode(str(one.get("picture") or ""), validate=True)
-        except (binascii.Error, ValueError) as error:
-            raise TalkError("not a picture") from error
-        if not picture.startswith(b"\xff\xd8\xff") or len(picture) > PICTURE:
-            raise TalkError("not a JPEG picture, or too large")
-        pictures.append(picture)
-    return texts, pictures
 
 
 def _shown(entry: Entry, marks: Sequence[int] = ()) -> Report:
