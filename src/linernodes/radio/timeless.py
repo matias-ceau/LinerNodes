@@ -37,17 +37,13 @@ _RELATIVE = re.compile(
 _LISTENER = re.compile(r"\b(?:vous|vos|votre|you|your)\b", re.IGNORECASE)
 # Of the listener, all that the next time the track plays makes false.
 _COUNTED = re.compile(
-    "|".join(
-        (
-            r"\b(?:dernière|première|énième|\w+ième) (?:fois|écoute)\b",
-            r"\b(?:fois|reprises|écoutes au compteur)\b(?!.*\ben (?:19|20)\d\d\b)",
-            r"\bjamais\b|\bpas encore\b|\bn'avez (?:pas|plus|guère)\b",
-            r"\b(?:découvrez|découverte pour vous|rare|rarement|peu écouté)\b",
-            r"\b(?:last|first) (?:time|heard|listened)\b|\btimes\b(?!.*\bin (?:19|20)\d\d\b)",
-            r"\b(?:never|not yet|rarely|seldom)\b",
-        )
-    ),
-    re.IGNORECASE,
+    r"""\b(?:dernière|première|énième|\w+ième)\ (?:fois|écoute)\b
+    |\b(?:fois|reprises|écoutes\ au\ compteur)\b(?!.*\ben\ (?:19|20)\d\d\b)
+    |\bjamais\b|\bpas\ encore\b|\bn'avez\ (?:pas|plus|guère)\b
+    |\b(?:découvrez|découverte\ pour\ vous|rare|rarement|peu\ écouté)\b
+    |\b(?:last|first)\ (?:time|heard|listened)\b|\btimes\b(?!.*\bin\ (?:19|20)\d\d\b)
+    |\b(?:never|not\ yet|rarely|seldom)\b""",
+    re.IGNORECASE | re.VERBOSE,
 )
 
 
