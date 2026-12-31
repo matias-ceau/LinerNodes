@@ -13,65 +13,74 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.view.View;
 import android.widget.Button;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import java.util.List;
 
 /** The two ways to listen: Spotify with its host, or the radio's own files. */
 public final class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
-    private TextView state;
-    private Button onOff, tryIt, allow, app;
-    private LinearLayout spotify, radios;
+    private LinearLayout all, spotify, host, radios, step, grey, controls;
+    private TextView title, voice, state;
+    private Button onOff, tryIt;
     private Program listed;
     private List<Radio> shown;
+    private Boolean awake; // what the card of the host shows
 
     @Override
     protected void onCreate(Bundle before) {
         super.onCreate(before);
-        int edge = Math.round(24 * getResources().getDisplayMetrics().density);
-        LinearLayout all = new LinearLayout(this);
-        all.setOrientation(LinearLayout.VERTICAL);
-        all.setPadding(edge, edge, edge, edge);
-        state = new TextView(this);
-        state.setTextSize(18);
-        state.setPadding(0, 0, 0, edge);
-        onOff = new Button(this);
-        onOff.setOnClickListener(v -> {
-            if (HostService.running) stopService(new Intent(this, HostService.class));
-            else start("");
-        });
-        tryIt = new Button(this);
-        tryIt.setText("Essayer la voix");
-        tryIt.setOnClickListener(v -> start(HostService.TRY));
-        allow = new Button(this);
-        allow.setText("1. Autoriser l'accès");
-        allow.setOnClickListener(v -> startActivity(new Intent(
-                Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(
-                Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
-                new ComponentName(this, Ears.class).flattenToString())));
-        app = new Button(this);
-        app.setText("2. Si Android refuse : infos de l'appli");
-        app.setOnClickListener(v -> startActivity(new Intent(
-                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.fromParts("package", getPackageName(), null))));
-        spotify = new LinearLayout(this);
-        spotify.setOrientation(LinearLayout.VERTICAL);
-        radios = new LinearLayout(this);
-        radios.setOrientation(LinearLayout.VERTICAL);
-        all.addView(spotify);
-        all.addView(radios);
-        all.addView(state);
-        all.addView(allow);
-        all.addView(app);
-        all.addView(onOff);
-        all.addView(tryIt);
-        ScrollView screen = new ScrollView(this);
-        screen.addView(all);
-        setContentView(screen);
+        all = Look.screen(this);
+        LinearLayout head = Look.row(this);
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.logo);
+        logo.setImageTintList(getColorStateList(R.color.ink));
+        head.addView(logo, new LinearLayout.LayoutParams(Look.dp(this, 32), Look.dp(this, 32)));
+        TextView name = Look.title(this, "LinerNodes");
+        name.setPadding(Look.dp(this, 10), 0, 0, 0);
+        head.addView(name);
+        Look.add(all, head, 4);
+        spotify = Look.add(all, Look.column(this), 0);
+        host = Look.add(all, host(), 24);
+        radios = Look.add(all, Look.column(this), 0);
         requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 1);
         if (before == null) opened(getIntent());
+    }
+
+    /** What the host does now, and the little there is to set. */
+    private LinearLayout host() {
+        LinearLayout card = Look.card(this);
+        title = Look.add(card, Look.section(this, ""), 0);
+        voice = Look.add(card, Look.voice(this, ""), 6);
+        state = Look.add(card, Look.body(this, ""), 6);
+        step = Look.add(card, Look.column(this), 0);
+        Look.add(step, Look.body(this, "L'app doit voir quel titre joue le "
+                + "téléphone, et Android range ce droit dans l'accès aux notifications. "
+                + "Elle n'en lit aucune."), 6);
+        Look.add(step, Look.primary(this, "Autoriser l'accès", v -> startActivity(new Intent(
+                Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(
+                Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                new ComponentName(this, Ears.class).flattenToString()))), 16);
+        Look.add(step, Look.secondary(this, "L'interrupteur est grisé ?",
+                v -> grey.setVisibility(grey.getVisibility() == View.GONE
+                        ? View.VISIBLE : View.GONE)), Look.GAP);
+        grey = Look.add(step, Look.column(this), 0);
+        grey.setVisibility(View.GONE);
+        Look.add(grey, Look.body(this, "Dans les infos de l'appli, ouvrez le menu ⋮ en haut à "
+                + "droite et choisissez « Autoriser les paramètres restreints ». Puis revenez "
+                + "autoriser l'accès."), Look.GAP);
+        Look.add(grey, Look.secondary(this, "Ouvrir les infos de l'appli", v -> startActivity(
+                new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", getPackageName(), null)))), Look.GAP);
+        controls = Look.add(card, Look.row(this), 16);
+        tryIt = Look.share(controls, Look.secondary(this, "Essayer la voix",
+                v -> start(HostService.TRY)));
+        onOff = Look.share(controls, Look.secondary(this, "", v -> {
+            if (HostService.running) stopService(new Intent(this, HostService.class));
+            else start("");
+        }));
+        return card;
     }
 
     @Override
@@ -128,10 +137,7 @@ public final class MainActivity extends Activity {
         listed = program;
         spotify.removeAllViews();
         if (program == null || program.playlists.isEmpty()) return;
-        TextView head = new TextView(this);
-        head.setTextSize(18);
-        head.setText("Dans Spotify, avec l'animateur :");
-        spotify.addView(head);
+        Look.add(spotify, Look.section(this, "Dans Spotify, avec l'animateur"), 24);
         for (Program.Playlist playlist : program.playlists) {
             int tracks = 0, voices = 0;
             for (Program.Track track : program.tracks) {
@@ -139,14 +145,27 @@ public final class MainActivity extends Activity {
                 tracks++;
                 if (track.voice != null) voices++;
             }
-            Button one = new Button(this);
-            one.setText("▶ " + playlist.name + "\n" + tracks + " titres"
-                    + (voices > 0 ? ", " + voices + " interventions" : ""));
-            one.setAllCaps(false);
-            one.setOnClickListener(v -> open(playlist));
-            spotify.addView(one);
+            Look.add(spotify, playlist(playlist.name, tracks, voices, v -> open(playlist)), 10);
         }
-        spotify.setPadding(0, 0, 0, state.getPaddingBottom());
+    }
+
+    /** One press on it plays it. */
+    private View playlist(String name, int tracks, int voices, View.OnClickListener then) {
+        LinearLayout one = Look.pressed(this, then);
+        int side = Look.dp(this, 64);
+        one.addView(new Sleeve(this, name), new LinearLayout.LayoutParams(side, side));
+        LinearLayout words = Look.column(this);
+        words.setPadding(Look.dp(this, 14), 0, Look.dp(this, 8), 0);
+        Look.add(words, Look.name(this, name), 0);
+        Look.add(words, Look.small(this, tracks + (tracks > 1 ? " titres" : " titre")
+                + (voices > 1 ? ", " + voices + " interventions"
+                : voices == 1 ? ", 1 intervention" : "")), 2);
+        one.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+        ImageView play = new ImageView(this);
+        play.setImageResource(R.drawable.play);
+        play.setImageTintList(getColorStateList(R.color.ink));
+        one.addView(play, new LinearLayout.LayoutParams(Look.dp(this, 28), Look.dp(this, 28)));
+        return one;
     }
 
     private void play(Radio radio) {
@@ -163,20 +182,12 @@ public final class MainActivity extends Activity {
         shown = found;
         radios.removeAllViews();
         if (found.isEmpty()) return;
-        TextView head = new TextView(this);
-        head.setTextSize(18);
-        head.setText("Vos fichiers, joués ici :");
-        radios.addView(head);
+        Look.add(radios, Look.section(this, "Vos fichiers, joués ici"), 28);
         for (Radio radio : found) {
-            Button one = new Button(this);
-            int tracks = radio.tracks(), voices = radio.items.size() - tracks;
-            one.setText("▶ " + radio.name + "\n" + tracks + " titres"
-                    + (voices > 0 ? ", " + voices + " interventions" : ""));
-            one.setAllCaps(false);
-            one.setOnClickListener(v -> play(radio));
-            radios.addView(one);
+            int tracks = radio.tracks();
+            Look.add(radios, playlist(radio.name, tracks, radio.items.size() - tracks,
+                    v -> play(radio)), 10);
         }
-        radios.setPadding(0, state.getPaddingBottom(), 0, state.getPaddingBottom());
     }
 
     @Override
@@ -187,35 +198,55 @@ public final class MainActivity extends Activity {
 
     private void refresh() {
         boolean linked = !HostService.kept(this).getString("server", "").isEmpty();
-        Program program = HostService.program;
-        StringBuilder text = new StringBuilder();
+        boolean runs = linked && HostService.running;
+        boolean asks = runs && !HostService.allowed;
+        if (listed != HostService.program) list(HostService.program);
+        if (shown != PlayerService.radios) list(PlayerService.radios);
+        boolean speaks = HostService.SPEAKS.equals(HostService.status);
+        String line = "", more = "";
         if (!linked) {
-            text.append("Ouvrez la page de votre radio sur ce téléphone, puis « Ouvrir l'app ».");
-        } else if (!HostService.running) {
-            text.append("L'animateur est arrêté.");
+            Look.say(title, "Relier ce téléphone");
+            more = "Ouvrez la page de votre radio sur ce téléphone, puis « Ouvrir l'app ».";
+        } else if (!runs) {
+            Look.say(title, "L'animateur est arrêté");
+        } else if (asks) {
+            Look.say(title, "Une étape pour l'animateur");
+            line = HostService.spotifyAt == 0 || HostService.next.isEmpty() ? "" : before();
+            more = HostService.status;
         } else {
-            text.append("L'animateur est prêt. Lancez une de ces playlists dans Spotify, "
-                    + "sans lecture aléatoire : il parlera entre les morceaux.");
-            if (!HostService.next.isEmpty()) {
-                text.append("\n\nIl parlera avant « ").append(HostService.next).append(" ».");
-            }
-            text.append(HostService.spotifyAt > 0 ? "\n\nSpotify : relié."
-                    : HostService.allowed ? "\n\nEn attente de Spotify : lancez un titre."
-                    : "\n\nSpotify : pas relié. L'app doit voir quel titre joue le téléphone, et "
-                    + "Android range ce droit dans l'accès aux notifications. Elle n'en lit "
-                    + "aucune.\n\nSi l'interrupteur est grisé : infos de l'appli, menu ⋮ en haut à "
-                    + "droite, « Autoriser les paramètres restreints », puis recommencez.");
-            if (!HostService.status.isEmpty()) text.append("\n\n").append(HostService.status);
+            Look.say(title, speaks ? HostService.SPEAKS : "L'animateur est prêt");
+            line = !HostService.next.isEmpty() ? before()
+                    : "Lancez une de ces playlists, sans lecture aléatoire : je parlerai entre "
+                    + "les morceaux.";
+            more = HostService.spotifyAt == 0 ? "En attente de Spotify : lancez un titre."
+                    : speaks ? "" : HostService.status;
         }
-        state.setText(text);
-        if (program != listed) list(program);
-        if (PlayerService.radios != shown) list(PlayerService.radios);
-        onOff.setText(HostService.running ? "Arrêter" : "Démarrer");
-        onOff.setEnabled(linked);
-        int ask = linked && HostService.running && !HostService.allowed ? View.VISIBLE : View.GONE;
-        allow.setVisibility(ask);
-        app.setVisibility(ask);
-        tryIt.setEnabled(linked);
+        Look.say(voice, line);
+        Look.say(state, more);
+        step.setVisibility(asks ? View.VISIBLE : View.GONE);
+        controls.setVisibility(linked ? View.VISIBLE : View.GONE);
+        Look.say(onOff, HostService.running ? "Arrêter" : "Démarrer");
+        colour(runs && !asks);
+        // A step to do comes first. Then the playlists do.
+        int at = all.indexOfChild(host), wanted = asks || !linked ? 1 : 2;
+        if (at != wanted) {
+            all.removeView(host);
+            all.addView(host, wanted);
+        }
         main.postDelayed(this::refresh, 1000);
+    }
+
+    private static String before() {
+        return "Je parlerai avant « " + HostService.next + " ».";
+    }
+
+    /** The host has their own colour, when they are there. */
+    private void colour(boolean there) {
+        if (awake != null && awake == there) return;
+        awake = there;
+        Look.ground(host, there ? R.color.voice : R.color.card);
+        for (View one : new View[] {title, voice, state, controls}) {
+            Look.on(one, there ? R.color.on_voice : R.color.ink);
+        }
     }
 }

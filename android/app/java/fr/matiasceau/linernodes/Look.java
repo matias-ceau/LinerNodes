@@ -13,6 +13,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -35,7 +36,10 @@ final class Look {
         LinearLayout all = column(activity);
         ScrollView screen = new ScrollView(activity);
         screen.setClipToPadding(false);
+        screen.setScrollBarStyle(View.SCROLLBARS_OUTSIDE_OVERLAY);
         screen.addView(all);
+        FrameLayout frame = new FrameLayout(activity);
+        frame.addView(screen);
         activity.getWindow().setDecorFitsSystemWindows(false);
         screen.setOnApplyWindowInsetsListener((view, insets) -> {
             android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars()
@@ -44,11 +48,11 @@ final class Look {
             // On a wide screen the lines stay short enough to be read.
             int room = view.getResources().getDisplayMetrics().widthPixels - bars.left - bars.right;
             int side = Math.max(edge, (room - dp(activity, WIDEST)) / 2);
-            view.setPadding(bars.left + side, bars.top + edge, bars.right + side,
-                    bars.bottom + edge);
+            frame.setPadding(0, bars.top, 0, 0); // what scrolls does not go under the clock
+            view.setPadding(bars.left + side, edge, bars.right + side, bars.bottom + edge);
             return WindowInsets.CONSUMED;
         });
-        activity.setContentView(screen);
+        activity.setContentView(frame);
         return all;
     }
 
