@@ -580,6 +580,21 @@ public final class HostService extends Service {
         main.postDelayed(sendJournal, 5000);
     }
 
+    /** What went wrong in the player of the files, which works without this service. */
+    static void report(Context context, String what) {
+        Log.i(TAG, what);
+        String line = new SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(new Date()) + " "
+                + what.replace('\n', ' ') + "\n";
+        Context app = context.getApplicationContext();
+        new Thread(() -> {
+            try {
+                Home.ask(app, "/log", line.getBytes(StandardCharsets.UTF_8));
+            } catch (IOException | IllegalArgumentException lost) {
+                Log.i(TAG, "not reported: " + lost);
+            }
+        }).start();
+    }
+
     private final Runnable sendJournal = () -> {
         if (!running) return;
         this.web.execute(() -> {

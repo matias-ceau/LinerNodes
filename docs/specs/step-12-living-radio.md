@@ -20,6 +20,7 @@
 - **The next sound is opened before the end of the current one**, so that an album has no holes. Three tracks are fetched ahead, ten on a network that is not metered: the first half hour of a drive is on the phone before it leaves.
 - **Without network** the player goes on with what is on the phone, else it waits and starts again by itself, where it was.
 - `android/fake-car` does what Android Auto does, for tests on an emulator.
+- In a real car, Android did not tell that a track was over, and its clock went on for minutes, in silence. So the player looks at the clock itself: past the end of a track it goes on, and it writes in the journal of the service where the sound went.
 
 ## Not here
 

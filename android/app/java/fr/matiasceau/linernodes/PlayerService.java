@@ -15,6 +15,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaDescription;
@@ -29,6 +30,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.Process;
+import android.os.SystemClock;
 import android.service.media.MediaBrowserService;
 import android.util.Log;
 import android.view.View;
@@ -63,6 +65,8 @@ public final class PlayerService extends MediaBrowserService {
     private static final long AWAY = 15_000; // later than this, the live radio went on
     private static final long NEWS = 40_000; // the host may have recorded what comes next
     private static final int DRIFT = 45; // seconds away from the air, before going back to it
+    private static final int LOOK = 500, PAST = 1000; // milliseconds: is the track over?
+    private static final int STILL = 4000, STUCK = 30_000; // without a step forward
 
     // What the screen shows.
     static volatile PlayerService running;
@@ -86,7 +90,8 @@ public final class PlayerService extends MediaBrowserService {
     private boolean tuning, held; // the live radio is asked for; Android keeps us alive
     private boolean trouble; // nothing plays, and the owner must do something
     private int startAt, reached, tries, passed; // milliseconds, twice; then failures
-    private long beganAt, pausedAt;
+    private long beganAt, pausedAt, movedAt;
+    private int seen; // where the sound was then
     private volatile int turn; // changes with the track: what was asked before is of no use
     private volatile Bitmap cover;
     private Radio queued; // the one whose list the car has
@@ -446,6 +451,7 @@ public final class PlayerService extends MediaBrowserService {
             ready = true;
             passed = 0;
             beganAt = System.currentTimeMillis() / 1000;
+            watch();
         }
         show();
         if (radio.live() && !item.host) onAir(item, now);
@@ -541,14 +547,78 @@ public final class PlayerService extends MediaBrowserService {
         made.setAudioAttributes(kind(item.host));
         made.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK);
         made.setOnCompletionListener(p -> {
-            if (p != player) return;
-            int next = follows(index + 1);
-            MediaPlayer goes = after != null && afterAt == next ? after : null;
-            if (goes != null) after = null; // it plays already: not to be closed with this one
-            leave(false);
-            open(next, 0, goes);
+            if (p == player) over();
         });
         return made;
+    }
+
+    /** The track is over: the next one plays already, or begins now. */
+    private void over() {
+        int next = follows(index + 1);
+        MediaPlayer goes = after != null && afterAt == next && !drifted ? after : null;
+        if (goes != null) after = null; // not to be closed with this one
+        leave(false);
+        try {
+            if (goes != null && !goes.isPlaying()) goes.start();
+        } catch (IllegalStateException early) {
+            Log.i(HostService.TAG, "not open yet: " + early);
+            goes.release();
+            goes = null;
+        }
+        open(next, 0, goes);
+    }
+
+    /**
+     * In a car, Android did not always tell that a track was over: the clock of the player went
+     * on for minutes, in silence. So look at it, and go on.
+     */
+    private final Runnable look = this::look;
+
+    private void watch() {
+        main.removeCallbacks(look);
+        seen = -1;
+        movedAt = SystemClock.elapsedRealtime();
+        main.postDelayed(look, LOOK);
+    }
+
+    private void look() {
+        if (player == null || !ready || !wanted || radio == null) return;
+        main.postDelayed(look, LOOK);
+        int here = position(), known = duration();
+        // A length may be a guess: believe the longest, not to cut a track.
+        int end = Math.max(known, current().seconds * 1000);
+        long now = SystemClock.elapsedRealtime();
+        if (here != seen) {
+            seen = here;
+            movedAt = now;
+        }
+        long still = now - movedAt;
+        if (follower()) {
+            over();
+        } else if (end > 0 && here > end + PAST || known > 0 && here > known - STILL && still > STILL) {
+            HostService.report(this, "the end of " + current().title + " was not told: at "
+                    + here / 1000 + " s of " + end / 1000 + ", " + route());
+            over();
+        } else if (still > STUCK) {
+            HostService.report(this, current().title + " is stuck at " + here / 1000 + " s, "
+                    + route());
+            failed();
+        }
+    }
+
+    /** Android began the next track itself. What tells it may still be on its way. */
+    private boolean follower() {
+        try {
+            return after != null && after.isPlaying();
+        } catch (IllegalStateException early) {
+            return false;
+        }
+    }
+
+    /** Where the sound goes, by its number in AudioDeviceInfo: a car is not a loudspeaker. */
+    private String route() {
+        AudioDeviceInfo to = player == null ? null : player.getRoutedDevice();
+        return "to the device of type " + (to == null ? "unknown" : to.getType());
     }
 
     private void load(Radio.Item item, boolean mayKeep) {
@@ -707,6 +777,7 @@ public final class PlayerService extends MediaBrowserService {
                 if (beganAt == 0) beganAt = System.currentTimeMillis() / 1000;
                 player.start();
                 pausedAt = 0;
+                watch();
             }
         }
         show();
@@ -769,7 +840,7 @@ public final class PlayerService extends MediaBrowserService {
     private void leave(boolean skipped) {
         Radio.Item item = current();
         if (item != null && !item.host && beganAt > 0) {
-            int seconds = position() / 1000;
+            int seconds = Math.min(position(), Math.max(duration(), item.seconds * 1000)) / 1000;
             try {
                 keep("/heard", new JSONObject().put("id", item.id).put("at", beganAt)
                         .put("seconds", seconds).put("skipped", skipped));
